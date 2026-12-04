@@ -79,7 +79,9 @@ HORN_TOP_Z = CASE_Z0 + SERVO_BODY_H + HORN_TOP_ABOVE_CASE      # 38.1
 BEARING_Z0 = HORN_TOP_Z - BEARING_T                             # deck top
 WALL_TOP_Z = BEARING_Z0 - DECK_T
 
-HUB_D = 200.0
+HUB_L, HUB_W = 176.0, 152.0         # rounded rectangle: bank, end stop, pin and the bearing's corner holes
+HUB_CORNER_R = 10.0
+UDECK_D = 200.0
 HUB_T = 6.0
 HUB_Z0 = HORN_TOP_Z                 # hub rests on horn and bearing together
 HUB_TOP = HUB_Z0 + HUB_T
@@ -104,8 +106,13 @@ LEG_XY = [(0.0, BANK_W / 2 + BANK_CLEAR + 1 + LEG_SQ / 2),
           (52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2)),
           (-52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2))]
 
-INSERT_D, INSERT_DEPTH = 4.0, 5.0   # M3 x 4 heat-set insert
 M3_CLEAR, M3_HEAD, M3_HEAD_DEPTH = 3.4, 6.5, 3.0
+# No heat-set inserts: every threaded joint uses a standard M3 hex nut (5.5 mm across flats, 2.4 mm),
+# either pressed into a hex pocket or slid into a slot from the side. Both print without supports.
+NUT_AF = 5.7                        # pocket / slot width across flats (5.5 nut + 0.2 clearance)
+NUT_POCKET = 2.6                    # hex pocket depth (2.4 nut + 0.2)
+NUT_SLOT_H = 2.8                    # side slot height
+NUT_SLOT_DEPTH = 4.0                # plastic between the mating face and the top of a side slot
 
 ARM_ANGLES = (90.0, 210.0, 330.0)
 ARM_W, ARM_T = 18.0, 6.0
@@ -127,6 +134,16 @@ STANDOFF_H = 5.0
 CAM_FACING = 270.0                  # camera looks along -y
 CAM_LENS_Z = 80.0                   # lens height above the upper-deck top
 CAM_MAST_W = 30.0
+
+# Holes in the hub and upper deck: save filament and let cables through. Round holes on a hex grid;
+# each hole shrinks to keep HOLE_WEB of plastic to its neighbours, the rim and every screw, standoff,
+# leg or rail, and is left out below HOLE_D_MIN.
+HOLE_PITCH = 22.0
+HOLE_WEB = 4.0
+HOLE_D_MAX = HOLE_PITCH - HOLE_WEB  # 18 mm: a USB-C, micro-USB or micro-HDMI plug passes
+HOLE_D_MIN = 8.0
+HOLE_RIM = 6.0                      # solid band along the plate edge
+MIC_SLOT_L, MIC_SLOT_W = 16.0, 7.0  # slot either side of each arm root, for the mic leads (a row of jumper plugs)
 
 
 # --------------------------------------------------------------------------
@@ -169,6 +186,84 @@ def rect_holes(dx, dy):
     return [(sx * dx / 2, sy * dy / 2) for sx in (-1, 1) for sy in (-1, 1)]
 
 
+def hex_pocket(x, y, z0, h, af=None):
+    """Vertical hex prism (an M3 nut pocket), flats parallel to x."""
+    af = NUT_AF if af is None else af
+    return cq.Workplane("XY").polygon(6, af / math.cos(math.radians(30))).extrude(h).translate((x, y, z0))
+
+
+def slot(x, y, z0, h, length, width, ang):
+    """Vertical slot with round ends, `length` end to end, long axis at ang degrees."""
+    return cq.Workplane("XY").slot2D(length, width, ang).extrude(h).translate((x, y, z0))
+
+
+# keep-out areas for the hole pattern (2D, plan view)
+def keep_seg(x0, y0, x1, y1, r):
+    """Everything within r of the segment (x0, y0)-(x1, y1)."""
+    return ("seg", x0, y0, x1, y1, r)
+
+
+def keep_circle(x, y, r):
+    return keep_seg(x, y, x, y, r)
+
+
+def keep_box(cx, cy, lx, ly, ang=0.0):
+    return ("box", cx, cy, lx / 2, ly / 2, ang)
+
+
+def keep_slot(x, y, length, width, ang):
+    dx, dy = polar((length - width) / 2, ang)
+    return keep_seg(x - dx, y - dy, x + dx, y + dy, width / 2)
+
+
+def keep_dist(px, py, k):
+    """Distance from a point to a keep-out area (negative inside)."""
+    if k[0] == "seg":
+        _, x0, y0, x1, y1, r = k
+        vx, vy = x1 - x0, y1 - y0
+        L2 = vx * vx + vy * vy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - x0) * vx + (py - y0) * vy) / L2))
+        return math.hypot(px - x0 - t * vx, py - y0 - t * vy) - r
+    _, cx, cy, hx, hy, ang = k
+    a = math.radians(ang)
+    u = (px - cx) * math.cos(a) + (py - cy) * math.sin(a)
+    v = -(px - cx) * math.sin(a) + (py - cy) * math.cos(a)
+    qx, qy = abs(u) - hx, abs(v) - hy
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0)
+
+
+def rrect_inside(hx, hy, rc):
+    """Distance from a point to the edge of a centred rounded rectangle (positive inside)."""
+    def d(px, py):
+        qx, qy = abs(px) - (hx - rc), abs(py) - (hy - rc)
+        return -(math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - rc)
+    return d
+
+
+def hole_pattern(z0, h, inside, keeps):
+    """Through holes for a plate from z0 to z0 + h. inside(x, y) is the distance to the plate edge."""
+    p, holes = HOLE_PITCH, []
+    row = p * math.sqrt(3) / 2
+    n = int(130 / row) + 1
+    for j in range(-n, n + 1):
+        for i in range(-n, n + 1):
+            x, y = i * p + (j % 2) * p / 2, j * row
+            r = min(HOLE_D_MAX / 2, inside(x, y) - HOLE_RIM,
+                    min(keep_dist(x, y, k) for k in keeps) - HOLE_WEB)
+            if 2 * r >= HOLE_D_MIN:
+                holes.append(cq.Solid.makeCylinder(r, h + 2, cq.Vector(x, y, z0 - 1)))
+    return cq.Workplane(obj=cq.Compound.makeCompound(holes))
+
+
+def nut_slot(x, y, z_top, out_deg, length):
+    """Horizontal slot for an M3 nut, centred on a vertical screw at (x, y). Its top is at z_top
+    (the nut is pressed up against it). It opens in direction out_deg, `length` mm from the screw axis,
+    and reaches 0.6 mm past the axis so the nut can be pushed in until it lines up."""
+    back = NUT_AF / 2 / math.cos(math.radians(30)) + 0.3
+    s = box(-back, length, -NUT_AF / 2, NUT_AF / 2, z_top - NUT_SLOT_H, z_top)
+    return s.rotate((0, 0, 0), (0, 0, 1), out_deg).translate((x, y, 0))
+
+
 # --------------------------------------------------------------------------
 # Printed parts
 # --------------------------------------------------------------------------
@@ -178,13 +273,18 @@ def make_base():
     b = box(-h, h, -h, h, -FLOOR_T, 0)
     b = b.union(box(-h, h, -h, h, 0, WALL_TOP_Z).cut(box(-h + WALL, h - WALL, -h + WALL, h - WALL, 0, WALL_TOP_Z)))
 
-    # corner blocks carrying the deck screws (M3 heat-set inserts from the top)
+    # corner blocks carrying the deck screws: M3 hole from the top, nut slid in through a slot
+    # in the outer x wall (stays reachable after assembly)
     for sx in (-1, 1):
         for sy in (-1, 1):
             blk = box(min(sx * (h - 14), sx * h), max(sx * (h - 14), sx * h),
                       min(sy * (h - 14), sy * h), max(sy * (h - 14), sy * h), 0, WALL_TOP_Z)
             b = b.union(blk)
-            b = b.cut(cyl(sx * DECK_SCREW, sy * DECK_SCREW, WALL_TOP_Z - 8, 8, INSERT_D))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * DECK_SCREW, sy * DECK_SCREW
+            b = b.cut(cyl(x, y, WALL_TOP_Z - 12, 12.01, M3_CLEAR))
+            b = b.cut(nut_slot(x, y, WALL_TOP_Z - NUT_SLOT_DEPTH, 0 if sx > 0 else 180, h - DECK_SCREW + 1))
 
     # servo: shaft on the axis, body toward +x, screwed from below with 4x M2
     for (x, y) in SERVO_BOTTOM_HOLES:
@@ -232,7 +332,7 @@ def make_hub():
     """Rotating platform hub. Carries the power bank and, on three legs, the upper deck.
     Prints flat, legs up; no supports."""
     z0, zt = HUB_Z0, HUB_TOP
-    hub = cyl(0, 0, z0, HUB_T, HUB_D)
+    hub = box(-HUB_L / 2, HUB_L / 2, -HUB_W / 2, HUB_W / 2, z0, zt).edges("|Z").fillet(HUB_CORNER_R)
 
     # servo horn: 4x M3 through, counterbored from the top; centre hole for the horn screw
     hub = hub.cut(cyl(0, 0, z0 - 1, HUB_T + 2, 8.0))
@@ -256,29 +356,42 @@ def make_hub():
     ps = PIN_SQ + PIN_CLEAR
     hub = hub.cut(cbox(*PIN_XY, zt - PIN_HUB_DEPTH, ps, ps, PIN_HUB_DEPTH + 0.01))
 
-    # legs for the upper deck, M3 insert in each leg top
+    # legs for the upper deck: M3 hole from the top, nut slid in through a slot in the leg's outer face
     leg_h = UDECK_Z0 - zt
     for (x, y) in LEG_XY:
         hub = hub.union(cbox(x, y, zt, LEG_SQ, LEG_SQ, leg_h).edges("|Z").fillet(2))
-        hub = hub.cut(cyl(x, y, UDECK_Z0 - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
-    return hub
+    for (x, y) in LEG_XY:
+        hub = hub.cut(cyl(x, y, UDECK_Z0 - 11, 11.01, M3_CLEAR))
+        hub = hub.cut(nut_slot(x, y, UDECK_Z0 - NUT_SLOT_DEPTH, 90 if y > 0 else 270, LEG_SQ / 2 + 1))
+
+    # holes: cables come up from under the hub through them; the bank spans them
+    rail_y = BANK_W / 2 + RAIL_GAP + RAIL_T / 2
+    keeps = [keep_circle(0, 0, 11.0),                                   # horn and its screw heads
+             keep_box(BANK_L / 2 + 2.5, 0, 3.0, 36.0),                  # end stop
+             keep_box(*PIN_XY, ps, ps)]
+    keeps += [keep_box(0, sy * rail_y, RAIL_X[1] - RAIL_X[0], RAIL_T) for sy in (-1, 1)]
+    keeps += [keep_circle(x, y, 3.5) for (x, y) in rect_holes(2 * BEARING_HOLE, 2 * BEARING_HOLE)]
+    keeps += [keep_box(x, y, LEG_SQ, LEG_SQ) for (x, y) in LEG_XY]
+    return hub.cut(hole_pattern(z0, HUB_T, rrect_inside(HUB_L / 2, HUB_W / 2, HUB_CORNER_R), keeps))
 
 
 def make_upper_deck():
     """Plate over the power bank, on the three hub legs. Carries the arms, Pi 4, Feather and
     camera mast. Prints flat, standoffs up; no supports."""
     z0, zt = UDECK_Z0, MOUNT_TOP
-    d = cyl(0, 0, z0, UDECK_T, HUB_D)
+    d = cyl(0, 0, z0, UDECK_T, UDECK_D)
 
     # leg screws: M3 counterbored from the top
     for (x, y) in LEG_XY:
         d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, M3_CLEAR))
         d = d.cut(cyl(x, y, zt - M3_HEAD_DEPTH, M3_HEAD_DEPTH + 1, M3_HEAD))
 
-    # arm mounts and camera mast: M3 inserts from the top
+    # arm mounts and camera mast: M3 through holes, nut pressed into a hex pocket in the underside
+    # (the underside is the bed face, so the pockets print without bridging)
     arm_xy = [polar(r, a) for a in ARM_ANGLES for r in ARM_SCREW_R]
     for (x, y) in arm_xy + cam_mast_screw_xy():
-        d = d.cut(cyl(x, y, zt - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
+        d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, M3_CLEAR))
+        d = d.cut(hex_pocket(x, y, z0 - 0.01, NUT_POCKET + 0.01))
 
     # standoffs: Pi 4 (M2.5, tall) and Feather (M2), self-tapping pilots
     for (u, v) in PI4_HOLES:
@@ -288,20 +401,43 @@ def make_upper_deck():
         x, y = board_xy(u, v, FEATHER_POSE)
         d = d.union(cyl(x, y, zt, STANDOFF_H, 5.0)).cut(cyl(x, y, zt, STANDOFF_H + 0.01, 1.7))
 
-    # wire holes next to each arm root (mic leads can run under the deck)
-    for a in ARM_ANGLES:
-        for side in (-1, 1):
-            x, y = polar(ARM_R0 - 6, a + side * 14)
-            d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, 6.0))
+    # wire slots either side of each arm root (mic leads can run under the deck)
+    keeps = []
+    for (x, y, ang) in mic_slot_poses():
+        d = d.cut(slot(x, y, z0 - 1, UDECK_T + 2, MIC_SLOT_L, MIC_SLOT_W, ang))
+        keeps.append(keep_slot(x, y, MIC_SLOT_L, MIC_SLOT_W, ang))
 
     # square hole for the bank's locking pin
     ps = PIN_SQ + PIN_CLEAR
     d = d.cut(cbox(*PIN_XY, z0 - 1, ps, ps, UDECK_T + 2))
+    keeps.append(keep_box(*PIN_XY, ps, ps))
 
     # power-cable slots over both ends of the bank (its USB port side is not known)
     for sx in (-1, 1):
         d = d.cut(box(min(sx * 80, sx * 94), max(sx * 80, sx * 94), -20, -4, z0 - 1, zt + 1))
-    return d
+        keeps.append(keep_box(sx * 87, -12, 14, 16))
+
+    # holes everywhere else (cables, filament); the arms, mast foot, legs and standoffs stay on solid plate
+    rd = UDECK_D / 2
+    for a in ARM_ANGLES:
+        keeps.append(keep_box(*polar((ARM_R0 + rd + 10) / 2, a), rd + 10 - ARM_R0, ARM_W, a))
+    keeps.append(keep_box(0, sum(CAM_FOOT_Y) / 2, CAM_MAST_W, CAM_FOOT_Y[1] - CAM_FOOT_Y[0]))
+    keeps += [keep_circle(x, y, M3_HEAD / 2) for (x, y) in LEG_XY]
+    keeps += [keep_circle(*board_xy(u, v, PI4_POSE), 3.0) for (u, v) in PI4_HOLES]
+    keeps += [keep_circle(*board_xy(u, v, FEATHER_POSE), 2.5) for (u, v) in rect_holes(*FEA_HOLES)]
+    return d.cut(hole_pattern(z0, UDECK_T, lambda x, y: rd - math.hypot(x, y), keeps))
+
+
+def mic_slot_poses():
+    """(x, y, angle) of the mic-lead slots: tangential, beside each arm root, inside the arm's inner end."""
+    out = []
+    for a in ARM_ANGLES:
+        cx, cy = polar(ARM_R0 - 8, a)
+        tx, ty = polar(1.0, a + 90)
+        for side in (-1, 1):
+            off = side * (ARM_W / 2 + 1 + MIC_SLOT_L / 2)
+            out.append((cx + off * tx, cy + off * ty, a + 90))
+    return out
 
 
 def make_arm(mic_r):
@@ -342,7 +478,7 @@ CAM_FOOT_Y = (-24.0, 26.0)
 
 
 def cam_mast_screw_xy():
-    """Upper-deck inserts for the camera mast (setup B's face mast uses the same four)."""
+    """Upper-deck screw holes for the camera mast (setup B's face mast uses the same four)."""
     return [(sx * 10.0, sy * 18.0) for sx in (-1, 1) for sy in (-1, 1)]
 
 
@@ -370,6 +506,9 @@ def make_camera_mast():
             g = g.union(so)
             hole = cq.Workplane("XZ").circle(0.85).extrude(20).translate((sx * CAM_HOLE_DX / 2, mast_y1 + 1, z))
             g = g.cut(hole)
+    # ribbon slot just under the camera board: the 16 mm ribbon goes through the mast to the back
+    # (18 mm bridge when printed on its side)
+    g = g.cut(box(-9.0, 9.0, mast_y0 - 1, mast_y1 + 1, board_top - CAM_H - 20.0, board_top - CAM_H - 2.0))
     # foot screw holes
     for (x, y) in cam_mast_screw_xy():
         g = g.cut(cyl(x, y, -1, foot_t + 2, M3_CLEAR))
@@ -510,9 +649,9 @@ METAL = cq.Color(0.85, 0.82, 0.70)
 
 
 def build():
+    # Base and deck are left out for now (first print: check that everything on the turntable fits).
+    # make_base() and make_deck() stay: camera-setups still uses them, and they come back later.
     parts = {
-        "base": make_base(),
-        "deck": make_deck(),
         "hub": make_hub(),
         "upper_deck": make_upper_deck(),
         "camera_mast": make_camera_mast().translate((0, 0, MOUNT_TOP)),
@@ -525,8 +664,6 @@ def build():
     stationary = cq.Assembly(name="stationary")
     rotating = cq.Assembly(name="rotating")
 
-    stationary.add(parts["base"], name="base [printed]", color=PRINT_BASE)
-    stationary.add(parts["deck"], name="deck [printed]", color=PRINT_BASE)
     servo_body, servo_horn = make_servo()
     stationary.add(servo_body, name="STS3215 servo", color=DARK)
     stationary.add(servo_horn, name="servo horns", color=STEEL)

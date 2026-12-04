@@ -50,8 +50,8 @@ SPOKE_W = 22.0
 SPOKE_END_R = 96.0                  # spoke ends (round) at this radius; arm screws at 72 and 92
 BOSS = 30.0                         # square boss on the back: mast or servo horn mounts here
 BOSS_T = 8.0
-MAST_INSERTS = rect_holes(20.0, 20.0)       # back of the boss, M3 inserts (setup B)
-CAMPOST_SCREW_X = 22.0                       # front of the plate, M3 inserts (camera post)
+MAST_SCREWS = rect_holes(20.0, 20.0)        # back of the boss, M3 nuts in side slots (setup B)
+CAMPOST_SCREW_X = 22.0                       # front of the plate, M3 nuts in pockets on the back (camera post)
 MIC_FRONT_Z = rig.ARM_T + rig.POST_H + rig.PAD_T - 0.2 + 1.0   # MEMS top above the spider front
 CAM_BOARD_FRONT_Z = 34.0            # camera board front face, level with the mic boards
 CAM_STANDOFF = 4.0
@@ -100,11 +100,12 @@ def make_spider():
         spoke = box(0, SPOKE_END_R, -SPOKE_W / 2, SPOKE_W / 2, -t, 0).union(cyl(SPOKE_END_R, 0, -t, t, SPOKE_W))
         s = s.union(spoke.rotate((0, 0, 0), (0, 0, 1), a))
     s = s.union(cbox(0, 0, -t - BOSS_T, BOSS, BOSS, BOSS_T).edges("|Z").fillet(3))
-    # arm mounts: M3 inserts from the front (same pattern as the option 1 hub)
+    # arm mounts: M3 through holes, nut in a hex pocket on the back (open on top while printing)
     for a in FACE_ANGLES:
         for r in rig.ARM_SCREW_R:
             x, y = polar(r, a)
-            s = s.cut(cyl(x, y, -rig.INSERT_DEPTH, rig.INSERT_DEPTH + 0.01, rig.INSERT_D))
+            s = s.cut(cyl(x, y, -t - 1, t + 2, rig.M3_CLEAR))
+            s = s.cut(rig.hex_pocket(x, y, -t - 0.01, rig.NUT_POCKET + 0.01))
         # wire holes at the arm roots, to run mic leads behind the face
         for side in (-1, 1):
             x, y = polar(rig.ARM_R0 - 8, a + side * 16)
@@ -115,12 +116,15 @@ def make_spider():
         x, y = polar(rig.HORN_HOLE_CIRCLE / 2, 45 + 90 * k)
         s = s.cut(cyl(x, y, -t - BOSS_T - 1, t + BOSS_T + 2, rig.M3_CLEAR))
         s = s.cut(cyl(x, y, -rig.M3_HEAD_DEPTH, rig.M3_HEAD_DEPTH + 1, rig.M3_HEAD))
-    # mast mount (setup B): M3 inserts in the back of the boss
-    for (x, y) in MAST_INSERTS:
-        s = s.cut(cyl(x, y, -t - BOSS_T - 0.01, rig.INSERT_DEPTH + 1, rig.INSERT_D))
-    # camera post: M3 inserts from the front
+    # mast mount (setup B): M3 holes in the back of the boss, nuts slid in from the boss sides (+/-x)
+    for (x, y) in MAST_SCREWS:
+        s = s.cut(cyl(x, y, -t - BOSS_T - 0.01, 9.0, rig.M3_CLEAR))
+        z_top = -t - BOSS_T + rig.NUT_SLOT_DEPTH + rig.NUT_SLOT_H     # 4 mm of boss behind the nut
+        s = s.cut(rig.nut_slot(x, y, z_top, 0 if x > 0 else 180, BOSS / 2 - abs(x) + 1))
+    # camera post: M3 through holes, nut in a hex pocket on the back of the plate
     for sx in (-1, 1):
-        s = s.cut(cyl(sx * CAMPOST_SCREW_X, 0, -rig.INSERT_DEPTH, rig.INSERT_DEPTH + 0.01, rig.INSERT_D))
+        s = s.cut(cyl(sx * CAMPOST_SCREW_X, 0, -t - 1, t + 2, rig.M3_CLEAR))
+        s = s.cut(rig.hex_pocket(sx * CAMPOST_SCREW_X, 0, -t - 0.01, rig.NUT_POCKET + 0.01))
     # ribbon slot for the camera cable, below the boss
     s = s.cut(box(-9, 9, -BOSS / 2 - 7, -BOSS / 2 - 2, -t - 1, 1))
     return s
@@ -160,7 +164,7 @@ def make_face_mast():
     for (x, y) in rig.cam_mast_screw_xy():
         m = m.cut(cyl(x, y, -1, 6, rig.M3_CLEAR))
     # face screws: through the post along y, counterbored at the back
-    for (x, dz) in MAST_INSERTS:
+    for (x, dz) in MAST_SCREWS:
         hole = cq.Workplane("XZ").circle(rig.M3_CLEAR / 2).extrude(-20).translate((x, post_y0 - 1, zc + dz))
         cb = cq.Workplane("XZ").circle(rig.M3_HEAD / 2).extrude(-4).translate((x, post_y1 - 3, zc + dz))
         m = m.cut(hole).cut(cb)
