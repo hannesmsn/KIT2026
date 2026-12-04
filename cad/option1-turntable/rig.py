@@ -44,9 +44,10 @@ BEARING_OPENING = 117.5
 BEARING_BALL_CIRCLE = 139.7
 BEARING_HOLE = 66.0                 # ESTIMATE: hole offset from centre, check your bearing
 
-# Raspberry Pi Zero W (official mechanical drawing)
-PIZ_L, PIZ_W = 65.0, 30.0
-PIZ_HOLES = (58.0, 23.0)            # M2.5
+# Raspberry Pi 4 Model B (official mechanical drawing): 85 x 56 mm, 4x M2.5 holes on 58 x 49 mm,
+# 3.5 mm in from the left (SD card) end. Board-local u runs along the long axis toward the USB/Ethernet end.
+PI4_L, PI4_W = 85.0, 56.0
+PI4_HOLES = [(-10.0 + su * 29.0, sv * 24.5) for su in (-1, 1) for sv in (-1, 1)]
 # Adafruit Feather RP2350 (Feather form factor: 2.0" x 0.9")
 FEA_L, FEA_W = 50.8, 22.86
 FEA_HOLES = (45.72, 17.78)          # 2.5 mm holes
@@ -57,8 +58,8 @@ CAM_HOLES_FROM_TOP = (2.0, 14.5)
 CAM_LENS_FROM_TOP = 9.5             # ESTIMATE (Pi Camera v2 layout)
 # DFRobot SEN0487 Fermion MEMS mic (18 x 12.5 mm, no mounting holes)
 MIC_L, MIC_W = 18.0, 12.5
-# Power bank (generic 10 000 mAh); set to yours
-BANK_L, BANK_W, BANK_H = 92.0, 62.0, 22.0
+# Power bank: the team's, measured by hand (160 x 82 x 28 mm)
+BANK_L, BANK_W, BANK_H = 160.0, 82.0, 28.0
 # Jetson Orin Nano Super dev kit (NVIDIA kit: 100 x 79 x 21 mm incl. heatsink)
 JET_L, JET_W, JET_H = 100.0, 79.0, 21.0
 
@@ -83,6 +84,26 @@ HUB_T = 6.0
 HUB_Z0 = HORN_TOP_Z                 # hub rests on horn and bearing together
 HUB_TOP = HUB_Z0 + HUB_T
 
+# The power bank lies flat on the hub. Three hub legs carry the upper deck over it; the arms,
+# boards and camera mast stand on the upper deck.
+BANK_CLEAR = 4.0                    # gap over the bank (its size is only roughly known)
+UDECK_T = 5.0
+UDECK_Z0 = HUB_TOP + BANK_H + BANK_CLEAR
+MOUNT_TOP = UDECK_Z0 + UDECK_T      # top face of the upper deck
+LEG_SQ = 12.0
+# Bank holder: side rails on the hub, end stop at +x, and a square pin through the upper deck
+# into the hub that blocks the -x (loading) end. Pull the pin and the bank slides out.
+RAIL_GAP = 0.75                     # per side, between bank and rail
+RAIL_T, RAIL_H = 3.0, 8.0
+RAIL_X = (-70.0, 70.0)
+PIN_SQ, PIN_CLEAR = 5.0, 0.4
+PIN_XY = (-(BANK_L / 2 - 1) - 1.0 - PIN_SQ / 2, 24.0)   # 1 mm past the bank's -x end
+PIN_HUB_DEPTH = 4.0
+# hub legs: clear of the bank's long sides, the Pi standoffs and the deck's wire holes
+LEG_XY = [(0.0, BANK_W / 2 + BANK_CLEAR + 1 + LEG_SQ / 2),
+          (52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2)),
+          (-52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2))]
+
 INSERT_D, INSERT_DEPTH = 4.0, 5.0   # M3 x 4 heat-set insert
 M3_CLEAR, M3_HEAD, M3_HEAD_DEPTH = 3.4, 6.5, 3.0
 
@@ -95,14 +116,17 @@ MIC_RADIUS_SHOWN = 150.0
 POST_H = 25.0
 PAD_T = 3.0
 
-PI_POS = (77.0, 150.0)              # (radius, angle) of board centre
-FEATHER_POS = (74.0, 30.0)
+# Board poses on the upper deck: (centre x, centre y, direction of the board's u axis in degrees)
+# The Pi 4 lies along y with its USB/Ethernet end toward +y. Its tall standoffs let it overhang
+# the flat root of the 210 deg arm, and it stays clear of the setup B face mast (x > -15).
+PI4_POSE = (-46.0, 18.5, 90.0)
+PI4_STANDOFF_H = 10.0
+FEATHER_POSE = (74.0 * math.cos(math.radians(30.0)), 74.0 * math.sin(math.radians(30.0)), 120.0)
 STANDOFF_H = 5.0
 
 CAM_FACING = 270.0                  # camera looks along -y
-CAM_LENS_Z = 80.0                   # lens height above hub top
-GANTRY_WIDTH = 30.0
-GANTRY_LEG_Y = BANK_W / 2 + 2.0     # inner face of legs
+CAM_LENS_Z = 80.0                   # lens height above the upper-deck top
+CAM_MAST_W = 30.0
 
 
 # --------------------------------------------------------------------------
@@ -129,19 +153,16 @@ def polar(r, deg):
     return r * math.cos(a), r * math.sin(a)
 
 
-def board_xy(u, v, pos):
-    """Board-local (u along long axis, v across) -> world xy.
-    The long axis is tangential at the board's (radius, angle)."""
-    rc, ang = pos
-    cx, cy = polar(rc, ang)
-    a = math.radians(ang + 90)
+def board_xy(u, v, pose):
+    """Board-local (u along long axis, v across) -> world xy, for a pose (cx, cy, direction of u)."""
+    cx, cy, d = pose
+    a = math.radians(d)
     return cx + u * math.cos(a) - v * math.sin(a), cy + u * math.sin(a) + v * math.cos(a)
 
 
-def place_board(shape, pos, z):
-    rc, ang = pos
-    cx, cy = polar(rc, ang)
-    return shape.rotate((0, 0, 0), (0, 0, 1), ang + 90).translate((cx, cy, z))
+def place_board(shape, pose, z):
+    cx, cy, d = pose
+    return shape.rotate((0, 0, 0), (0, 0, 1), d).translate((cx, cy, z))
 
 
 def rect_holes(dx, dy):
@@ -208,7 +229,8 @@ def make_deck():
 
 
 def make_hub():
-    """Rotating platform hub. Carries the electronics; prints flat."""
+    """Rotating platform hub. Carries the power bank and, on three legs, the upper deck.
+    Prints flat, legs up; no supports."""
     z0, zt = HUB_Z0, HUB_TOP
     hub = cyl(0, 0, z0, HUB_T, HUB_D)
 
@@ -225,36 +247,61 @@ def make_hub():
         hub = hub.cut(cyl(x, y, z0 - 1, HUB_T + 2, M3_CLEAR))
         hub = hub.cut(cone(x, y, zt - 1.8, 1.81, M3_CLEAR, 7.0))
 
-    # arm mounts: M3 inserts from the top
-    for a in ARM_ANGLES:
-        for r in ARM_SCREW_R:
-            x, y = polar(r, a)
-            hub = hub.cut(cyl(x, y, zt - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
-
-    # camera gantry feet: M3 inserts from the top
-    for (x, y) in gantry_screw_xy():
-        hub = hub.cut(cyl(x, y, zt - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
-
-    # power-bank end stop on the +x end (other end held with a hook-and-loop strap)
+    # power bank: end stop on the +x end, side rails, and the blind hole for the locking pin at -x
     hub = hub.union(box(BANK_L / 2 + 1, BANK_L / 2 + 4, -18, 18, zt, zt + 6))
-    # strap slots either side of the bank, under the gantry-free -x half
     for sy in (-1, 1):
-        hub = hub.cut(box(-30, -10, sy * (BANK_W / 2 + 4) - 2, sy * (BANK_W / 2 + 4) + 2, z0 - 1, zt + 1))
+        y_in = sy * (BANK_W / 2 + RAIL_GAP)
+        y_out = sy * (BANK_W / 2 + RAIL_GAP + RAIL_T)
+        hub = hub.union(box(*RAIL_X, min(y_in, y_out), max(y_in, y_out), zt, zt + RAIL_H))
+    ps = PIN_SQ + PIN_CLEAR
+    hub = hub.cut(cbox(*PIN_XY, zt - PIN_HUB_DEPTH, ps, ps, PIN_HUB_DEPTH + 0.01))
 
-    # standoffs: Pi Zero W (M2.5) and Feather (M2), self-tapping pilots
-    for (u, v) in rect_holes(*PIZ_HOLES):
-        x, y = board_xy(u, v, PI_POS)
-        hub = hub.union(cyl(x, y, zt, STANDOFF_H, 6.0)).cut(cyl(x, y, zt, STANDOFF_H + 0.01, 2.2))
+    # legs for the upper deck, M3 insert in each leg top
+    leg_h = UDECK_Z0 - zt
+    for (x, y) in LEG_XY:
+        hub = hub.union(cbox(x, y, zt, LEG_SQ, LEG_SQ, leg_h).edges("|Z").fillet(2))
+        hub = hub.cut(cyl(x, y, UDECK_Z0 - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
+    return hub
+
+
+def make_upper_deck():
+    """Plate over the power bank, on the three hub legs. Carries the arms, Pi 4, Feather and
+    camera mast. Prints flat, standoffs up; no supports."""
+    z0, zt = UDECK_Z0, MOUNT_TOP
+    d = cyl(0, 0, z0, UDECK_T, HUB_D)
+
+    # leg screws: M3 counterbored from the top
+    for (x, y) in LEG_XY:
+        d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, M3_CLEAR))
+        d = d.cut(cyl(x, y, zt - M3_HEAD_DEPTH, M3_HEAD_DEPTH + 1, M3_HEAD))
+
+    # arm mounts and camera mast: M3 inserts from the top
+    arm_xy = [polar(r, a) for a in ARM_ANGLES for r in ARM_SCREW_R]
+    for (x, y) in arm_xy + cam_mast_screw_xy():
+        d = d.cut(cyl(x, y, zt - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
+
+    # standoffs: Pi 4 (M2.5, tall) and Feather (M2), self-tapping pilots
+    for (u, v) in PI4_HOLES:
+        x, y = board_xy(u, v, PI4_POSE)
+        d = d.union(cyl(x, y, zt, PI4_STANDOFF_H, 6.0)).cut(cyl(x, y, zt, PI4_STANDOFF_H + 0.01, 2.2))
     for (u, v) in rect_holes(*FEA_HOLES):
-        x, y = board_xy(u, v, FEATHER_POS)
-        hub = hub.union(cyl(x, y, zt, STANDOFF_H, 5.0)).cut(cyl(x, y, zt, STANDOFF_H + 0.01, 1.7))
+        x, y = board_xy(u, v, FEATHER_POSE)
+        d = d.union(cyl(x, y, zt, STANDOFF_H, 5.0)).cut(cyl(x, y, zt, STANDOFF_H + 0.01, 1.7))
 
-    # cable pass-throughs next to each arm root (mic wires can run underneath if wanted)
+    # wire holes next to each arm root (mic leads can run under the deck)
     for a in ARM_ANGLES:
         for side in (-1, 1):
             x, y = polar(ARM_R0 - 6, a + side * 14)
-            hub = hub.cut(cyl(x, y, z0 - 1, HUB_T + 2, 6.0))
-    return hub
+            d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, 6.0))
+
+    # square hole for the bank's locking pin
+    ps = PIN_SQ + PIN_CLEAR
+    d = d.cut(cbox(*PIN_XY, z0 - 1, ps, ps, UDECK_T + 2))
+
+    # power-cable slots over both ends of the bank (its USB port side is not known)
+    for sx in (-1, 1):
+        d = d.cut(box(min(sx * 80, sx * 94), max(sx * 80, sx * 94), -20, -4, z0 - 1, zt + 1))
+    return d
 
 
 def make_arm(mic_r):
@@ -282,38 +329,39 @@ def make_arm(mic_r):
     return a
 
 
-def gantry_screw_xy():
-    return [(sx * 8.0, sy * (GANTRY_LEG_Y + 4 + 6)) for sx in (-1, 1) for sy in (-1, 1)]
+def make_bank_pin():
+    """Square pin with a flat head that locks the power bank. Built in place (z = 0 at the hub top
+    face, shaft down into the hub). Prints lying on its side, T profile on the bed."""
+    shaft_l = PIN_HUB_DEPTH + (UDECK_Z0 - HUB_TOP) + UDECK_T - 0.5
+    p = cbox(*PIN_XY, -PIN_HUB_DEPTH + 0.5, PIN_SQ, PIN_SQ, shaft_l)
+    p = p.union(cbox(*PIN_XY, -PIN_HUB_DEPTH + 0.5 + shaft_l, 12.0, PIN_SQ, 3.0))
+    return p
 
 
-def make_gantry():
-    """Bridge over the power bank with a mast for the camera.
-    Built in place (z = 0 is the hub top). Prints lying on its side (x up): no supports."""
-    hw = GANTRY_WIDTH / 2
-    yi = GANTRY_LEG_Y
-    leg_t, foot_l, foot_t = 4.0, 12.0, 4.0
-    bridge_z0 = BANK_H + 2.0
-    bridge_t = 4.0
-    g = cq.Workplane("XY")
-    parts = [
-        box(-hw, hw, -yi - leg_t, -yi, 0, bridge_z0 + bridge_t),             # legs
-        box(-hw, hw, yi, yi + leg_t, 0, bridge_z0 + bridge_t),
-        box(-hw, hw, -yi - leg_t - foot_l, -yi, 0, foot_t),                  # feet
-        box(-hw, hw, yi, yi + leg_t + foot_l, 0, foot_t),
-        box(-hw, hw, -yi - leg_t, yi + leg_t, bridge_z0, bridge_z0 + bridge_t),  # bridge
-    ]
+CAM_FOOT_Y = (-24.0, 26.0)
+
+
+def cam_mast_screw_xy():
+    """Upper-deck inserts for the camera mast (setup B's face mast uses the same four)."""
+    return [(sx * 10.0, sy * 18.0) for sx in (-1, 1) for sy in (-1, 1)]
+
+
+def make_camera_mast():
+    """Foot plate and mast for the camera, on the middle of the upper deck.
+    Built in place (z = 0 is the upper-deck top). Prints lying on its side (x up): no supports."""
+    hw = CAM_MAST_W / 2
+    foot_y0, foot_y1 = CAM_FOOT_Y
+    foot_t = 4.0
     # mast: its -y face carries the camera, lens close to the rotation axis
     mast_y0, mast_y1 = 4.0, 10.0
     board_top = CAM_LENS_Z + CAM_LENS_FROM_TOP
     mast_top = board_top + 3
-    parts.append(box(-hw, hw, mast_y0, mast_y1, bridge_z0, mast_top))
+    g = box(-hw, hw, foot_y0, foot_y1, 0, foot_t)
+    g = g.union(box(-hw, hw, mast_y0, mast_y1, 0, mast_top))
     # gusset behind the mast
-    gus = (cq.Workplane("YZ").polyline([(mast_y1, bridge_z0 + bridge_t), (yi, bridge_z0 + bridge_t),
-                                         (mast_y1, bridge_z0 + 40)]).close()
+    gus = (cq.Workplane("YZ").polyline([(mast_y1, foot_t), (foot_y1, foot_t), (mast_y1, foot_t + 40)]).close()
            .extrude(4, both=True))
-    parts.append(gus)
-    for p in parts:
-        g = g.union(p) if g.vals() else p
+    g = g.union(gus)
     # camera standoffs (4 mm) and M2 pilot holes
     for hz in CAM_HOLES_FROM_TOP:
         for sx in (-1, 1):
@@ -322,11 +370,9 @@ def make_gantry():
             g = g.union(so)
             hole = cq.Workplane("XZ").circle(0.85).extrude(20).translate((sx * CAM_HOLE_DX / 2, mast_y1 + 1, z))
             g = g.cut(hole)
-    # feet holes
-    for (x, y) in gantry_screw_xy():
+    # foot screw holes
+    for (x, y) in cam_mast_screw_xy():
         g = g.cut(cyl(x, y, -1, foot_t + 2, M3_CLEAR))
-    # ribbon-cable window through the bridge
-    g = g.cut(box(-9, 9, mast_y0 - 6, mast_y0 - 1, bridge_z0 - 1, bridge_z0 + bridge_t + 1))
     return g
 
 
@@ -358,49 +404,66 @@ def make_bearing():
     return lower.union(race), upper
 
 
-def make_pizero():
-    zb = HUB_TOP + STANDOFF_H
-    pcb = cbox(0, 0, 0, PIZ_L, PIZ_W, 1.6).edges("|Z").fillet(3)
-    for (u, v) in rect_holes(*PIZ_HOLES):
+def pi4_local():
+    """Pi 4 board and main parts, board-local (u along +x toward the USB/Ethernet end, PCB bottom at z = 0).
+    Positions follow the official drawing, rounded; heights are typical."""
+    pcb = cbox(0, 0, 0, PI4_L, PI4_W, 1.4).edges("|Z").fillet(3)
+    for (u, v) in PI4_HOLES:
         pcb = pcb.cut(cyl(u, v, -1, 4, 2.75))
-    comps = [cbox(-2, -2, 1.6, 12, 12, 1.2),            # SoC
-             cbox(-26.5, 0, 1.6, 12, 11.5, 1.4),        # micro-SD
-             cbox(-20.6, -11.0, 1.6, 11.2, 7.6, 3.3),   # mini-HDMI
-             cbox(9.9, -12.0, 1.6, 8, 5.6, 2.6),        # micro-USB (data)
-             cbox(22.5, -12.0, 1.6, 8, 5.6, 2.6),       # micro-USB (power)
-             cbox(30.0, 0, 1.6, 4.5, 17, 1.3),          # camera connector
-             cbox(0, 11.5, 1.6, 51, 5, 0.3)]            # GPIO pad row
+    x = lambda mm: mm - PI4_L / 2          # drawing x (from the SD end) -> u
+    y = lambda mm: mm - PI4_W / 2          # drawing y (from the USB-C edge) -> v
+    comps = [cbox(x(29.0), y(32.0), 1.4, 15, 15, 2.4),          # SoC
+             cbox(x(32.5), y(52.5), 1.4, 51, 5, 8.5),           # GPIO header
+             cbox(x(77.0), y(9.0), 1.4, 17.5, 13.5, 16.0),      # USB 2.0 pair
+             cbox(x(77.0), y(27.0), 1.4, 17.5, 13.5, 16.0),     # USB 3.0 pair
+             cbox(x(76.5), y(45.75), 1.4, 21, 16, 13.5),        # Ethernet
+             cbox(x(11.2), y(3.0), 1.4, 9, 7.5, 3.2),           # USB-C power
+             cbox(x(26.0), y(3.0), 1.4, 7.5, 6.5, 3.0),         # micro-HDMI 0
+             cbox(x(39.5), y(3.0), 1.4, 7.5, 6.5, 3.0),         # micro-HDMI 1
+             cbox(x(45.0), y(11.5), 1.4, 4, 22, 5.5),           # camera (CSI) connector
+             cbox(x(54.0), y(5.0), 1.4, 7, 12, 6.0)]            # audio jack
     c = comps[0]
     for p in comps[1:]:
         c = c.union(p)
-    return place_board(pcb, PI_POS, zb), place_board(c, PI_POS, zb)
+    return pcb, c
 
 
-def make_feather():
-    zb = HUB_TOP + STANDOFF_H
+def make_pi4():
+    zb = MOUNT_TOP + PI4_STANDOFF_H
+    pcb, c = pi4_local()
+    return place_board(pcb, PI4_POSE, zb), place_board(c, PI4_POSE, zb)
+
+
+def feather_local():
     pcb = cbox(0, 0, 0, FEA_L, FEA_W, 1.6).edges("|Z").fillet(2.5)
     for (u, v) in rect_holes(*FEA_HOLES):
         pcb = pcb.cut(cyl(u, v, -1, 4, 2.5))
     c = cbox(-22.4, 0, 1.6, 7.5, 9.0, 3.2).union(cbox(2, 0, 1.6, 7, 7, 0.9)).union(cbox(14, 0, 1.6, 6, 6, 0.8))
-    return place_board(pcb, FEATHER_POS, zb), place_board(c, FEATHER_POS, zb)
+    return pcb, c
+
+
+def make_feather():
+    zb = MOUNT_TOP + STANDOFF_H
+    pcb, c = feather_local()
+    return place_board(pcb, FEATHER_POSE, zb), place_board(c, FEATHER_POSE, zb)
 
 
 def make_camera():
-    board_top = HUB_TOP + CAM_LENS_Z + CAM_LENS_FROM_TOP
+    board_top = MOUNT_TOP + CAM_LENS_Z + CAM_LENS_FROM_TOP
     y_back = 0.0                                          # front of the standoffs
     pcb = box(-CAM_W / 2, CAM_W / 2, y_back - 1.0, y_back, board_top - CAM_H, board_top)
     for hz in CAM_HOLES_FROM_TOP:
         for sx in (-1, 1):
             pcb = pcb.cut(cq.Workplane("XZ").circle(1.1).extrude(5)
                           .translate((sx * CAM_HOLE_DX / 2, y_back + 2, board_top - hz)))
-    zc = HUB_TOP + CAM_LENS_Z
+    zc = MOUNT_TOP + CAM_LENS_Z
     holder = box(-4.5, 4.5, y_back - 1 - 4.0, y_back - 1, zc - 4.5, zc + 4.5)
     lens = cq.Workplane("XZ").circle(3.6).extrude(4.0).translate((0, y_back - 5.0, zc))
     return pcb, holder.union(lens)
 
 
 def make_mic(mic_r, ang):
-    top = HUB_TOP + ARM_T + POST_H + PAD_T
+    top = MOUNT_TOP + ARM_T + POST_H + PAD_T
     z = top - 1.8
     pcb = cbox(0, 0, 0, MIC_L, MIC_W, 1.6)
     mems = cbox(0, 0, 1.6, 3.5, 2.65, 1.0)
@@ -451,7 +514,9 @@ def build():
         "base": make_base(),
         "deck": make_deck(),
         "hub": make_hub(),
-        "camera_gantry": make_gantry().translate((0, 0, HUB_TOP)),
+        "upper_deck": make_upper_deck(),
+        "camera_mast": make_camera_mast().translate((0, 0, MOUNT_TOP)),
+        "bank_pin": make_bank_pin().translate((0, 0, HUB_TOP)),
     }
     for r in MIC_RADII:
         parts[f"mic_arm_r{int(r)}"] = make_arm(r)
@@ -474,17 +539,19 @@ def build():
 
     rotating.add(b_upper, name="lazy-Susan bearing (upper)", color=STEEL)
     rotating.add(parts["hub"], name="hub [printed]", color=PRINT)
-    rotating.add(parts["camera_gantry"], name="camera gantry [printed]", color=PRINT2)
+    rotating.add(parts["upper_deck"], name="upper deck [printed]", color=PRINT)
+    rotating.add(parts["camera_mast"], name="camera mast [printed]", color=PRINT2)
+    rotating.add(parts["bank_pin"], name="bank pin [printed]", color=PRINT2)
     for k, a in enumerate(ARM_ANGLES):
-        arm = parts[f"mic_arm_r{int(MIC_RADIUS_SHOWN)}"].translate((0, 0, HUB_TOP)).rotate((0, 0, 0), (0, 0, 1), a)
+        arm = parts[f"mic_arm_r{int(MIC_RADIUS_SHOWN)}"].translate((0, 0, MOUNT_TOP)).rotate((0, 0, 0), (0, 0, 1), a)
         rotating.add(arm, name=f"mic arm {k + 1} [printed]", color=PRINT2)
         mp, mc = make_mic(MIC_RADIUS_SHOWN, a)
         rotating.add(mp, name=f"SEN0487 mic {k + 1}", color=PCB_BLUE)
         rotating.add(mc, name=f"mic {k + 1} parts", color=METAL)
     rotating.add(make_bank(), name="power bank", color=cq.Color(0.20, 0.22, 0.26))
-    pp, pc = make_pizero()
-    rotating.add(pp, name="Pi Zero W", color=PCB_GREEN)
-    rotating.add(pc, name="Pi Zero parts", color=CHIP)
+    pp, pc = make_pi4()
+    rotating.add(pp, name="Raspberry Pi 4", color=PCB_GREEN)
+    rotating.add(pc, name="Pi 4 parts", color=CHIP)
     fp, fc = make_feather()
     rotating.add(fp, name="Feather RP2350", color=PCB_BLACK)
     fc_color = cq.Color(0.75, 0.75, 0.78)
@@ -515,6 +582,7 @@ if __name__ == "__main__":
         bb = p.val().BoundingBox()
         print(f"{name:18s} {bb.xlen:7.1f} x {bb.ylen:7.1f} x {bb.zlen:6.1f} mm  valid={p.val().isValid()}")
     print(f"horn top / hub underside z = {HORN_TOP_Z:.2f}, hub top = {HUB_TOP:.2f}, "
-          f"mic plane z = {HUB_TOP + ARM_T + POST_H + PAD_T - 0.2:.1f}, lens z = {HUB_TOP + CAM_LENS_Z:.1f}")
+          f"upper deck {UDECK_Z0:.2f} -> {MOUNT_TOP:.2f}, "
+          f"mic plane z = {MOUNT_TOP + ARM_T + POST_H + PAD_T - 0.2:.1f}, lens z = {MOUNT_TOP + CAM_LENS_Z:.1f}")
     export(parts, assy)
     print("exported to", OUT)

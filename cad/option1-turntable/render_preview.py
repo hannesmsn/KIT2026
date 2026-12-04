@@ -70,6 +70,6 @@ if __name__ == "__main__":
     render(*rig_only, 90, -90, "preview_top.png", title="Top view (rig only)")
     render(*rig_only, 0, -90, "preview_front.png", title="Front view (rig only)")
     under = collect(assy, skip=("Jetson", "adapter", "deck", "bearing", "hub", "arm", "SEN0487", "mic ", "bank",
-                                "Pi Zero", "Feather", "camera", "gantry"))
+                                "Pi 4", "Feather", "camera"))
     render(*under, 35, -50, "preview_base.png", title="Base with servo (deck removed)")
     print("ok")

@@ -6,7 +6,8 @@
 Parametric CadQuery model of the build described in `Software pipeline research.md`.
 It has a horizontal platform on a 6" lazy-Susan bearing. The STS3215 servo turns the
 platform step by step, and its encoder gives the angle. Three SEN0487 mics sit at 120°
-on a 150 mm radius. The Feather RP2350, Pi Zero W, power bank and Joy-IT camera ride on the hub.
+on a 150 mm radius. The power bank (160 × 82 × 28 mm) lies flat on the hub between two rails and is locked by a pull-out pin. An upper deck on three
+hub legs sits over it and carries the arms, the Raspberry Pi 4, the Feather RP2350 and the camera mast.
 
 Interactive viewer: open `viewer/index.html` through any local web server
 (`python -m http.server -d cad/option1-turntable/viewer`), or use the published artifact.
@@ -36,8 +37,10 @@ python -m venv .venv
 |---|---|---|---|---|
 | Base | `base.stl` | 180 × 180 × 30 | 1 | Floor down |
 | Deck | `deck.stl` | 180 × 180 × 4 | 1 | Flat |
-| Hub | `hub.stl` | Ø200 × 12 | 1 | Flat, standoffs up (needs a 200 mm bed) |
-| Camera gantry | `camera_gantry.stl` | 30 × 98 × 93 | 1 | On its side, profile on the bed |
+| Hub | `hub.stl` | Ø200 × 38 | 1 | Flat, legs and rails up (needs a 200 mm bed) |
+| Upper deck | `upper_deck.stl` | Ø200 × 15 | 1 | Flat, standoffs up (needs a 200 mm bed) |
+| Camera mast | `camera_mast.stl` | 30 × 50 × 93 | 1 | On its side, profile on the bed |
+| Bank pin | `bank_pin.stl` | 12 × 5 × 44 | 1 | On its side, T profile on the bed |
 | Mic arm | `mic_arm_r150.stl` (or `_r100`, `_r125`) | 99 × 26 × 34 | 3 | Flat, column up |
 
 None of the parts needs supports.
@@ -51,13 +54,14 @@ None of the parts needs supports.
 | 26.2 → 30.2 | Deck |
 | 30.2 → 38.1 | Lazy-Susan bearing |
 | 38.1 | Horn top = bearing top = hub underside |
-| 44.1 | Hub top |
-| 77.9 | Mic plane |
-| 124.1 | Camera lens axis |
+| 44.1 | Hub top, power bank 44.1 → 72.1 |
+| 76.1 → 81.1 | Upper deck |
+| 114.9 | Mic plane |
+| 161.1 | Camera lens axis |
 
 ## Hardware
 
-14 × M3×4 heat-set inserts (base corners 4, hub arm mounts 6, gantry feet 4).
+17 × M3×4 heat-set inserts (base corners 4, hub leg tops 3, upper-deck arm mounts 6, camera mast 4).
 
 | Joint | Fasteners |
 |---|---|
@@ -65,11 +69,12 @@ None of the parts needs supports.
 | Bearing lower plate to deck | 4 × M3×8 button head + nut |
 | Hub to bearing top plate | 4 × M3×10 countersunk + thin nut (sits in the 5.5 mm gap between the plates) |
 | Hub to horn | 4 × M3×6 |
+| Upper deck to hub legs | 3 × M3×8, heads in the deck's counterbores |
 | Arms | 6 × M3×8 |
-| Gantry | 4 × M3×8 |
+| Camera mast | 4 × M3×8 |
 | Servo to base | 4 × M2×8 from below |
-| Boards | Pi Zero 4 × M2.5×6 self-tapping; Feather 4 × M2×5; camera 4 × M2×5 |
-| Other | 4 rubber feet Ø12, 20 mm hook-and-loop strap, 22-pin Pi Zero camera ribbon |
+| Boards | Pi 4 4 × M2.5×12 self-tapping (10 mm standoffs); Feather 4 × M2×5; camera 4 × M2×5 |
+| Other | 4 rubber feet Ø12, 15-pin Pi camera ribbon (≥ 15 cm) |
 
 ## Assembly order
 
@@ -82,7 +87,11 @@ None of the parts needs supports.
    Then fix the hub to the top plate.
 7. Run the servo through a few full turns, then tighten the deck screws.
    They stay reachable outside the hub.
-8. Fit the arms, the mics (glued, pins down), the gantry, camera, Pi Zero W, Feather and power bank.
+8. Screw the upper deck onto the three hub legs.
+9. Slide the power bank in from the −x side, between the rails, against the end stop. Push the pin
+   down through the deck's square hole into the hub. To take the bank out, pull the pin and slide it
+   out the same way. Run the power cable up through the slot over the bank's port end.
+10. Fit the arms, the mics (glued, pins down), the camera mast, camera, Pi 4 and Feather.
 
 ## Dimension sources and assumptions
 
@@ -104,5 +113,6 @@ Assumed. Measure your part and change the constant in `rig.py`:
   If the hub rocks or lifts off the bearing, adjust `SERVO_BOSS_H`.
 - Mic port position. The pocket centres the board on the radius. Check where the port sits and
   which way it faces; the research asks for mic positions within ±2 mm.
-- Power bank 92 × 62 × 22 mm (`BANK_*`).
+- Power bank 160 × 82 × 28 mm (`BANK_*`), measured by hand. The rails leave 0.75 mm per side
+  (`RAIL_GAP`) and the deck sits 4 mm above it (`BANK_CLEAR`). The pin sits 1 mm past its −x end.
 - Camera lens 9.5 mm below the board's top edge (Pi Camera v2 layout).
