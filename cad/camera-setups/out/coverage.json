@@ -1,0 +1,42 @@
+{
+  "A": {
+    "title": "A  Turntable, mics up (option 1)",
+    "windows": 12,
+    "az_band_rel": 1.0,
+    "el_band_rel": 3.6279552785433,
+    "az_front_rel": 1.0,
+    "el_front_rel": 2.7966357813585514,
+    "el_horizon_rel": 21.494647687023747,
+    "ambiguous_fraction": 0.8841269841269841
+  },
+  "B": {
+    "title": "B  Panning face: mics + camera face forward",
+    "windows": 36,
+    "az_band_rel": 1.2247448713915894,
+    "el_band_rel": 0.8829586826143443,
+    "az_front_rel": 1.2247448713915894,
+    "el_front_rel": 0.8925198976224357,
+    "el_horizon_rel": 0.8662892235824289,
+    "ambiguous_fraction": 0.0
+  },
+  "C": {
+    "title": "C  Spinning face, acoustic camera",
+    "windows": 12,
+    "az_band_rel": 2.165497626829945,
+    "el_band_rel": 1.5604491537924032,
+    "az_front_rel": 1.69415637377639,
+    "el_front_rel": 1.5962666587138683,
+    "el_horizon_rel": 1.5009143164482328,
+    "ambiguous_fraction": 0.7468253968253968
+  },
+  "D": {
+    "title": "D  Turntable, one mic raised 80 mm",
+    "windows": 36,
+    "az_band_rel": 0.5773502691896258,
+    "el_band_rel": 1.3149104305220911,
+    "az_front_rel": 0.5773502691896258,
+    "el_front_rel": 1.2075148837150065,
+    "el_horizon_rel": 1.6170072028838078,
+    "ambiguous_fraction": 0.0
+  }
+}
