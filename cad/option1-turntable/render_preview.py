@@ -69,7 +69,7 @@ if __name__ == "__main__":
     rig_only = collect(assy, skip=("Jetson", "adapter"))
     render(*rig_only, 90, -90, "preview_top.png", title="Top view (rig only)")
     render(*rig_only, 0, -90, "preview_front.png", title="Front view (rig only)")
-    under = collect(assy, skip=("Jetson", "adapter", "deck", "bearing", "hub", "arm", "SEN0487", "mic ", "bank",
-                                "Pi 4", "Feather", "camera"))
-    render(*under, 35, -50, "preview_base.png", title="Base with servo (deck removed)")
+    hub = collect(assy, skip=("Jetson", "adapter", "upper deck", "arm", "SEN0487", "mic ", "bank", "Pi 4",
+                              "Raspberry", "Feather", "camera", "IMX219"))
+    render(*hub, 40, -60, "preview_hub.png", title="Hub on servo and bearing (upper deck and bank removed)")
     print("ok")

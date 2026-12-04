@@ -33,18 +33,45 @@ python -m venv .venv
 
 ## Printed parts
 
+**First print = fit test without the base.** Base and deck are not in the print set for now: the point is
+to check that the bank, Pi 4, Feather, camera, mics and arms all fit on the turntable. `make_base()` and
+`make_deck()` are still in `rig.py` (camera-setups uses them), they are just not built or exported. To put
+them back, add them to `build()` again.
+
 | Part | File | Size (mm) | Qty | Orientation |
 |---|---|---|---|---|
-| Base | `base.stl` | 180 × 180 × 30 | 1 | Floor down |
-| Deck | `deck.stl` | 180 × 180 × 4 | 1 | Flat |
-| Hub | `hub.stl` | Ø200 × 38 | 1 | Flat, legs and rails up (needs a 200 mm bed) |
+| Hub | `hub.stl` | 176 × 152 × 38 | 1 | Flat, legs and rails up |
 | Upper deck | `upper_deck.stl` | Ø200 × 15 | 1 | Flat, standoffs up (needs a 200 mm bed) |
-| Camera mast | `camera_mast.stl` | 30 × 50 × 93 | 1 | On its side, profile on the bed |
+| Camera mast | `camera_mast.stl` | 30 × 50 × 93 | 1 | On its side, profile on the bed (the ribbon slot is an 18 mm bridge) |
 | Bank pin | `bank_pin.stl` | 12 × 5 × 44 | 1 | On its side, T profile on the bed |
 | Mic arm | `mic_arm_r150.stl` (or `_r100`, `_r125`) | 99 × 26 × 34 | 3 | Flat, column up |
 
 None of the parts needs supports. No heat-set inserts: every threaded joint uses a plain M3 hex nut in a
-printed pocket or slot (see Hardware).
+printed pocket or slot (see Hardware). Print only the arm set for the radius you want (r150 is shown).
+
+### Holes: less filament, more ways for cables
+
+The hub and the upper deck are full of round holes (up to Ø18 mm, so a USB-C, micro-USB or micro-HDMI plug
+passes). Each hole keeps at least 4 mm of plastic to its neighbours, the rim, and every screw, leg, rail,
+standoff and the arm and mast feet, so those all sit on solid plate. Change the pattern with `HOLE_*` in
+`rig.py`.
+
+| Part | Before | Now |
+|---|---|---|
+| Hub (also shrunk from Ø200 to a 176 × 152 rectangle: still covers the bearing's corner screws) | 207 cm³ | 143 cm³ |
+| Upper deck | 154 cm³ | 121 cm³ |
+| Camera mast | 25 cm³ | 23 cm³ |
+| Base + deck (left out for now) | 295 cm³ | 0 |
+
+Total for one set (hub, upper deck, mast, pin, 3 × r150 arm) is about 340 cm³ of solid volume, down from
+about 730 cm³ with the base. The slicer saves more: for this fit test, 2–3 walls and 10–15 % infill are enough.
+
+Cable ways:
+- Hub: holes on both sides of the bank, outside the rails, for cables from below (servo, power).
+- Upper deck: holes all over, a 16 × 7 mm slot either side of each arm root for the mic leads, and the
+  two power-cable slots over the bank ends.
+- Camera mast: an 18 × 18 mm slot just under the camera board, so the ribbon goes straight through to the
+  back of the mast, toward the Pi.
 
 ## Height stack (z = top of base floor)
 
@@ -71,7 +98,8 @@ No heat-set inserts, no soldering iron. The printed parts hold standard M3 hex n
 - **Hex pocket** (underside of the upper deck): a 5.7 mm hex, 2.6 mm deep. Press the nut in (pliers or a
   screw pulled through from above). If one is loose, a dab of glue or tape holds it during assembly.
 
-17 extra M3 nuts in all: base corners 4, hub legs 3, upper-deck arm mounts 6, camera mast 4.
+17 extra M3 nuts in all: base corners 4, hub legs 3, upper-deck arm mounts 6, camera mast 4
+(13 for the fit test without the base).
 Fit test: print one mic arm first and try a nut and screw in it; if the nuts are too tight or loose,
 change `NUT_AF` in `rig.py` (0.2 mm per step) and re-export.
 
@@ -89,6 +117,9 @@ change `NUT_AF` in `rig.py` (0.2 mm per step) and re-export.
 | Other | 4 rubber feet Ø12, 15-pin Pi camera ribbon (≥ 15 cm) |
 
 ## Assembly order
+
+For the fit test without the base, do steps 1, 8, 9 and 10 (the hub lies flat on the table; the servo
+and bearing are not needed yet).
 
 1. Press 10 M3 nuts into the hex pockets under the upper deck. Screw the arms and the camera mast
    onto the upper deck now: the pockets are covered once the deck sits on the legs.

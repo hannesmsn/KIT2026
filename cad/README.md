@@ -4,6 +4,6 @@ Each folder is one candidate mechanical design. None has been chosen yet.
 
 | Option | Folder | Idea | Status |
 |---|---|---|---|
-| 1 | [option1-turntable/](option1-turntable/) | Horizontal platform on a 6" lazy-Susan bearing, turned step by step by the STS3215 servo; 3 mics at 120° on arms; power bank on the hub, Pi 4, Feather and camera on an upper deck above it | Candidate, may not be used |
+| 1 | [option1-turntable/](option1-turntable/) | Horizontal platform on a 6" lazy-Susan bearing, turned step by step by the STS3215 servo; 3 mics at 120° on arms; power bank on the hub, Pi 4, Feather and camera on an upper deck above it | **Current focus** (Version A): first fit-test print, base left out |
 | 1b | [option1b-screwless/](option1b-screwless/) | Option 1 with no screws, nuts or bearing: every joint printed (plain bearing, bayonets, snap pins); mics on a 70 mm radius, Feather in the middle | Candidate, may not be used |
-| Setups B–D | [camera-setups/](camera-setups/) | Other ways to aim mics and camera: B panning face (mics + camera face forward on the turntable), C spinning face (acoustic camera, no lazy Susan), D option 1 with one raised mic. Includes a geometry study of what each can map | Candidates, may not be used |
+| Setups B–D | [camera-setups/](camera-setups/) | Other ways to aim mics and camera: B panning face (mics + camera face forward on the turntable), C spinning face (acoustic camera, no lazy Susan), D option 1 with one raised mic. Includes a geometry study of what each can map | **Low priority.** Change only when someone asks for it. Not updated for option 1's changes (holes, smaller hub, no base in the print set); `setups.py` still builds |
