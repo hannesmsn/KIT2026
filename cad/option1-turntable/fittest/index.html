@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Version A fit-test print</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a build sheet for a team about to slice its first print.
+   IDEA a slicer's plate view: the parts lie on their print plates, then lift off and stack into the rig.
+   PICTURE the live 3D model: three graphite plates with orange parts, one click assembles them with the bought parts.
+   COLOUR stone ground (graphite at night), graphite plates, filament orange for printed parts, bought parts in their own colours.
+   TYPE Geist 600 + Geist.
+   LAYOUT title with key figures across the top; model left, control column right; plates table, checks and hardware below. Phone: title, model, controls. */
+:root{color-scheme:light dark;--bg:light-dark(#e8e6e1,#121315);--panel:light-dark(#fbfaf7,#1b1c1f);--line:light-dark(#d2cec6,#2d2f34);--ink:light-dark(#15161a,#f0eee9);--mute:light-dark(#57544e,#aaa69e);--fil:#ff5a1f;--fig:light-dark(#dcd9d2,#191a1d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.4vw,48px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-weight:600;line-height:1.05;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4vw,48px)}
+h2{font-size:clamp(24px,2.4vw,30px);margin-bottom:16px}
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px 40px;align-items:end}
+.lede{color:var(--mute);max-width:62ch;margin:12px 0 0;font-size:17px}
+.figs{display:grid;grid-template-columns:repeat(4,auto);gap:4px 28px}
+.figs div{border-top:2px solid var(--ink);padding-top:6px}
+.figs b{display:block;font-size:clamp(26px,2.6vw,34px);font-weight:600;line-height:1.1;white-space:nowrap;letter-spacing:-.02em}
+.figs span{color:var(--mute);font-size:14px;white-space:nowrap}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:20px;margin-top:26px}
+.fig{position:relative;min-height:560px;border-radius:12px;overflow:hidden;background:radial-gradient(110% 80% at 50% 35%,color-mix(in srgb,var(--fig) 70%,var(--panel)) 0%,var(--fig) 75%)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#labels{position:absolute;inset:0;pointer-events:none}
+.lab{position:absolute;transform:translate(-50%,0);font-size:13px;font-weight:500;white-space:nowrap;padding:2px 8px;border-radius:5px;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.lab.sel{transform:translate(-50%,-100%);background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;text-align:center;padding:20px}
+#hint{position:absolute;left:14px;bottom:10px;font-size:13px;color:var(--mute)}
+.ctrl{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:14px;font-weight:600;color:var(--mute)}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border-radius:10px;padding:4px}
+button{font:500 15px Geist,sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:0;background:transparent;color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--fil);color:#15161a;font-weight:600}
+.seg button:hover:not([aria-pressed=true]){background:var(--line)}
+button.ghost{border:1px solid var(--line);width:100%}
+button.ghost:hover{background:var(--bg)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--fil);outline-offset:2px}
+label.row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:40px;cursor:pointer}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--fil);flex:none}
+.parts{list-style:none;margin:0;padding:0}
+.parts li{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;border-top:1px solid var(--line)}
+.parts li:first-child{border-top:0}
+.parts button{text-align:left;padding:6px 6px;display:flex;justify-content:space-between;gap:8px;width:100%;min-height:44px}
+.parts button:hover{background:var(--bg)}
+.parts button[aria-pressed=true]{background:color-mix(in srgb,var(--fil) 22%,transparent)}
+.parts small{color:var(--mute);font-size:13px;white-space:nowrap}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--fil);margin-right:8px;vertical-align:baseline}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;font-size:14px}
+dt{color:var(--mute)}dd{margin:0}
+.nowrap{white-space:nowrap}
+#detail p{margin:8px 0 0;font-size:14px;color:var(--mute)}
+#heights{display:none}#heights.on{display:grid}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--mute);font-size:13px;padding:8px 10px;border-bottom:1px solid var(--ink)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+code{font:14px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+ol,ul{padding-left:22px;margin:0}li{margin-bottom:8px;max-width:70ch}
+.note{color:var(--mute);font-size:14px;margin-top:12px}
+.scroll{overflow-x:auto}
+@media(max-width:960px){.top{grid-template-columns:minmax(0,1fr)}.figs{grid-template-columns:repeat(auto-fit,minmax(8em,1fr))}}
+@media(max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}.fig{min-height:440px}.ctrl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.fig{min-height:360px}.ctrl{grid-template-columns:minmax(0,1fr)}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--mute)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Version A fit-test print</h1>
+      <p class="lede">Every printed part of the turntable rig, laid out on its print plate. Press Assembled to lift them into place
+        with the power bank, Pi 4, Feather, camera and mics, and check that everything fits before the base is printed.</p>
+    </div>
+    <div class="figs" id="figs">
+      <div><b>3</b><span>printed parts</span></div>
+      <div><b>2</b><span>plates, 220 mm</span></div>
+      <div><b id="vol">109 cm³</b><span>solid plastic</span></div>
+      <div><b>0</b><span>M3 screws or nuts</span></div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="fig" id="fig">
+      <canvas id="cv" aria-label="3D model of the fit-test parts"></canvas>
+      <div id="labels"></div>
+      <div id="load">Loading the model…</div>
+      <div id="hint">Drag to turn, scroll or pinch to zoom, click a part</div>
+    </div>
+    <div class="ctrl">
+      <div class="card">
+        <h3>View</h3>
+        <div class="seg" role="group" aria-label="Layout">
+          <button id="mBed" aria-pressed="true">On the plates</button>
+          <button id="mAsm" aria-pressed="false">Assembled</button>
+        </div>
+        <label class="row" for="ctx">Bought parts <input type="checkbox" id="ctx" checked></label>
+        <button class="ghost" id="reset">Reset view</button>
+        <dl id="heights" style="margin-top:10px">
+          <dt>Hub top</dt><dd id="hHub" class="nowrap"></dd>
+          <dt>Deck top</dt><dd id="hDeck" class="nowrap"></dd>
+          <dt>Mic plane</dt><dd id="hMic" class="nowrap"></dd>
+          <dt>Lens axis</dt><dd id="hLens" class="nowrap"></dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h3>Printed parts</h3>
+        <ul class="parts" id="parts"></ul>
+      </div>
+      <div class="card" id="detail">
+        <h3>Selected part</h3>
+        <p style="margin:0">Click a part in the model or the list for its size, orientation and notes.</p>
+      </div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>What goes on each plate</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Plate</th><th>Part</th><th>Qty</th><th>File</th><th>Orientation</th><th class="n">Size (mm)</th><th class="n">Solid</th></tr></thead>
+    <tbody id="plates"></tbody>
+  </table></div>
+  <p class="note">No supports. For a fit test, 2–3 walls and 10–15 % infill are enough. The STL files are in
+    <code>cad/option1-turntable/out/stl/</code>. The mic posts and camera mast are printed onto the upper deck.
+    Solid volume is the part's real volume; the slicer uses less filament at low infill.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap cols">
+  <div>
+    <h2>What this print checks</h2>
+    <ul>
+      <li>The power bank (160 × 82 × 28 mm, measured by hand) slides in between the four hub legs with 0.75 mm per side, sits against the end stop and is locked by the pin. The upper deck clears it by 4 mm.</li>
+      <li>The upper deck drops onto the pegs on the four legs (0.3 mm clearance, <code>PEG_CLEAR</code> in <code>rig.py</code>). If it is loose, a drop of glue or a strip of tape holds it.</li>
+      <li>The Pi 4 fits its 10 mm standoffs (M2.5 × 12 self-tapping), the Feather its 5 mm standoffs (M2 × 5), the camera the mast (M2 × 5).</li>
+      <li>The mic boards (18 × 12.5 mm) sit in the pockets on top of the three posts, 70 mm from the axis. The leads run down the hollow post and out of the window facing the axis.</li>
+      <li>Plugs and cables pass: hub and deck are open frames, so cables go through almost anywhere. The camera ribbon runs down the front of the mast to the Pi.</li>
+    </ul>
+    <p class="note">The servo, bearing, base and lower deck are not in this print. The hub lies flat on the table.</p>
+  </div>
+  <div>
+    <h2>Hardware and assembly</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Joint</th><th class="n">Fasteners</th></tr></thead>
+      <tbody>
+        <tr><td>Upper deck to hub legs</td><td class="n">4 printed pegs</td></tr>
+        <tr><td>Raspberry Pi 4</td><td class="n">4 × M2.5×12</td></tr>
+        <tr><td>Feather RP2350, camera</td><td class="n">4 + 4 × M2×5</td></tr>
+        <tr><td>Camera ribbon, 15-pin</td><td class="n">≥ 15 cm</td></tr>
+      </tbody>
+    </table></div>
+    <ol style="margin-top:18px">
+      <li>Slide the power bank in from the −x side, between the legs, against the end stop. Push the pin into the square hole in the hub bar behind it.</li>
+      <li>Set the upper deck on the four leg pegs, camera facing the same way as the Pi's USB-C edge.</li>
+      <li>Fit the mics (glued, pins down), the camera, the Pi 4 and the Feather.</li>
+    </ol>
+  </div>
+</div></section>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const loadEl = $('load'), fig = $('fig'), cv = $('cv'), labelsEl = $('labels');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const unb64 = (s, T) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new T(u.buffer); };
+const mm = v => v.toFixed(0);
+const PLATE_NAMES = ['upper deck', 'hub and pin'];
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+if (!window.THREE || !THREE.OrbitControls) {
+  loadEl.textContent = 'The 3D library did not load. The plate and hardware tables below still apply.';
+} else {
+  const renderer = new THREE.WebGLRenderer({canvas: cv, antialias: true, alpha: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 5, 6000);
+  const controls = new THREE.OrbitControls(camera, cv);
+  controls.enableDamping = true; controls.dampingFactor = 0.08;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x55514a, 0.8));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.95); sun.position.set(250, 600, 400); scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xfff0e6, 0.35); fill.position.set(-500, 200, -300); scene.add(fill);
+  const root = new THREE.Group(); root.rotation.x = -Math.PI / 2; scene.add(root);   // model is z-up
+
+  // view framing: [target in model coords (z-up), radius]
+  const FRAME = {bed: [new THREE.Vector3(0, 0, 0), 270], asm: [new THREE.Vector3(0, 0, 70), 140]};
+  const DIR = new THREE.Vector3(0.45, 0.75, 0.95).normalize();
+  const toWorld = v => new THREE.Vector3(v.x, v.z, -v.y);
+  const fitDist = r => r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect * 1.15);
+
+  const instances = [], contextMeshes = [], plates = [];
+  let parts = [], data = null, sel = -1, mode = 'bed', t = 0, tGoal = 0, tween = null;
+
+  function resize() {
+    const w = fig.clientWidth, h = fig.clientHeight;
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  const ro = new ResizeObserver(resize); ro.observe(fig); resize();
+
+  function plateTexture() {
+    const c = document.createElement('canvas'); c.width = c.height = 512;
+    const g = c.getContext('2d'), n = 22, s = 512 / n;
+    g.fillStyle = '#2b2d31'; g.fillRect(0, 0, 512, 512);
+    for (let i = 1; i < n; i++) {
+      g.strokeStyle = i % 5 === 1 ? '#4b4f56' : '#36393e'; g.lineWidth = i % 5 === 1 ? 2 : 1;
+      g.beginPath(); g.moveTo(i * s, 0); g.lineTo(i * s, 512); g.moveTo(0, i * s); g.lineTo(512, i * s); g.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4; return tex;
+  }
+
+  function setCamera(frameKey, dir) {
+    const [tg, r] = FRAME[frameKey];
+    controls.target.copy(toWorld(tg));
+    camera.position.copy(controls.target).addScaledVector(dir || DIR, fitDist(r));
+  }
+
+  function build(d) {
+    data = d; parts = d.parts;
+    const P = d.plate, tex = plateTexture();
+    d.plateX.forEach((x, i) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(P, P, 3),
+        new THREE.MeshStandardMaterial({map: tex, roughness: 0.85, metalness: 0.1, transparent: true}));
+      m.position.set(x, 0, -1.55); root.add(m); plates.push(m);
+    });
+    const orange = new THREE.Color('#ff5a1f');
+    parts.forEach((p, pi) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(unb64(p.pos, Float32Array), 3));
+      geo.setIndex(new THREE.BufferAttribute(unb64(p.idx, Uint32Array), 1));
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({color: orange, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide});
+      p.bed.forEach((b, k) => {
+        const m = new THREE.Mesh(geo, mat); m.matrixAutoUpdate = false;
+        const a = new THREE.Matrix4().fromArray(b), z = new THREE.Matrix4().fromArray(p.asm[k]);
+        const s0 = {p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3()}, s1 = {p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3()};
+        a.decompose(s0.p, s0.q, s0.s); z.decompose(s1.p, s1.q, s1.s);
+        m.userData = {pi, s0, s1, delay: instances.length * 0.05};
+        root.add(m); instances.push(m);
+      });
+      p.mat = mat; p.shown = true;
+    });
+    d.context.forEach(c => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(unb64(c.pos, Float32Array), 3));
+      geo.setIndex(new THREE.BufferAttribute(unb64(c.idx, Uint32Array), 1));
+      geo.computeVertexNormals();
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color: new THREE.Color(...c.color), roughness: 0.6, metalness: 0.1, transparent: true, side: THREE.DoubleSide}));
+      root.add(m); contextMeshes.push(m);
+    });
+    const vol = parts.reduce((s, p) => s + p.volume * p.bed.length, 0);
+    $('vol').textContent = Math.round(vol) + ' cm³';
+    const h = d.heights;
+    $('hHub').textContent = h.hubTop + ' mm'; $('hDeck').textContent = h.deckTop + ' mm';
+    $('hMic').textContent = h.mic + ' mm'; $('hLens').textContent = h.lens + ' mm';
+    renderLists(); place(); setCamera('bed');
+    loadEl.remove();
+  }
+
+  function renderLists() {
+    $('parts').innerHTML = parts.map((p, i) => `<li><input type="checkbox" id="vis${i}" ${p.shown ? 'checked' : ''} aria-label="Show ${esc(p.name)}">
+      <button data-i="${i}" aria-pressed="${i === sel}"><span><i class="sw"></i>${esc(p.name)}${p.bed.length > 1 ? ' × ' + p.bed.length : ''}</span><small>plate ${p.plate}</small></button></li>`).join('');
+    $('plates').innerHTML = parts.map(p => `<tr><td>${p.plate}: ${esc(PLATE_NAMES[p.plate - 1])}</td><td>${esc(p.name)}</td><td class="n">${p.bed.length}</td>
+      <td><code>${esc(p.file)}</code></td><td>${esc(p.orient)}</td><td class="n">${p.size.map(mm).join(' × ')}</td><td class="n">${(p.volume * p.bed.length).toFixed(0)} cm³</td></tr>`).join('');
+  }
+
+  function renderDetail() {
+    const el = $('detail');
+    if (sel < 0) { el.innerHTML = '<h3>Selected part</h3><p style="margin:0">Click a part in the model or the list for its size, orientation and notes.</p>'; return; }
+    const p = parts[sel];
+    el.innerHTML = `<h3>Selected part</h3><dl>
+      <dt>Part</dt><dd><b>${esc(p.name)}</b></dd><dt>File</dt><dd><code>${esc(p.file)}</code></dd>
+      <dt>Qty</dt><dd>${p.bed.length}</dd><dt>Plate</dt><dd>${p.plate}</dd>
+      <dt>Size</dt><dd class="nowrap">${p.size.map(mm).join(' × ')} mm</dd>
+      <dt>Solid</dt><dd class="nowrap">${p.volume} cm³ each</dd><dt>Print</dt><dd>${esc(p.orient)}</dd></dl><p>${esc(p.note)}</p>`;
+  }
+
+  function select(i) {
+    sel = i === sel ? -1 : i;
+    parts.forEach((p, k) => { p.mat.emissive.set(k === sel ? 0x6a1c00 : 0x000000); p.mat.color.set(sel >= 0 && k !== sel ? '#d9a48c' : '#ff5a1f'); });
+    renderLists(); renderDetail();
+  }
+
+  const ease = x => x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2;
+  const mtx = new THREE.Matrix4(), vp = new THREE.Vector3(), vq = new THREE.Quaternion();
+  function place() {
+    for (const m of instances) {
+      const u = m.userData, k = ease(Math.min(1, Math.max(0, (t - u.delay) / (1 - 0.3))));
+      vp.lerpVectors(u.s0.p, u.s1.p, k); vp.z += Math.sin(Math.PI * k) * 60;
+      vq.slerpQuaternions(u.s0.q, u.s1.q, k);
+      m.matrix.compose(vp, vq, u.s0.s); m.matrixWorldNeedsUpdate = true;
+      m.visible = parts[u.pi].shown;
+    }
+    const c = Math.min(1, Math.max(0, (t - 0.7) / 0.3));
+    for (const m of contextMeshes) { m.material.opacity = c; m.material.depthWrite = c > 0.99; m.visible = $('ctx').checked && c > 0.01; }
+    for (const m of plates) { m.material.opacity = 1 - 0.9 * t; m.visible = t < 0.98; }
+    $('heights').classList.toggle('on', t > 0.99);
+  }
+
+  function setMode(m) {
+    if (m === mode) return;
+    mode = m; tGoal = m === 'asm' ? 1 : 0;
+    $('mBed').setAttribute('aria-pressed', m === 'bed'); $('mAsm').setAttribute('aria-pressed', m === 'asm');
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    tween = {from: controls.target.clone(), fromD: camera.position.distanceTo(controls.target), to: toWorld(FRAME[m][0]), toD: fitDist(FRAME[m][1]), dir, start: t};
+    if (reduce) { t = tGoal; place(); setCamera(m, dir); tween = null; }
+  }
+
+  const labelPool = [];
+  function label(i, text, v, cls) {
+    let el = labelPool[i];
+    if (!el) { el = labelPool[i] = document.createElement('div'); labelsEl.appendChild(el); }
+    const p = v.clone().applyMatrix4(root.matrixWorld).project(camera), W = fig.clientWidth, H = fig.clientHeight;
+    const on = text && p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05;
+    el.style.display = on ? '' : 'none';
+    if (!on) return;
+    el.className = 'lab ' + (cls || ''); el.textContent = text;
+    el.style.left = ((p.x + 1) / 2 * W) + 'px'; el.style.top = ((1 - p.y) / 2 * H) + 'px';
+  }
+  const bb = new THREE.Box3(), inv = new THREE.Matrix4();
+  function drawLabels() {
+    const P = data.plate, showPlates = t < 0.05;
+    data.plateX.forEach((x, i) => label(i, showPlates ? `Plate ${i + 1}: ${PLATE_NAMES[i]}` : '', new THREE.Vector3(x, -P / 2 - 6, 0)));
+    const m = sel >= 0 && parts[sel].shown ? instances.find(n => n.userData.pi === sel) : null;
+    if (m) {
+      bb.setFromObject(m); inv.copy(root.matrixWorld).invert();
+      const top = new THREE.Vector3((bb.min.x + bb.max.x) / 2, bb.max.y + 4, (bb.min.z + bb.max.z) / 2).applyMatrix4(inv);
+      label(3, parts[sel].name, top, 'sel');
+    } else label(3, '', new THREE.Vector3());
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (t !== tGoal) {
+      t = tGoal > t ? Math.min(tGoal, t + dt / 1.6) : Math.max(tGoal, t - dt / 1.6); place();
+      if (tween) {
+        const k = ease(Math.abs(t - tween.start) / (Math.abs(tGoal - tween.start) || 1));
+        controls.target.lerpVectors(tween.from, tween.to, k);
+        camera.position.copy(controls.target).addScaledVector(tween.dir, tween.fromD + (tween.toD - tween.fromD) * k);
+        if (t === tGoal) tween = null;
+      }
+    }
+    controls.update(); renderer.render(scene, camera);
+    if (data) drawLabels();
+    requestAnimationFrame(frame);
+  }
+
+  // picking: a click without much drag
+  const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(); let down = null;
+  cv.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+  cv.addEventListener('pointerup', e => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || !data) return;
+    const r = cv.getBoundingClientRect();
+    mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+    ray.setFromCamera(mouse, camera);
+    const hit = ray.intersectObjects(instances.filter(m => m.visible))[0];
+    if (hit) select(hit.object.userData.pi); else if (sel >= 0) select(sel);
+  });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && sel >= 0) select(sel); });
+  $('mBed').onclick = () => setMode('bed');
+  $('mAsm').onclick = () => setMode('asm');
+  $('ctx').onchange = place;
+  $('reset').onclick = () => { tween = null; setCamera(mode); };
+  $('parts').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) select(+b.dataset.i); });
+  $('parts').addEventListener('change', e => { const i = +e.target.id.slice(3); parts[i].shown = e.target.checked; place(); });
+
+  (async () => {
+    try {
+      const res = await fetch('fittest_web.json');
+      if (!res.ok) throw new Error(res.status);
+      const total = +res.headers.get('Content-Length') || 0, reader = res.body.getReader(), chunks = []; let got = 0;
+      for (;;) {
+        const {done, value} = await reader.read(); if (done) break;
+        chunks.push(value); got += value.length;
+        loadEl.textContent = `Loading the model… ${(got / 1e6).toFixed(1)}${total ? ' of ' + (total / 1e6).toFixed(1) : ''} MB`;
+      }
+      const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+      build(JSON.parse(new TextDecoder().decode(all)));
+    } catch (err) { loadEl.textContent = 'The model data did not load. The tables below still apply.'; }
+  })();
+  requestAnimationFrame(frame);
+}
+}
+</script>
+</body>
+</html>

@@ -5,9 +5,10 @@
 
 Parametric CadQuery model of the build described in `Software pipeline research.md`.
 It has a horizontal platform on a 6" lazy-Susan bearing. The STS3215 servo turns the
-platform step by step, and its encoder gives the angle. Three SEN0487 mics sit at 120°
-on a 150 mm radius. The power bank (160 × 82 × 28 mm) lies flat on the hub between two rails and is locked by a pull-out pin. An upper deck on three
-hub legs sits over it and carries the arms, the Raspberry Pi 4, the Feather RP2350 and the camera mast.
+platform step by step, and its encoder gives the angle. Three SEN0487 mics sit at 120° on a **70 mm radius**
+(121 mm apart). The power bank (160 × 82 × 28 mm) lies flat on the hub between four legs and is locked by a
+pull-out pin. An upper deck on the legs sits over it and carries the mic posts, the camera mast, the
+Raspberry Pi 4 and the Feather RP2350 (right behind the mast, near the axis).
 
 Interactive viewer: open `viewer/index.html` through any local web server
 (`python -m http.server -d cad/option1-turntable/viewer`), or use the published artifact.
@@ -18,6 +19,7 @@ Interactive viewer: open `viewer/index.html` through any local web server
 |---|---|
 | `rig.py` | The model. Every dimension is a named constant at the top. |
 | `export_web.py` | Writes `viewer/rig_web.json` for the viewer |
+| `export_fittest.py` | Writes `fittest/fittest_web.json`: the printed parts on 220 mm plates and assembled, for `fittest/index.html` |
 | `render_preview.py` | Writes `out/preview_*.png` (matplotlib, no CAD GUI needed) |
 | `out/stl/` | Printable parts |
 | `out/rig_assembly.step` | Full coloured assembly (FreeCAD, Fusion, Onshape) |
@@ -33,45 +35,43 @@ python -m venv .venv
 
 ## Printed parts
 
-**First print = fit test without the base.** Base and deck are not in the print set for now: the point is
-to check that the bank, Pi 4, Feather, camera, mics and arms all fit on the turntable. `make_base()` and
-`make_deck()` are still in `rig.py` (camera-setups uses them), they are just not built or exported. To put
-them back, add them to `build()` again.
+**This is a prototype, built to print fast.** Every part is a skeleton (spokes, ribs, a ring), not a plate,
+and the mic posts and camera mast are printed onto the upper deck. Base and lower deck are not in the print
+set for now: the point is to check that the bank, Pi 4, Feather, camera and mics all fit on the turntable.
+`make_base()`, `make_deck()`, `make_arm()` and the old separate `make_camera_mast()` are still in `rig.py`
+(camera-setups imports them), they are just not built or exported.
 
 | Part | File | Size (mm) | Qty | Orientation |
 |---|---|---|---|---|
-| Hub | `hub.stl` | 176 × 152 × 38 | 1 | Flat, legs and rails up |
-| Upper deck | `upper_deck.stl` | Ø200 × 15 | 1 | Flat, standoffs up (needs a 200 mm bed) |
-| Camera mast | `camera_mast.stl` | 30 × 50 × 93 | 1 | On its side, profile on the bed (the ribbon slot is an 18 mm bridge) |
-| Bank pin | `bank_pin.stl` | 12 × 5 × 44 | 1 | On its side, T profile on the bed |
-| Mic arm | `mic_arm_r150.stl` (or `_r100`, `_r125`) | 99 × 26 × 34 | 3 | Flat, column up |
+| Upper deck (with 3 mic posts and camera mast) | `upper_deck.stl` | 154 × 155 × 97 | 1 | Flat, posts and mast up |
+| Hub | `hub.stl` | 182 × 148 × 41 | 1 | Flat, legs up |
+| Bank pin | `bank_pin.stl` | 23 × 12 × 5 | 1 | On its side, T profile on the bed |
 
-None of the parts needs supports. No heat-set inserts: every threaded joint uses a plain M3 hex nut in a
-printed pocket or slot (see Hardware). Print only the arm set for the radius you want (r150 is shown).
+None of the parts needs supports. Two plates: the upper deck alone, hub and pin together. 2 walls and
+10–15 % infill are enough.
 
-### Holes: less filament, more ways for cables
-
-The hub and the upper deck are full of round holes (up to Ø18 mm, so a USB-C, micro-USB or micro-HDMI plug
-passes). Each hole keeps at least 4 mm of plastic to its neighbours, the rim, and every screw, leg, rail,
-standoff and the arm and mast feet, so those all sit on solid plate. Change the pattern with `HOLE_*` in
-`rig.py`.
-
-| Part | Before | Now |
+| | Before | Now |
 |---|---|---|
-| Hub (also shrunk from Ø200 to a 176 × 152 rectangle: still covers the bearing's corner screws) | 207 cm³ | 143 cm³ |
-| Upper deck | 154 cm³ | 121 cm³ |
-| Camera mast | 25 cm³ | 23 cm³ |
-| Base + deck (left out for now) | 295 cm³ | 0 |
+| Printed parts | 7 (hub, deck, mast, pin, 3 arms) | 3 (hub, deck, pin) |
+| Hub | 143 cm³ (perforated plate, rails, 3 square legs) | 43 cm³ (X of spokes, bar, 4 round legs) |
+| Upper deck + mast + arms | 121 + 23 + 51 cm³ | 65 cm³, all one part |
+| Total solid volume | 339 cm³ | 109 cm³ (−68 %) |
+| Screws and nuts in the fit test | 13 × M3 + nut | none |
 
-Total for one set (hub, upper deck, mast, pin, 3 × r150 arm) is about 340 cm³ of solid volume, down from
-about 730 cm³ with the base. The slicer saves more: for this fit test, 2–3 walls and 10–15 % infill are enough.
+What changed:
+- Hub: an X of 12 mm spokes from the servo horn to the bearing's 4 corner screws, plus a bar along x
+  for the end stop and the pin. The bank lies across the spokes. The four legs stand on the spokes and
+  their inner sides guide the bank (0.75 mm per side), so there are no rails.
+- Upper deck: an 8 mm ring at r 68 mm through the legs and mic posts, an X of ribs to the legs, one rib to
+  the 90° mic, and ribs between the board standoffs. It drops onto a Ø5 peg on each leg: no screws.
+- Mic posts (hollow, 21.6 × 16.4 mm) on the ring at r 70 mm, mic 34 mm above the deck as before.
+  The leads leave through a window facing the axis.
+- Camera mast printed onto the deck, with a window to save plastic. The Pi 4 sits in front of it (the camera
+  looks over it), so the ribbon runs straight down the front; no ribbon slot.
+- Feather: right behind the mast, 34 mm from the axis (was 74 mm, at the deck edge).
+- Bank pin: stands in the hub bar only (the deck no longer reaches it), head across the bar.
 
-Cable ways:
-- Hub: holes on both sides of the bank, outside the rails, for cables from below (servo, power).
-- Upper deck: holes all over, a 16 × 7 mm slot either side of each arm root for the mic leads, and the
-  two power-cable slots over the bank ends.
-- Camera mast: an 18 × 18 mm slot just under the camera board, so the ribbon goes straight through to the
-  back of the mast, toward the Pi.
+Change the layout with `MIC_RADIUS`, `DECK_RING_*`, `HUB_SPOKE_W`, `PI4_POSE` and `FEATHER_POSE` in `rig.py`.
 
 ## Height stack (z = top of base floor)
 
@@ -82,62 +82,36 @@ Cable ways:
 | 26.2 → 30.2 | Deck |
 | 30.2 → 38.1 | Lazy-Susan bearing |
 | 38.1 | Horn top = bearing top = hub underside |
-| 44.1 | Hub top, power bank 44.1 → 72.1 |
-| 76.1 → 81.1 | Upper deck |
-| 114.9 | Mic plane |
-| 161.1 | Camera lens axis |
+| 43.1 | Hub top, power bank 43.1 → 71.1 |
+| 75.1 → 79.1 | Upper deck |
+| 112.9 | Mic plane |
+| 159.1 | Camera lens axis |
 
 ## Hardware
 
-No heat-set inserts, no soldering iron. The printed parts hold standard M3 hex nuts (DIN 934 / ISO 4032,
-5.5 mm across flats) in two ways, both printable without supports:
-
-- **Side slot** (base corners, hub legs): a 5.7 × 2.8 mm slot runs in from an outer face. Push the nut in
-  with a small screwdriver until it lines up with the hole, then screw in from above. The screw pulls the
-  nut up against 4 mm of plastic.
-- **Hex pocket** (underside of the upper deck): a 5.7 mm hex, 2.6 mm deep. Press the nut in (pliers or a
-  screw pulled through from above). If one is loose, a dab of glue or tape holds it during assembly.
-
-17 extra M3 nuts in all: base corners 4, hub legs 3, upper-deck arm mounts 6, camera mast 4
-(13 for the fit test without the base).
-Fit test: print one mic arm first and try a nut and screw in it; if the nuts are too tight or loose,
-change `NUT_AF` in `rig.py` (0.2 mm per step) and re-export.
+The fit test needs no screws or nuts for the printed parts: the upper deck sits on four printed pegs
+(`PEG_CLEAR = 0.3`; if it is loose, glue or tape it) and the bank pin is a push fit.
 
 | Joint | Fasteners |
 |---|---|
-| Deck to base | 4 × M3×12 pan head + washer (oversize holes, for centring), nuts in the slots in the base's ±x walls |
-| Bearing lower plate to deck | 4 × M3×8 button head + nut |
-| Hub to bearing top plate | 4 × M3×10 countersunk + thin nut (sits in the 5.5 mm gap between the plates) |
-| Hub to horn | 4 × M3×6 |
-| Upper deck to hub legs | 3 × M3×10, heads in the deck's counterbores, nuts in the slots on each leg's outer face |
-| Arms | 6 × M3×10, nuts in the upper deck's underside pockets |
-| Camera mast | 4 × M3×10, nuts in the upper deck's underside pockets |
-| Servo to base | 4 × M2×8 from below |
+| Upper deck to hub legs | 4 printed pegs |
+| Hub to bearing top plate | 4 × M3×10 countersunk + thin nut (only with the base; the nut sits in the gap between the plates) |
+| Hub to horn | 4 × M3×6 (only with the base) |
 | Boards | Pi 4 4 × M2.5×12 self-tapping (10 mm standoffs); Feather 4 × M2×5; camera 4 × M2×5 |
-| Other | 4 rubber feet Ø12, 15-pin Pi camera ribbon (≥ 15 cm) |
+| Other | 15-pin Pi camera ribbon (≥ 10 cm) |
 
-## Assembly order
+The base, lower deck and servo mounting (`make_base()`, `make_deck()`) are unchanged and still use M3 nuts
+in side slots; see the git history for that hardware list when the base comes back.
 
-For the fit test without the base, do steps 1, 8, 9 and 10 (the hub lies flat on the table; the servo
-and bearing are not needed yet).
+## Assembly order (fit test)
 
-1. Press 10 M3 nuts into the hex pockets under the upper deck. Screw the arms and the camera mast
-   onto the upper deck now: the pockets are covered once the deck sits on the legs.
-2. Centre the servo (position 2048), fit the horn, and screw the servo into the cradle from below.
-3. Bolt the bearing's lower plate to the deck. Turn the top plate 45° to reach the corners.
-4. Push 4 nuts into the corner slots in the base's ±x walls. Set the deck on the base with its screws
-   finger-tight.
-5. Screw the hub to the horn.
-6. Command the servo to 45°, so the top plate's corners hang outside the base walls.
-   Then fix the hub to the top plate.
-7. Run the servo through a few full turns, then tighten the deck screws.
-   They stay reachable outside the hub.
-8. Push a nut into the slot on each hub leg's outer face. Screw the upper deck (with arms and mast)
-   onto the three legs.
-9. Slide the power bank in from the −x side, between the rails, against the end stop. Push the pin
-   down through the deck's square hole into the hub. To take the bank out, pull the pin and slide it
-   out the same way. Run the power cable up through the slot over the bank's port end.
-10. Fit the mics (glued, pins down), the camera, Pi 4 and Feather.
+1. Lay the hub flat on the table, legs up.
+2. Slide the power bank in from the −x side, between the legs, against the end stop. Push the pin into the
+   square hole in the hub bar behind it. To take the bank out, pull the pin and slide it out the same way.
+3. Screw the camera onto the mast, the Pi 4 and the Feather onto their standoffs. Press the mics into the
+   post pockets (pins down, a dab of glue if loose) and run the leads out of the post windows to the Feather.
+4. Set the upper deck on the four leg pegs (any of the four ways round fits; the bank's port end decides
+   which is best for the power cable).
 
 ## Dimension sources and assumptions
 
@@ -159,6 +133,6 @@ Assumed. Measure your part and change the constant in `rig.py`:
   If the hub rocks or lifts off the bearing, adjust `SERVO_BOSS_H`.
 - Mic port position. The pocket centres the board on the radius. Check where the port sits and
   which way it faces; the research asks for mic positions within ±2 mm.
-- Power bank 160 × 82 × 28 mm (`BANK_*`), measured by hand. The rails leave 0.75 mm per side
+- Power bank 160 × 82 × 28 mm (`BANK_*`), measured by hand. The legs leave 0.75 mm per side
   (`RAIL_GAP`) and the deck sits 4 mm above it (`BANK_CLEAR`). The pin sits 1 mm past its −x end.
 - Camera lens 9.5 mm below the board's top edge (Pi Camera v2 layout).
