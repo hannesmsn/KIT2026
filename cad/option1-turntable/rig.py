@@ -104,8 +104,13 @@ LEG_XY = [(0.0, BANK_W / 2 + BANK_CLEAR + 1 + LEG_SQ / 2),
           (52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2)),
           (-52.0, -(BANK_W / 2 + BANK_CLEAR + 3 + LEG_SQ / 2))]
 
-INSERT_D, INSERT_DEPTH = 4.0, 5.0   # M3 x 4 heat-set insert
 M3_CLEAR, M3_HEAD, M3_HEAD_DEPTH = 3.4, 6.5, 3.0
+# No heat-set inserts: every threaded joint uses a standard M3 hex nut (5.5 mm across flats, 2.4 mm),
+# either pressed into a hex pocket or slid into a slot from the side. Both print without supports.
+NUT_AF = 5.7                        # pocket / slot width across flats (5.5 nut + 0.2 clearance)
+NUT_POCKET = 2.6                    # hex pocket depth (2.4 nut + 0.2)
+NUT_SLOT_H = 2.8                    # side slot height
+NUT_SLOT_DEPTH = 4.0                # plastic between the mating face and the top of a side slot
 
 ARM_ANGLES = (90.0, 210.0, 330.0)
 ARM_W, ARM_T = 18.0, 6.0
@@ -169,6 +174,21 @@ def rect_holes(dx, dy):
     return [(sx * dx / 2, sy * dy / 2) for sx in (-1, 1) for sy in (-1, 1)]
 
 
+def hex_pocket(x, y, z0, h, af=None):
+    """Vertical hex prism (an M3 nut pocket), flats parallel to x."""
+    af = NUT_AF if af is None else af
+    return cq.Workplane("XY").polygon(6, af / math.cos(math.radians(30))).extrude(h).translate((x, y, z0))
+
+
+def nut_slot(x, y, z_top, out_deg, length):
+    """Horizontal slot for an M3 nut, centred on a vertical screw at (x, y). Its top is at z_top
+    (the nut is pressed up against it). It opens in direction out_deg, `length` mm from the screw axis,
+    and reaches 0.6 mm past the axis so the nut can be pushed in until it lines up."""
+    back = NUT_AF / 2 / math.cos(math.radians(30)) + 0.3
+    s = box(-back, length, -NUT_AF / 2, NUT_AF / 2, z_top - NUT_SLOT_H, z_top)
+    return s.rotate((0, 0, 0), (0, 0, 1), out_deg).translate((x, y, 0))
+
+
 # --------------------------------------------------------------------------
 # Printed parts
 # --------------------------------------------------------------------------
@@ -178,13 +198,18 @@ def make_base():
     b = box(-h, h, -h, h, -FLOOR_T, 0)
     b = b.union(box(-h, h, -h, h, 0, WALL_TOP_Z).cut(box(-h + WALL, h - WALL, -h + WALL, h - WALL, 0, WALL_TOP_Z)))
 
-    # corner blocks carrying the deck screws (M3 heat-set inserts from the top)
+    # corner blocks carrying the deck screws: M3 hole from the top, nut slid in through a slot
+    # in the outer x wall (stays reachable after assembly)
     for sx in (-1, 1):
         for sy in (-1, 1):
             blk = box(min(sx * (h - 14), sx * h), max(sx * (h - 14), sx * h),
                       min(sy * (h - 14), sy * h), max(sy * (h - 14), sy * h), 0, WALL_TOP_Z)
             b = b.union(blk)
-            b = b.cut(cyl(sx * DECK_SCREW, sy * DECK_SCREW, WALL_TOP_Z - 8, 8, INSERT_D))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * DECK_SCREW, sy * DECK_SCREW
+            b = b.cut(cyl(x, y, WALL_TOP_Z - 12, 12.01, M3_CLEAR))
+            b = b.cut(nut_slot(x, y, WALL_TOP_Z - NUT_SLOT_DEPTH, 0 if sx > 0 else 180, h - DECK_SCREW + 1))
 
     # servo: shaft on the axis, body toward +x, screwed from below with 4x M2
     for (x, y) in SERVO_BOTTOM_HOLES:
@@ -256,11 +281,13 @@ def make_hub():
     ps = PIN_SQ + PIN_CLEAR
     hub = hub.cut(cbox(*PIN_XY, zt - PIN_HUB_DEPTH, ps, ps, PIN_HUB_DEPTH + 0.01))
 
-    # legs for the upper deck, M3 insert in each leg top
+    # legs for the upper deck: M3 hole from the top, nut slid in through a slot in the leg's outer face
     leg_h = UDECK_Z0 - zt
     for (x, y) in LEG_XY:
         hub = hub.union(cbox(x, y, zt, LEG_SQ, LEG_SQ, leg_h).edges("|Z").fillet(2))
-        hub = hub.cut(cyl(x, y, UDECK_Z0 - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
+    for (x, y) in LEG_XY:
+        hub = hub.cut(cyl(x, y, UDECK_Z0 - 11, 11.01, M3_CLEAR))
+        hub = hub.cut(nut_slot(x, y, UDECK_Z0 - NUT_SLOT_DEPTH, 90 if y > 0 else 270, LEG_SQ / 2 + 1))
     return hub
 
 
@@ -275,10 +302,12 @@ def make_upper_deck():
         d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, M3_CLEAR))
         d = d.cut(cyl(x, y, zt - M3_HEAD_DEPTH, M3_HEAD_DEPTH + 1, M3_HEAD))
 
-    # arm mounts and camera mast: M3 inserts from the top
+    # arm mounts and camera mast: M3 through holes, nut pressed into a hex pocket in the underside
+    # (the underside is the bed face, so the pockets print without bridging)
     arm_xy = [polar(r, a) for a in ARM_ANGLES for r in ARM_SCREW_R]
     for (x, y) in arm_xy + cam_mast_screw_xy():
-        d = d.cut(cyl(x, y, zt - INSERT_DEPTH, INSERT_DEPTH + 0.01, INSERT_D))
+        d = d.cut(cyl(x, y, z0 - 1, UDECK_T + 2, M3_CLEAR))
+        d = d.cut(hex_pocket(x, y, z0 - 0.01, NUT_POCKET + 0.01))
 
     # standoffs: Pi 4 (M2.5, tall) and Feather (M2), self-tapping pilots
     for (u, v) in PI4_HOLES:
@@ -342,7 +371,7 @@ CAM_FOOT_Y = (-24.0, 26.0)
 
 
 def cam_mast_screw_xy():
-    """Upper-deck inserts for the camera mast (setup B's face mast uses the same four)."""
+    """Upper-deck screw holes for the camera mast (setup B's face mast uses the same four)."""
     return [(sx * 10.0, sy * 18.0) for sx in (-1, 1) for sy in (-1, 1)]
 
 

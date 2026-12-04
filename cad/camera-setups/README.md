@@ -66,13 +66,16 @@ Viewer: `python -m http.server -d cad/camera-setups/viewer`, or the published ar
 
 ## Hardware and assembly
 
-**B, panning face.** Option 1 minus the camera gantry, plus: 12 M3 inserts in the spider (arms 6, mast 4,
-camera post 2); mast to the hub's gantry inserts 4 × M3×8; post to spider 4 × M3×16 from behind; arms
-6 × M3×8; camera post 2 × M3×8; camera 4 × M2×5. Build option 1 to the hub, screw the mast on, fit arms and
+No heat-set inserts (as in option 1): M3 hex nuts sit in printed pockets and slots.
+
+**B, panning face.** Option 1 minus the camera mast, plus: 12 M3 nuts in the spider (arms 6 and camera post 2
+pressed into the pockets on its back, mast 4 pushed into the side slots of the boss); mast to the upper
+deck's camera-mast holes 4 × M3×10, nuts in the deck's underside pockets; mast to spider 4 × M3×16 from
+behind; arms 6 × M3×12; camera post 2 × M3×12; camera 4 × M2×5. Build option 1 to the hub, screw the mast on, fit arms and
 mics (facing forward) to the spider, bolt the spider to the mast, then the camera post and camera. The ribbon
 runs through the slot under the boss to the Pi Zero W.
 
-**C, spinning face.** 8 M3 inserts in the spider; servo to tower 4 × M2×8 from behind; spider to horn
+**C, spinning face.** 8 M3 nuts in the pockets on the spider's back; servo to tower 4 × M2×8 from behind; spider to horn
 4 × M3×16 from the front (fit these before the camera post, which covers them); arms, camera post and camera
 as in B; 4 rubber feet; 20 mm strap. Centre the servo at 2048 and scan 2048 ± 625 steps (±55°) so the mic
 leads and ribbon twist least. Only the face moves, so the Pi Zero W and power bank are optional: the Feather

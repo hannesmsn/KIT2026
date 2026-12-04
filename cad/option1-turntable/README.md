@@ -43,7 +43,8 @@ python -m venv .venv
 | Bank pin | `bank_pin.stl` | 12 × 5 × 44 | 1 | On its side, T profile on the bed |
 | Mic arm | `mic_arm_r150.stl` (or `_r100`, `_r125`) | 99 × 26 × 34 | 3 | Flat, column up |
 
-None of the parts needs supports.
+None of the parts needs supports. No heat-set inserts: every threaded joint uses a plain M3 hex nut in a
+printed pocket or slot (see Hardware).
 
 ## Height stack (z = top of base floor)
 
@@ -61,37 +62,51 @@ None of the parts needs supports.
 
 ## Hardware
 
-17 × M3×4 heat-set inserts (base corners 4, hub leg tops 3, upper-deck arm mounts 6, camera mast 4).
+No heat-set inserts, no soldering iron. The printed parts hold standard M3 hex nuts (DIN 934 / ISO 4032,
+5.5 mm across flats) in two ways, both printable without supports:
+
+- **Side slot** (base corners, hub legs): a 5.7 × 2.8 mm slot runs in from an outer face. Push the nut in
+  with a small screwdriver until it lines up with the hole, then screw in from above. The screw pulls the
+  nut up against 4 mm of plastic.
+- **Hex pocket** (underside of the upper deck): a 5.7 mm hex, 2.6 mm deep. Press the nut in (pliers or a
+  screw pulled through from above). If one is loose, a dab of glue or tape holds it during assembly.
+
+17 extra M3 nuts in all: base corners 4, hub legs 3, upper-deck arm mounts 6, camera mast 4.
+Fit test: print one mic arm first and try a nut and screw in it; if the nuts are too tight or loose,
+change `NUT_AF` in `rig.py` (0.2 mm per step) and re-export.
 
 | Joint | Fasteners |
 |---|---|
-| Deck to base | 4 × M3×10 pan head + washer (oversize holes, for centring) |
+| Deck to base | 4 × M3×12 pan head + washer (oversize holes, for centring), nuts in the slots in the base's ±x walls |
 | Bearing lower plate to deck | 4 × M3×8 button head + nut |
 | Hub to bearing top plate | 4 × M3×10 countersunk + thin nut (sits in the 5.5 mm gap between the plates) |
 | Hub to horn | 4 × M3×6 |
-| Upper deck to hub legs | 3 × M3×8, heads in the deck's counterbores |
-| Arms | 6 × M3×8 |
-| Camera mast | 4 × M3×8 |
+| Upper deck to hub legs | 3 × M3×10, heads in the deck's counterbores, nuts in the slots on each leg's outer face |
+| Arms | 6 × M3×10, nuts in the upper deck's underside pockets |
+| Camera mast | 4 × M3×10, nuts in the upper deck's underside pockets |
 | Servo to base | 4 × M2×8 from below |
 | Boards | Pi 4 4 × M2.5×12 self-tapping (10 mm standoffs); Feather 4 × M2×5; camera 4 × M2×5 |
 | Other | 4 rubber feet Ø12, 15-pin Pi camera ribbon (≥ 15 cm) |
 
 ## Assembly order
 
-1. Melt in the heat-set inserts.
+1. Press 10 M3 nuts into the hex pockets under the upper deck. Screw the arms and the camera mast
+   onto the upper deck now: the pockets are covered once the deck sits on the legs.
 2. Centre the servo (position 2048), fit the horn, and screw the servo into the cradle from below.
 3. Bolt the bearing's lower plate to the deck. Turn the top plate 45° to reach the corners.
-4. Set the deck on the base with its screws finger-tight.
+4. Push 4 nuts into the corner slots in the base's ±x walls. Set the deck on the base with its screws
+   finger-tight.
 5. Screw the hub to the horn.
 6. Command the servo to 45°, so the top plate's corners hang outside the base walls.
    Then fix the hub to the top plate.
 7. Run the servo through a few full turns, then tighten the deck screws.
    They stay reachable outside the hub.
-8. Screw the upper deck onto the three hub legs.
+8. Push a nut into the slot on each hub leg's outer face. Screw the upper deck (with arms and mast)
+   onto the three legs.
 9. Slide the power bank in from the −x side, between the rails, against the end stop. Push the pin
    down through the deck's square hole into the hub. To take the bank out, pull the pin and slide it
    out the same way. Run the power cable up through the slot over the bank's port end.
-10. Fit the arms, the mics (glued, pins down), the camera mast, camera, Pi 4 and Feather.
+10. Fit the mics (glued, pins down), the camera, Pi 4 and Feather.
 
 ## Dimension sources and assumptions
 
