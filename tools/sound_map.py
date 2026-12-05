@@ -150,6 +150,7 @@ class MapView:
         self.status = fig.text(0.03, 0.025, "", fontsize=9.5, color=INK2)
         fig.text(0.67, 0.86, "Events (newest first)", fontsize=10.5, color=INK, weight="bold")
         self.table = fig.text(0.67, 0.835, "", fontsize=9, color=INK, family="monospace", va="top")
+        self.n_rows = -1
         fig.legend(handles=[Patch(color=BLUE, alpha=0.9, label="sound by direction (frames)"),
                             Line2D([], [], ls="", marker="o", color=ORANGE, ms=8,
                                    label=f"events, newest on the rim (last {args.memory:g} s)"),
@@ -177,9 +178,11 @@ class MapView:
         else:
             self.dots.set_offsets(np.empty((0, 2)))
             self.last_line.set_data([], [])
-        rows = [f"{e['t']:7.1f} s  {e['bearing']:+6.1f}°  {side(e['bearing'])}"
-                + ("  clipped" if e["clipped"] else "") for e in reversed(smap.events[-22:])]
-        self.table.set_text("\n".join(rows) if rows else "none yet: clap, snap or talk")
+        if len(smap.events) != self.n_rows:                 # text is slow to draw: only when new
+            self.n_rows = len(smap.events)
+            rows = [f"{e['t']:7.1f} s  {e['bearing']:+6.1f}°  {side(e['bearing'])}"
+                    + ("  clipped" if e["clipped"] else "") for e in reversed(smap.events[-22:])]
+            self.table.set_text("\n".join(rows) if rows else "none yet: clap, snap or talk")
         self.status.set_text(status)
 
     def alive(self):
@@ -245,7 +248,7 @@ def cmd_live(args):
     if view:
         view.plt.show(block=False)
     print("listening - clap, snap or talk around the rig (Ctrl+C or close the window to stop)")
-    t_start, t_draw = time.time(), 0.0
+    t_start, t_draw, n_drawn = time.time(), 0.0, -1
     try:
         while not args.seconds or time.time() - t_start < args.seconds:
             if st.error:
@@ -265,12 +268,16 @@ def cmd_live(args):
             if view:
                 if not view.alive():
                     break
-                if time.time() - t_draw > 0.05:
-                    t_draw = time.time()
+                # redraw on a new sound, else 5x a second: a full redraw of the polar
+                # plot takes tens of ms, 20x a second made the window lag
+                if len(smap.events) != n_drawn or time.time() - t_draw > 0.2:
+                    t_draw, n_drawn = time.time(), len(smap.events)
                     view.update(smap, done / st.rate,
                                 f"{done / st.rate:.0f} s   {len(smap.events)} events   "
                                 f"noise floor {fd.det.floor or 0:.0f} dB   gaps {st.gaps}")
-                view.plt.pause(0.02)
+                    view.fig.canvas.draw_idle()
+                view.fig.canvas.flush_events()
+                time.sleep(0.01)
             else:
                 time.sleep(0.005)
     except KeyboardInterrupt:

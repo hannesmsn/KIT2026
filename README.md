@@ -39,6 +39,8 @@ python3 tools/sound_map.py             # sound map: where sounds come from, came
 
 **Sound map (`tools/sound_map.py`):** the same direction finding, shown from above with the **camera's direction as 0°** and angles **clockwise** (+ = to the camera's right, −60° = ahead left, 180° = behind). Dots are single sounds (claps, knocks, words; newest on the rim, bigger = louder above the noise floor); blue bars add up all sound by direction, so steady sources (speech, a fan) show too. `--save` writes `recordings/soundmap_<time>.png` + `.json` at the end, `--replay FILE.wav` maps a recording. In a loud room add `--gate 12`. The map turns with the deck: it is in the deck's frame, not the room's.
 
+**Distance map (`tools/dist_map.py`, test stage):** adds the distance, from the level differences between the 3 mics. Run `python3 tools/dist_map.py --calibrate` first: snap your fingers 12 times, 30–50 cm straight above the middle of the deck, which is the same distance from every mic, so it measures the mics' gain differences (saved to `recordings/level_cal.json`). Then `python3 tools/dist_map.py`. The effect is small (nearest vs farthest mic: 4.5 dB at 0.5 m, 2.1 dB at 1 m, 1.0 dB at 2 m), so expect it to work up to about 1–1.5 m. Each dot has a bar for the distances that still fit; clipped sounds get no distance. `--record` saves the audio for `--replay`.
+
 Accuracy in simulation with this geometry: about **1–2° from 0.5 to 3 m**. Sound sources closer than about 0.5 m are only a hand's width outside the mics, which gives large errors.
 
 ---
@@ -111,7 +113,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 | `software/mics/` | Feather mics (on the Pi's USB) → Jetson: the Pi forwards the stream, the Jetson runs `tools/doa_live.py` (direction finding on all 3 mics) and sends mic A0 to Whisper. See `software/mics/README.md`. |
 | `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The stream runs the ADC at up to 500 kS/s (432 kS/s for 3 × 48 kHz), so the channels are sampled 2.3 µs apart, averages 3 conversions per sample, and sends ~0.8 ms chunks with sample-exact timestamps. The only firmware the tools below use. |
-| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py`, `doa_compare.py` and `sound_map.py` (direction finding; `sound_map.py` shows where sounds come from, camera = 0°), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
+| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py`, `doa_compare.py`, `sound_map.py` and `dist_map.py` (direction finding; `sound_map.py` shows where sounds come from, camera = 0°; `dist_map.py` adds the distance from the mic level differences), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
 | `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |
 | `cad/` | 3D models of the rig, see `cad/README.md` |
 
