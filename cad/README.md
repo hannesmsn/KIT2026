@@ -2,6 +2,8 @@
 
 Option 1 (turntable) is the design we build. Options we don't use are in [trash/](trash/).
 
+Taking over the rig CAD? Start with [HANDOFF.md](HANDOFF.md): status, how the parts fit, tools, rules and open items.
+
 | Option | Folder | Idea | Status |
 |---|---|---|---|
 | 1 | [option1-turntable/](option1-turntable/) | Horizontal platform on a 6" lazy-Susan bearing, turned step by step by the STS3215 servo; 3 mics at 120° on a 70 mm radius; power bank on the hub, Pi 4, Feather and camera on an upper deck above it. Lean prototype: 3 printed parts, skeleton frames | **Current focus** (Version A): first fit-test print, base left out |

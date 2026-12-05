@@ -78,7 +78,7 @@ plugged in first.
 ## Print: both parts on one plate
 
 Both parts do not fit the Core One together (154 × 154 plus 143 × 104), so the plate is for the **Core One L**.
-`make_plate.py` lays them side by side and the slice uses the upper deck's Core One L settings (`upper_deck_R15.bgcode`)
+`make_plate.py` lays them side by side and the slice uses the Core One L settings of `../trash/gcode/upper_deck_R15.bgcode`
 with 0.2 mm layers:
 
 | Slice | Time | Filament |
