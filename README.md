@@ -56,19 +56,6 @@ Run AI where the data is created. Solve a real problem, with ML on a microcontro
 ## Goal
 A hardware-heavy project: camera or mic detection that triggers a physical action, fully showcasable live.
 
-## Code map
-
-| Where | What |
-|---|---|
-| `software/servo/` | **The servo code.** `sts3215.py` spins the STS3215 and reads its angle with precise timestamps; use it for everything servo-related. Also has a live console (`python3 sts3215.py`). See its README. |
-| `software/comms/` | Pi → Jetson camera streaming and the Jetson's YOLO detector, plus the browser view at http://192.168.55.1:8080/. See its README. |
-| `software/doa/` | Direction-of-arrival processing (`doa_live.py`, `compare_methods.py`) |
-| `software/feather_mic_stream/`, `firmware/` | Feather RP2350 mic firmware |
-| `tools/` | Quick checks and recording tools (mic check/monitor, recording, USB servo check) |
-| `cad/` | Rig CAD, exports and print files |
-
-**Device access** (Jetson over USB-C, Pi through the Jetson's hotspot): `ssh jetson` (user `tim`, 192.168.55.1) and `ssh pi` (user `tom`). The hotspot password is in `secrets/hotspot.env`, which git ignores.
-
 ## Idea shortlist (not decided yet)
 1. **Sound source turret** (recommended): MEMS mic array localizes a sound, a pan/tilt camera turns to it and identifies the source.
 2. **Depth-camera safety stop:** depth camera detects a hand near a machine and cuts power.
@@ -79,10 +66,14 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 ## Repo layout
 | Folder | What |
 |---|---|
+| `software/servo/` | **The servo code: use it for everything servo-related.** `sts3215.py` spins the STS3215 and reads its angle with precise (~0.1 ms) timestamps, on the Jetson's UART or over USB. `python3 sts3215.py` opens a live console. See `software/servo/README.md`. |
+| `software/comms/` | Pi → Jetson camera streaming and YOLO on the Jetson, with a browser view at http://192.168.55.1:8080/. See `software/comms/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The only firmware the tools below use. |
-| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac), `doa_live.py` and `doa_compare.py` (direction finding), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
+| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py` and `doa_compare.py` (direction finding), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
 | `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |
 | `cad/` | 3D models of the rig, see `cad/README.md` |
+
+**Devices:** `ssh jetson` reaches the Jetson over USB-C (user `tim`, 192.168.55.1). `ssh pi` reaches the Pi through the Jetson's hotspot (user `tom`). The hotspot password is in `secrets/hotspot.env`, which git ignores.
 
 **Flashing:** Mac: `tools/flash.sh firmware/mic_test`. Windows: `arduino-cli upload --fqbn rp2040:rp2040:adafruit_feather_rp2350_hstx:psram=8mb -p COM6 firmware/mic_test` (run `arduino-cli compile` with the same FQBN first).
 
