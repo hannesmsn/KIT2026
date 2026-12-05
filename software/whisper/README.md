@@ -31,7 +31,9 @@ Two systemd services on the Jetson, both enabled at boot:
 | `http://192.168.55.1:8081/events` | Server-Sent Events, one JSON object per partial and final result |
 | `/transcripts.json` | the last 200 final results |
 | `/stats.json` | input level, noise floor, threshold, inference time, errors |
-| `POST /control` | `{"language": "de"}`, `{"snr_db": 14}`, `{"prompt": "KIT, Jetson"}` |
+| `/raw.json` | the last 300 raw events: every Whisper run with all its segments, kept or why not, and every utterance the VAD dropped |
+| `/config` | the settings `POST /control` can change |
+| `POST /control` | change settings while running, e.g. `{"language": "de"}`, `{"snr_db": 8}`, `{"hang_ms": 1200}`, `{"hallucinations": "always"}`. The camera page's Settings section uses this and saves the values. |
 | `~/kit2026/whisper/transcripts.jsonl` | every final result, one per line |
 
 Each result looks like this:
@@ -43,6 +45,7 @@ Each result looks like this:
  "audio_s": 2.4, "infer_ms": 310, "wall_time": 1796471234.5}
 ```
 
+- **Raw events** (`"type": "raw"`) also go out on `/events`. `kind` is `final`, `partial`, `vad_drop` (too little speech, never sent to Whisper) or `error`. Each segment has `kept` and, if it was dropped, `why`. The event also gives the audio's `peak_dbfs` before normalising (0 dBFS means the mic clipped), the detected `language` and `infer_ms`. The camera page lists them under the video.
 - **`type`:** `partial` means the utterance is still going on. The `final` with the same `utt` replaces it. A final with empty `text` means "nothing usable was said"; drop the partials for it.
 - **Times:**
   - `t_start_ns` and `t_end_ns` are Jetson `monotonic_ns`, taken from Whisper's segment times within the utterance. These are accurate to about ±0.1–0.2 s; Whisper's word timing is the limit.
@@ -82,11 +85,14 @@ python3 transcriber.py --http-port 8082 ...           # alongside the running se
 | Knob | Default | When to change |
 |---|---|---|
 | model | `ggml-small.bin` (multilingual) | Change the service's `-m` to `models/ggml-base.en.bin` (English only, about 3× faster) if the GPU is busy with YOLO. |
-| `--language` | `en` | `de`, or `auto` (slower and sometimes wrong on short phrases). It can also be switched on the web page. |
+| `--language` | `en` (the service: `auto`) | `de`, `en` or `auto`. The service uses `auto` because the room speaks mostly German: forced to English, Whisper translated German or put out "Thank you." / "Bye." with high confidence. `auto` can be wrong on very short phrases. |
 | `--snr-db` | 10 | Raise in a loud hall if noise keeps starting utterances; lower if quiet speech is missed. |
 | `--max-utterance` | 12 s | Longer speech is cut here. Whisper can take up to 30 s. |
 | `--prompt` | none | Names and jargon Whisper should spell right ("KIT2026, Jetson, Orin"). |
 | `--no-partials` | off | Saves GPU time: each partial is one more Whisper run. |
+| `--hallucinations` | `unsure` | `always` drops a whole utterance that is only "Thank you." & co. even when Whisper was confident; `off` keeps them. |
+
+All of these except the model can also be changed live from the camera page (Settings, under the video).
 
 **Hallucinations:** Whisper tends to "hear" phrases like *"Thank you."* or *"Untertitel im Auftrag des ZDF"* in noise. Two filters handle this:
 - low-confidence segments are dropped (`avg_logprob < −1`, or a high `no_speech_prob`);
@@ -103,6 +109,63 @@ whisper.cpp's own Silero VAD is loaded but **off** by default (`--server-vad` tu
 | 11 s sentence | 0.8–1.2 s to transcribe |
 | 6 s utterance | 0.94 s (about 6× faster than real time) |
 | model in GPU memory | 487 MB |
+
+## Direction filter
+
+The deck mics' audio can be filtered by direction before Whisper hears it: steered at the speaking person the camera sees, with other directions turned down. It's switched on the camera page (http://192.168.55.1:8080/). Details are in `software/comms/README.md`. The test recordings below keep all three raw mics, so the filter can be compared on and off on the same takes.
+
+## Test recordings (to tune Whisper)
+
+`record_prompts.py` records read-out sentences from all three deck mics, so Whisper settings can be compared on the same audio and scored against the known text:
+
+```
+python software/whisper/record_prompts.py          # Jetson on USB-C
+```
+
+- **How it works:** it shows one sentence at a time. Press Enter, read it out, press Enter again. A level meter per mic runs while recording. Other keys: `s` skip, `r` redo, `f` free speech (type what you said afterwards), `q` quit.
+- **Session details:** each session first asks who is speaking, where they stand (distance, direction) and how loud the room is. Do several sessions from different places: distance and noise change the results most.
+- **Source:** the audio comes from `tools/doa_live.py --tap 5702` on the Jetson, part of the `kit2026-doa` service. Direction finding and live Whisper keep running meanwhile.
+- **Files:** `recordings/speech/<session>/NN.wav` (3 channels, 48 kHz; `tools/doa_live.py --replay` reads them) plus `manifest.jsonl` with the text, place and levels. `recordings/speech/` is git-ignored because these are voice recordings.
+
+## Which mic signal? (`compare_mics.py`)
+
+`compare_mics.py ROOM.wav` compares mic choices for Whisper on unlabelled 3-mic recordings, on the Jetson against the running server.
+- **Versions:** A0, the closest mic, the farthest, the loudest, a plain sum, delay-and-sum, and the direction filter in four settings.
+- **Scores:** Whisper's own confidence (mean token log-probability, "no speech" probability), a rough signal-to-noise ratio, and agreement with the other versions' transcripts.
+- **Speed:** stop the live services first (`sudo systemctl stop kit2026-camera-receiver kit2026-doa kit2026-transcriber`; start them again afterwards). The versions are built in worker processes while Whisper runs. 6 min of audio with 10 versions takes about 6 min.
+- **Language:** detected per version (`--language auto`). Forcing English on the room's German speech scored the language mismatch instead of the audio.
+
+**Result** (2026-12-05, 6 min of room conversation, 30 utterances):
+- No version measurably beats the closest mic: every 95% interval of the confidence difference includes zero. The closest mic agrees best with the other versions.
+- The direction filters raise the signal-to-noise ratio by 2–4 dB and halve Whisper's "no speech" probability (0.16 → 0.09). The strict ones also drop some words (24 → 21 per utterance), probably other people's.
+- So the default is the closest mic, and the filter is an option (camera page).
+
+## Two people at once (next step, `separation_bench.py`)
+
+Goal: two people talk at the same time and each gets their own transcript (and speech bubble).
+
+**Test bench.** `separation_bench.py` mixes two single-speaker 3-mic recordings from different directions. With the real room and the real array, their sum is what the deck would hear if both spoke at once. It then scores each method by:
+- **SI-SDR:** each output against that speaker's own recording at the same mic, in dB;
+- **word distance (`--asr`):** Whisper on the output against Whisper on the speaker alone (0 = the same words, 1 = nothing in common).
+
+First run, on 30 pairs of utterances from the 6-minute room recording, at least 45° apart and at equal level (10 pairs with Whisper turbo, German):
+
+| Method | SI-SDR improvement | Word distance |
+|---|---|---|
+| Mix at the closest mic (what runs live) | 0 dB | 0.95 |
+| Direction filter (`filter_mic`) | 0 dB | 0.92 |
+| Strict direction filter | −0.3 dB | 0.83 |
+| Two-speaker spatial mask (`pair_mask`: each bin to the bearing it fits better) | +0.3 to +1.2 dB | 0.88 |
+| **Ideal mask** (from the separate recordings; not achievable, the ceiling for masking) | **+9.2 dB** | **0.42** |
+
+- **Spatial cues alone don't separate two voices** with three mics 26 cm apart in this room. The phase differences only tell directions apart below about 660 Hz, and reflections blur them above that.
+- **A good mask could get most of the way:** the ideal mask more than halves the word distance.
+- **Caveat:** the room recording isn't clean single-speaker audio (others talk in the background), so the references are noisy and the word distances are high even for the ceiling.
+
+**Plan:**
+1. **Clean data:** two people record with `record_prompts.py`, each alone, from their seats (two sessions). `--sessions A B` then gives mixes with clean references and exact bearings.
+2. **Neural separation on the GPU:** a 2-speaker model on the closest mic, then assign its two outputs to the two bearings by their direction (the spatial cue is good enough to say which is which, just not to separate). Candidates to try in the bench: SepFormer or Conv-TasNet (Libri2Mix, 8 kHz/16 kHz, from SpeechBrain/Asteroid), MossFormer2. Real time on the Orin Nano next to Whisper and YOLO is the open question; the bench measures speed too, once a model is in.
+3. **Live:** only when the map shows two active talkers, two streams go to the transcriber (two inputs, two Whisper runs per partial and final). Otherwise one stream, as now. The camera page puts each stream's text on its person.
 
 ## Install / update
 

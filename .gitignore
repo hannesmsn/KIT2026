@@ -3,3 +3,4 @@ secrets/
 __pycache__/
 .DS_Store
 software/whisper/downloads/
+recordings/speech/

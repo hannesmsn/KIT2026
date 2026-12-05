@@ -306,7 +306,9 @@ class Bus:
         self.write(servo_id, addr, (value & 0xFFFF).to_bytes(2, "little"))
 
 
-DEFAULT_MAX_SPEED = 300.0  # deg/s; at 6.5 V the servo tripped overcurrent near 360 deg/s
+# deg/s; just under the STS3215-C046's rated no-load speed of 0.094 s/60 deg
+# (~638 deg/s = 106 rpm at 7.4 V). At 6.5 V it tripped overcurrent near 360 deg/s once.
+DEFAULT_MAX_SPEED = 600.0
 
 
 class STS3215:

@@ -25,6 +25,7 @@ fetch() { [ -s "$2" ] || { echo "downloading $(basename "$2")"; curl -fL -o "$2"
 fetch https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz "$dl/whisper.cpp-v1.9.6.tar.gz"
 hf=https://huggingface.co
 fetch $hf/ggerganov/whisper.cpp/resolve/main/ggml-small.bin "$dl/models/ggml-small.bin"
+fetch $hf/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin "$dl/models/ggml-large-v3-turbo-q5_0.bin"
 fetch $hf/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin "$dl/models/ggml-base.en.bin"
 fetch $hf/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin "$dl/models/ggml-silero-v6.2.0.bin"
 for f in "$dl"/whisper.cpp-v1.9.6.tar.gz "$dl"/models/*.bin; do

@@ -27,7 +27,15 @@ camera ─► Pi: rpicam-vid (hardware H.264) ─► camera_sender.py ══Wi-F
 
 With the Jetson on USB-C:
 
-- **Browser:** <http://192.168.55.1:8080/> shows the live view with YOLO boxes drawn over it, status lights (Pi camera, YOLO, mics, Whisper), a compass of where sounds come from, a list of what's detected, the last things said, and link stats. Switches under the video turn the heatmap, the 360° bar, the boxes and the speech bubbles on and off, and **People only** keeps just the person detections (boxes, list and the "♪ sound" source); the page remembers them, and `/?people` opens it in that mode. The view is 1280 px MJPEG, about 16 Mbit/s over USB. `/snapshot.jpg` gives a single frame, and `/stats.json` the numbers.
+- **Browser:** <http://192.168.55.1:8080/> shows the live view with YOLO boxes drawn over it, status lights (Pi camera, YOLO, mics, Whisper, servo), a compass of where sounds come from, a list of what's detected, the last things said, and link stats. Switches under the video turn the heatmap, the 360° bar, the boxes and the speech bubbles on and off, and **People only** keeps just the person detections (boxes, list and the "♪ sound" source); the page remembers them, and `/?people` opens it in that mode. The view is 1280 px MJPEG, about 16 Mbit/s over USB. `/snapshot.jpg` gives a single frame, and `/stats.json` the numbers.
+  - **Camera turn:** the switch **Turn to the speaker** lets `software/servo/follow_speaker.py` (service `kit2026-follow-speaker`) turn the deck to whoever is talking, or to the middle of several speakers. See `software/servo/README.md`.
+    - **Off after every restart** of the receiver, so the deck never turns by itself.
+    - **The switch:** the receiver keeps its state and puts it in every `/sound` event as `follow`. `POST /follow {"enabled": true}` sets it from a script.
+    - **Status:** the follower POSTs its state to `/follow/status` twice a second. `GET /follow.json` shows it.
+  - **Under the video:**
+    - **Whisper raw output** lists every Whisper run in order, from both inputs: the text, struck through when it was rejected (and why), with confidence and no-speech probability per segment, the language, and the peak level. It also lists the utterances the VAD dropped as too short. A meter shows the VAD's level against its threshold, so you can see whether speech triggered at all.
+    - **DE / EN** next to "Said" sets the language Whisper listens for. There is no detection: it costs about 1 s per run with large-v3-turbo, and speech in the other language comes out translated or garbled.
+    - **Settings** are the key values of the speech and sound path: Whisper's VAD and filters, the direction filter, the speaking-person rule and the heatmap. They apply at once and are saved in `~/kit2026/settings.json` (`--settings`). Whisper values you changed are pushed to the transcriber again after it restarts. `jetson/live_settings.py` has the list with explanations; `GET`/`POST /settings` (`{"key": value}` or `{"reset": true}`) does the same from a script.
 - **Full quality, no re-encode:**
   ```
   ffplay -fflags nobuffer -flags low_delay -framedrop -f h264 tcp://192.168.55.1:8554
@@ -36,13 +44,23 @@ With the Jetson on USB-C:
 ## Sound heatmap over the picture
 
 The browser view draws where sounds come from on top of the video:
-- a **heatmap**: a band at each sound's bearing;
+- a **heatmap**: a spot where each sound comes from, bearing and height, from the audio alone. The mics lie in one plane, so a sound's height shows only as a slightly shorter delay between them (by cos(elevation)). This is too subtle for the plain SRP map, which drew a full-height band. So `sound_overlay.py` sharpens the two apart: the bearing as before, and each bearing's profile from bottom to top stretched to 0..1 and raised to the power "Height sharpening" (setting `el_sharp`, default 6; 0 = the old band). The array can't tell above from below, so everything is taken to be above the mics, which is where people's heads are.
+  - **Simulated** speech 0.8–1.2 m away lands within 3° of its true height for sources 25–35° above the deck. Low sources read high (5° shows as about 12°), and the spot is about ±12° tall.
+  - **Room speech:** the heat sits on the speaker's head and upper body instead of the whole column.
+  - The onset lines are now short marks at the onset's own height.
 - a **360° bar** along the bottom, covering all around the deck, with the picture's span marked;
 - a dashed line with the bearing for each sound onset (clap, knock, a word's start);
 - an **orange, glowing box** around the YOLO detection under the hottest part of the heatmap, labelled "♪ sound" (also tagged in the detections list);
 - a **speech bubble** with Whisper's text on the person who is talking.
   - The text comes from the deck mics only (transcriber input `tcp:5701`), not the laptop mic. Partial text is grey italics; the final text stays 6 s.
   - The speaker is the person box that was last marked "♪ sound". The page keeps following that box from frame to frame while they talk, since the heat dips between words. It drops them 6 s after their box was last hot, or as soon as their box is out of view for 1 s.
+  - **Direction filter for Whisper** (switch: "Only the speaker's direction" in the page's Speech card; default on, `--speech-filter on|off`).
+    - While a speaking person is in view, the receiver sends their bearing 5 times a second to `doa_live --speech-filter 5901`. The sector is their box width plus 10° on each side, at least ±15°, at any height up to 40°.
+    - `doa_live` then steers the three mics at them and turns down every frequency band whose timing clearly comes from elsewhere, by 20 dB (`SpatialFilter` in `tools/doa_live.py`). Bands whose direction can't be told apart pass, so nothing of the speaker is cut.
+    - Without a speaker in view, or switched off, Whisper gets the mic closest to the sound, unfiltered.
+    - The 360° bar shades the sector being listened to.
+    - **Simulated:** the talker's direct sound keeps 0 to −1 dB, and a second source elsewhere drops about 7–8 dB. Three mics 26 cm apart can't separate directions much better above about 660 Hz. Echoes of the other source that arrive from the speaker's direction pass.
+    - **Cost:** about 20 % of one Jetson core while on.
   - The receiver relays the transcriber's events (`http://127.0.0.1:8081/events`) as `/speech` on its own port, because some browsers block a page from reading another port (`--speech-url`, `--speech-source`).
 
 **Where the data comes from:**
@@ -54,8 +72,13 @@ The browser view draws where sounds come from on top of the video:
 **Method** (`jetson/sound_overlay.py`, SRP-PHAT):
 - For each cell of an 80 × 60 grid over the picture, it puts a source 1.5 m (`--sound-range`) along the cell's ray out of the camera.
 - It computes when that sound would reach each mic and looks up the three pair correlations at those time differences.
-- The mean is the cell's power. It is smoothed over 0.6 s, sharpened (squared) and scaled to the loudest point all around.
-- Each frame is weighted by how far the sound is above the noise floor, so silence fades out within about 2 s.
+- The mean is the cell's power. Each update's median over all directions is subtracted (it isn't a source). The rest is sharpened (cubed), smoothed over 0.6 s and scaled to the loudest point all around.
+- **Weighting against reflections.** In a 6-minute room recording, a sound's direction holds for about 10 ms after its onset. After that, the room's reflections pull 20–35% of the later frames more than 30° away, and the array's own blur is far smaller than that. So each 5 ms frame counts by:
+  - how far it is above the noise floor (silence adds nothing);
+  - whether the level rose in the last 50 ms (the direct sound comes first; decaying tails are mostly reflections);
+  - how clearly it has one direction (SRP-PHAT peak 0.3–0.5).
+
+  On 430 clean onsets this raised the heat within ±20° of the direct sound from 55% to 70%.
 - The geometry comes with every message, so `doa_live --mics` / `--radius` need no change here.
 
 **Geometry** (from `cad/upper-deck/upper_deck.scad`):
@@ -83,7 +106,9 @@ Raw data: `/speech` (the deck mics' transcripts, server-sent events), `/sound` (
 
 ## YOLO detections
 
-The service loads `~/kit2026/models/yolo26s.onnx` on the Jetson (set with `--model` in `systemd/kit2026-camera-receiver.service`); without `--model` the receiver falls back to `yolo26n.onnx`. `--conf` sets the confidence threshold.
+The service loads `~/kit2026/models/yolo26s.onnx` on the Jetson (set with `--model` in `systemd/kit2026-camera-receiver.service`); without `--model` the receiver falls back to `yolo26n.onnx`. `--conf` sets the confidence threshold. `--detect-fps N` runs YOLO at most N times a second (default and service: 10; 0 = every frame, 30 fps). At 10 fps, a Whisper large-v3-turbo run takes 1.07 s instead of 1.34 s; YOLO off would only gain another 0.08 s.
+
+**Video freezing:** an `<img>` showing `/stream.mjpg` never reconnects by itself. When its connection drops (receiver restarted, USB network blip) or the browser stops updating it, the last frame stays up until a reload. The page now compares a small copy of the picture every 0.5 s (sensor noise makes every real frame differ). After 3 s without a change while the Pi is sending, or when the tab comes back into view, it reopens the stream (console: `video: reopening the stream`). The server drops a viewer that hasn't read for 10 s, so a stuck connection doesn't hold a thread.
 - **Why `s`:** since 2026-12-05 the service runs YOLO26s instead of YOLO26n: more accurate, slower per frame. Both ONNX files and their engines stay in `~/kit2026/models/`, so switching back is just the `--model` path.
 - **First start:** it builds a TensorRT FP16 engine, which takes several minutes. The engine is cached next to the ONNX file as `*.trt10.3.0.fp16.engine`.
 - **While running:** the detector always works on the newest frame. It never queues, so detections never lag behind the video.

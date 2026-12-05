@@ -10,6 +10,11 @@ usual hallucinations and publishes the text with Jetson `time.monotonic_ns()` ti
     http://192.168.55.1:8081/events            Server-Sent Events, one JSON object per result
     http://192.168.55.1:8081/transcripts.json  last 200 final results
     http://192.168.55.1:8081/stats.json        input level, VAD threshold, timings
+    http://192.168.55.1:8081/raw.json          last 300 raw events: every Whisper run with
+                                               all its segments (kept or why not), and every
+                                               utterance the VAD dropped as too short
+    http://192.168.55.1:8081/config            the settings below, as JSON; POST /control
+                                               with some of them changes them while running
 
 Audio inputs (--input, may be given several times; append @RATE for other rates):
     tcp:5700          raw signed 16-bit mono PCM over TCP (rate --rate, default 16000);
@@ -34,6 +39,10 @@ Each result is a dict:
      "no_speech_prob", "avg_logprob"}, ...], "audio_s": 2.4, "infer_ms": 310, ...}
 Partials are early guesses for an utterance that is still going on; the final with the
 same "utt" number replaces them.
+
+Raw events ({"type": "raw", ...}) are for looking at what Whisper did: "kind" is "final",
+"partial", "vad_drop" (too little voiced audio, never sent) or "error"; "segments" holds
+every segment Whisper returned with "kept" and, if dropped, "why".
 """
 
 import argparse
@@ -167,6 +176,7 @@ class Segmenter:
         self.quiet = 0
         self.next_partial = 0
         self.frame_index = 0                                # frames seen so far
+        self.last_drop = (0.0, 0.0)                         # (length s, voiced s)
 
     @property
     def threshold_db(self):
@@ -242,6 +252,7 @@ class Segmenter:
         if voiced >= self.min_voiced_n and frames:
             yield "final", start, np.concatenate(frames)
         else:
+            self.last_drop = (len(frames) * FRAME / RATE, voiced * FRAME / RATE)
             yield "drop", start, None
 
     def flush(self):
@@ -309,29 +320,71 @@ class WhisperClient:
             raise RuntimeError(res["error"])
         return res
 
+    def language_probs(self, audio):
+        """{code: probability} of the languages Whisper hears in `audio` (one extra pass)."""
+        b = uuid.uuid4().hex
+        fields = {"response_format": "verbose_json", "language": "auto",
+                  "detect_language": "true", "no_language_probabilities": "false"}
+        parts = [f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                 for k, v in fields.items()]
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; '
+                     f'filename="utt.wav"\r\nContent-Type: audio/wav\r\n\r\n'.encode())
+        parts += [wav_bytes(audio), f"\r\n--{b}--\r\n".encode()]
+        req = urllib.request.Request(
+            self.url + "/inference", data=b"".join(parts), method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace")).get("language_probabilities") or {}
+
+
+# whisper-server reports the language by name; the codes the transcriber can be limited to
+LANG_NAMES = {"german": "de", "english": "en", "french": "fr", "italian": "it",
+              "spanish": "es", "dutch": "nl"}
+
 
 def normalise_text(s):
     return re.sub(r"[^a-z0-9äöüß ]+", "", s.lower().replace("-", " ")).strip()
 
 
-def clean_segments(res, min_logprob=-1.0, max_no_speech=0.6):
-    """Keep the segments Whisper was reasonably sure of; strip [BLANK_AUDIO] etc."""
+HALLUCINATION_MODES = ("off", "unsure", "always")
+
+
+def judge_segments(res, min_logprob=-1.0, max_no_speech=0.6, hallucinations="unsure"):
+    """Every segment Whisper returned, with "kept" and (if not) "why".
+
+    Dropped: [BLANK_AUDIO]-style tags and empty text; no_speech_prob > max_no_speech
+    together with avg_logprob < -0.5; avg_logprob < min_logprob; and a whole utterance that
+    is one of Whisper's usual phrases over noise (HALLUCINATIONS): never ("off"), when the
+    decoder wasn't sure ("unsure": no_speech > 0.1 or logprob < -0.4) or "always"."""
     out = []
     for s in res.get("segments", []):
-        text = re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", "", s.get("text", "")).strip()
-        if not text or not re.search(r"\w", text):
-            continue
+        raw = s.get("text", "")
+        text = re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", "", raw).strip()
         nsp = float(s.get("no_speech_prob", 0.0))
         alp = float(s.get("avg_logprob", 0.0))
-        if (nsp > max_no_speech and alp < -0.5) or alp < min_logprob:
-            continue
+        why = None
+        if not text or not re.search(r"\w", text):
+            why = "no words"
+        elif alp < min_logprob:
+            why = f"logprob {alp:.2f} < {min_logprob:g}"
+        elif nsp > max_no_speech and alp < -0.5:
+            why = f"no_speech {nsp:.2f} > {max_no_speech:g}"
         out.append({"start": float(s.get("start", 0.0)), "end": float(s.get("end", 0.0)),
-                    "text": text, "no_speech_prob": round(nsp, 3),
-                    "avg_logprob": round(alp, 3)})
-    if len(out) == 1 and normalise_text(out[0]["text"]) in HALLUCINATIONS \
-            and (out[0]["no_speech_prob"] > 0.1 or out[0]["avg_logprob"] < -0.4):
-        return []
+                    "text": text or raw.strip(), "no_speech_prob": round(nsp, 3),
+                    "avg_logprob": round(alp, 3), "kept": why is None, "why": why})
+    kept = [o for o in out if o["kept"]]
+    if len(kept) == 1 and normalise_text(kept[0]["text"]) in HALLUCINATIONS and (
+            hallucinations == "always" or hallucinations == "unsure" and (
+                kept[0]["no_speech_prob"] > 0.1 or kept[0]["avg_logprob"] < -0.4)):
+        kept[0]["kept"], kept[0]["why"] = False, "usual phrase over noise"
     return out
+
+
+def clean_segments(res, min_logprob=-1.0, max_no_speech=0.6, hallucinations="unsure"):
+    """Keep the segments Whisper was reasonably sure of; strip [BLANK_AUDIO] etc."""
+    return [{k: o[k] for k in ("start", "end", "text", "no_speech_prob", "avg_logprob")}
+            for o in judge_segments(res, min_logprob, max_no_speech, hallucinations)
+            if o["kept"]]
 
 
 # --------------------------------------------------------------------------- transcriber
@@ -345,7 +398,8 @@ class Transcriber:
 
     def __init__(self, server_url=DEFAULT_SERVER, on_result=None, language="en",
                  prompt="", server_vad=False, partials=True, segmenter=None,
-                 min_logprob=-1.0, max_no_speech=0.6, source="", ids=None):
+                 min_logprob=-1.0, max_no_speech=0.6, source="", ids=None,
+                 hallucinations="unsure", on_raw=None):
         self.source = source           # label in every result, e.g. "tcp:5701"
         self.ids = ids if ids is not None else itertools.count(1)   # shared between inputs
         self.last_feed = 0.0
@@ -356,6 +410,9 @@ class Transcriber:
         self.server_vad = server_vad
         self.min_logprob = min_logprob
         self.max_no_speech = max_no_speech
+        self.hallucinations = hallucinations
+        self.lang_lock = {}            # "de+en": utterance id -> the language chosen for it
+        self.on_raw = on_raw           # callback for "raw" events (see the module docs)
         self.seg = segmenter or Segmenter(partial_s=1.0 if partials else 0)
         self.lock = threading.Lock()
         self.rate = None
@@ -434,6 +491,10 @@ class Transcriber:
             self.open_utt = None
         if kind == "drop":
             self.stats["dropped"] += 1
+            length, voiced = self.seg.last_drop
+            self._raw({"kind": "vad_drop", "utt": uid, "audio_s": round(length, 2),
+                       "why": f"only {voiced * 1000:.0f} ms above the threshold "
+                              f"(needs {self.seg.min_voiced_n * 20} ms)"})
             with self.cv:
                 if self.partial and self.partial[0] == uid:
                     self.partial = None
@@ -465,20 +526,65 @@ class Transcriber:
                 self.stats["queue"] = len(self.finals)
             self._run(*job)
 
+    def _raw(self, ev):
+        if self.on_raw:
+            ev.update(type="raw", source=self.source, wall_time=time.time())
+            self.on_raw(ev)
+
+    def _transcribe(self, uid, audio):
+        """One Whisper run. Returns (result, language code asked for).
+
+        language "de+en" (any codes joined by +): the first run of an utterance lets
+        Whisper detect the language; if it is one of the allowed ones, that language is
+        locked for the utterance's later partials and its final, so they skip detection (a
+        whole extra encoder pass: about 1 s with large-v3-turbo). If Whisper detects another
+        language, it is asked for the probabilities and the run is repeated with the likeliest
+        allowed one."""
+        allowed = self.language.split("+") if "+" in self.language else None
+        if not allowed:
+            return self.client.transcribe(audio, self.language, self.prompt,
+                                          self.server_vad), self.language
+        if uid in self.lang_lock:
+            lang = self.lang_lock[uid]
+            return self.client.transcribe(audio, lang, self.prompt, self.server_vad), lang
+        res = self.client.transcribe(audio, "auto", self.prompt, self.server_vad)
+        lang = LANG_NAMES.get(res.get("language"), res.get("language"))
+        if lang not in allowed:
+            probs = self.client.language_probs(audio)
+            lang = max(allowed, key=lambda c: probs.get(c, 0.0))
+            res = self.client.transcribe(audio, lang, self.prompt, self.server_vad)
+        self.lang_lock[uid] = lang
+        while len(self.lang_lock) > 50:                    # utterances that never got a final
+            self.lang_lock.pop(next(iter(self.lang_lock)))
+        return res, lang
+
     def _run(self, uid, kind, t_start, audio):
         peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
-        if peak > 1e-4:                                     # quiet mics: bring up to -6 dBFS
-            audio = audio * min(0.5 / peak, 100.0)
+        gain = min(0.5 / peak, 100.0) if peak > 1e-4 else 1.0
+        audio = audio * gain                                # quiet mics: bring up to -6 dBFS
+        dur = len(audio) / RATE
+        info = {"kind": kind, "utt": uid, "audio_s": round(dur, 2),
+                "peak_dbfs": round(20 * np.log10(max(peak, 1e-6)), 1),
+                "gain_db": round(20 * np.log10(gain), 1), "language_set": self.language}
         t = time.perf_counter()
         try:
-            res = self.client.transcribe(audio, self.language, self.prompt, self.server_vad)
+            res, lang = self._transcribe(uid, audio)
         except Exception as e:                              # server down, timeout, ...
             self.stats["errors"] += 1
             self.stats["last_error"] = f"{type(e).__name__}: {e}"
+            self._raw(dict(info, kind="error", why=self.stats["last_error"]))
             return
+        finally:
+            if kind == "final":
+                self.lang_lock.pop(uid, None)
+        info["language_used"] = lang
         ms = (time.perf_counter() - t) * 1000
-        dur = len(audio) / RATE
-        segs = clean_segments(res, self.min_logprob, self.max_no_speech)
+        judged = judge_segments(res, self.min_logprob, self.max_no_speech, self.hallucinations)
+        segs = [o for o in judged if o["kept"]]
+        self._raw(dict(info, infer_ms=round(ms), language=res.get("language"),
+                       segments=[{k: o[k] for k in ("text", "start", "end", "avg_logprob",
+                                                    "no_speech_prob", "kept", "why")}
+                                 for o in judged]))
         if kind == "final":
             self.stats["utterances"] += 1
             self.stats["last_infer_ms"] = round(ms)
@@ -500,7 +606,7 @@ class Transcriber:
             "t_start_ns": t_start + int(segs[0]["start"] * 1e9),
             "t_end_ns": t_start + int(min(segs[-1]["end"], dur) * 1e9),
             "text": " ".join(s["text"] for s in segs),
-            "language": res.get("language", self.language),
+            "language": LANG_NAMES.get(res.get("language"), res.get("language", lang)),
             "segments": [{"t_start_ns": t_start + int(s["start"] * 1e9),
                           "t_end_ns": t_start + int(min(s["end"], dur) * 1e9),
                           "text": s["text"], "no_speech_prob": s["no_speech_prob"],
@@ -512,6 +618,54 @@ class Transcriber:
         }
         if self.on_result:
             self.on_result(out)
+
+    # settings that POST /control can change while running (name: type, check)
+    SETTINGS = {
+        "language": str, "prompt": str, "snr_db": float, "min_db": float,
+        "start_ms": int, "hang_ms": int, "min_voiced_ms": int, "preroll_ms": int,
+        "max_utterance_s": float, "partial_s": float, "min_logprob": float,
+        "max_no_speech": float, "hallucinations": str,
+    }
+
+    def config(self):
+        g = self.seg
+        return {"language": self.language, "prompt": self.prompt, "snr_db": g.snr_db,
+                "min_db": g.min_db, "start_ms": g.start_n * 20, "hang_ms": g.hang_n * 20,
+                "min_voiced_ms": g.min_voiced_n * 20, "preroll_ms": g.pre_n * 20,
+                "max_utterance_s": g.max_n / 50, "partial_s": g.partial_n / 50,
+                "min_logprob": self.min_logprob, "max_no_speech": self.max_no_speech,
+                "hallucinations": self.hallucinations}
+
+    def apply(self, cmd):
+        """Change settings (names as in config()); unknown names raise ValueError."""
+        new = {}
+        for k, v in cmd.items():
+            if k not in self.SETTINGS:
+                raise ValueError(f"unknown setting {k!r}")
+            new[k] = self.SETTINGS[k](v)
+        if new.get("hallucinations", "unsure") not in HALLUCINATION_MODES:
+            raise ValueError(f"hallucinations: one of {HALLUCINATION_MODES}")
+        frames = lambda ms: max(1, int(ms) // 20)
+        with self.lock:
+            g = self.seg
+            for k, v in new.items():
+                if k in ("language", "prompt", "min_logprob", "max_no_speech", "hallucinations"):
+                    setattr(self, k, v)
+                elif k in ("snr_db", "min_db"):
+                    setattr(g, k, v)
+                elif k == "start_ms":
+                    g.start_n = frames(v)
+                elif k == "hang_ms":
+                    g.hang_n = frames(v)
+                elif k == "min_voiced_ms":
+                    g.min_voiced_n = frames(v)
+                elif k == "preroll_ms":
+                    g.pre_n = frames(v)
+                    g.pre = deque(g.pre, maxlen=g.pre_n)
+                elif k == "max_utterance_s":
+                    g.max_n = max(50, int(v * 50))
+                elif k == "partial_s":
+                    g.partial_n = int(v * 50) if v > 0 else 0
 
     def status(self):
         s = dict(self.stats)
@@ -646,13 +800,13 @@ select{background:#222;color:#eee;border:1px solid #444;border-radius:4px}
 <div id=meter><div id=lvl></div><div id=thr></div></div>
 <span id=st class=small>connecting…</span>
 <label class=small>language <select id=lang>
-<option>en</option><option>de</option><option>auto</option></select></label></header>
+<option>de+en</option><option>en</option><option>de</option><option>auto</option></select></label></header>
 <div id=log></div>
 <script>
 const log=document.getElementById('log'),rows={};
 function fmt(ns,wall){const d=wall?new Date(wall*1000):new Date();
  return d.toLocaleTimeString([], {hour12:false})}
-function show(r){let el=rows[r.utt];
+function show(r){if(r.type!=='final'&&r.type!=='partial')return; let el=rows[r.utt];
  if(r.type==='final'&&!r.text){if(el){el.remove();delete rows[r.utt]}return}
  if(!el){el=document.createElement('div');el.className='u';
   el.innerHTML='<span class=t></span><span class=x></span>';log.prepend(el);rows[r.utt]=el}
@@ -684,6 +838,7 @@ poll();
 class Hub:
     def __init__(self, keep=200, log_path=None):
         self.recent = deque(maxlen=keep)
+        self.raw = deque(maxlen=300)    # raw events, for /raw.json
         self.subs = []
         self.lock = threading.Lock()
         self.log = open(log_path, "a", buffering=1) if log_path else None
@@ -691,7 +846,9 @@ class Hub:
     def publish(self, r):
         line = json.dumps(r, ensure_ascii=False)
         with self.lock:
-            if r["type"] == "final":
+            if r["type"] == "raw":
+                self.raw.append(r)
+            elif r["type"] == "final":
                 if r["text"]:
                     self.recent.append(r)
                     if self.log:
@@ -741,6 +898,13 @@ def make_handler(trs, hub):
                 self._send(body, "application/json")
             elif path == "/stats.json":
                 self._send(json.dumps(stats_of(trs)).encode(), "application/json")
+            elif path == "/raw.json":
+                with hub.lock:
+                    body = json.dumps(list(hub.raw), ensure_ascii=False).encode()
+                self._send(body, "application/json")
+            elif path == "/config":
+                self._send(json.dumps(dict(trs[0].config(), hallucination_modes=HALLUCINATION_MODES)
+                                      ).encode(), "application/json")
             elif path == "/events":
                 q = queue.Queue(maxsize=100)
                 with hub.lock:
@@ -773,15 +937,12 @@ def make_handler(trs, hub):
                 n = int(self.headers.get("Content-Length", 0))
                 cmd = json.loads(self.rfile.read(n) or b"{}")
                 for tr in trs:
-                    if "language" in cmd:
-                        tr.language = str(cmd["language"])
-                    if "snr_db" in cmd:
-                        tr.seg.snr_db = float(cmd["snr_db"])
-                    if "prompt" in cmd:
-                        tr.prompt = str(cmd["prompt"])
+                    tr.apply(cmd)
+                print("settings: " + json.dumps(cmd, ensure_ascii=False), flush=True)
             except (ValueError, TypeError) as e:
                 return self.send_error(400, str(e))
-            self._send(json.dumps(stats_of(trs)).encode(), "application/json")
+            self._send(json.dumps(dict(stats_of(trs), config=trs[0].config())).encode(),
+                       "application/json")
     return H
 
 
@@ -809,11 +970,19 @@ def main():
     ap.add_argument("--rate", type=int, default=RATE,
                     help="sample rate of tcp/alsa/stdin inputs without @RATE (default 16000)")
     ap.add_argument("--fast", action="store_true", help="wav input: don't wait real time")
-    ap.add_argument("--language", default="en", help="en, de, ... or auto (default en)")
+    ap.add_argument("--language", default="en",
+                    help="en, de, ..., auto, or several joined by + (de+en): detected once per "
+                         "utterance among those, then kept for it (default en)")
+    ap.add_argument("--partial-s", type=float, default=1.0,
+                    help="a partial result every this many seconds of speech (default 1)")
     ap.add_argument("--prompt", default="", help="words to expect (names, jargon)")
     ap.add_argument("--snr-db", type=float, default=10.0,
                     help="how far above the noise floor speech must be (default 10)")
     ap.add_argument("--max-utterance", type=float, default=12.0, help="seconds (default 12)")
+    ap.add_argument("--hallucinations", choices=HALLUCINATION_MODES, default="unsure",
+                    help="drop an utterance that is only one of Whisper's usual phrases over "
+                         "noise ('Thank you.'): never, when the decoder was unsure (default), "
+                         "or always")
     ap.add_argument("--no-partials", action="store_true", help="only final results")
     ap.add_argument("--server-vad", action="store_true",
                     help="also run whisper.cpp's Silero VAD on each utterance (off: in v1.9.6 "
@@ -843,10 +1012,11 @@ def main():
         if kind not in ("tcp", "alsa", "wav", "stdin"):
             sys.exit(f"unknown input {spec!r}")
         seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
-                        partial_s=0 if args.no_partials else 1.0)
+                        partial_s=0 if args.no_partials else args.partial_s)
         inputs.append((kind, arg, rate, Transcriber(
             args.server, hub.publish, args.language, args.prompt,
-            server_vad=args.server_vad, segmenter=seg, source=spec, ids=ids)))
+            server_vad=args.server_vad, segmenter=seg, source=spec, ids=ids,
+            hallucinations=args.hallucinations, on_raw=hub.publish)))
     trs = [t for *_, t in inputs]
     tr = trs[0]
 

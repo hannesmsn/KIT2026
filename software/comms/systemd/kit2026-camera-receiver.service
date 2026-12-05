@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 User=tim
 WorkingDirectory=/home/tim/kit2026
-ExecStart=/usr/bin/python3 -u /home/tim/kit2026/camera_receiver.py --no-bgr --model /home/tim/kit2026/models/yolo26s.onnx
+ExecStart=/usr/bin/python3 -u /home/tim/kit2026/camera_receiver.py --no-bgr --model /home/tim/kit2026/models/yolo26s.onnx --detect-fps 10
 Restart=always
 RestartSec=3
 

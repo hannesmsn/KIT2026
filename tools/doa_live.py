@@ -130,18 +130,20 @@ class Doa:
         off = rr - extra                              # the part of tau that isn't geometry
         self.pair_off = np.array([off[i] - off[j] for i, j in PAIRS])
 
-    def weights(self, frame):
+    def weights(self, frame, power=False):
         """frame: (3, nfft) samples. Returns (level_dB, W): the PHAT-weighted
-        cross-spectrum of each pair over the band, (P, B), each summing to 1 in |.|."""
+        cross-spectrum of each pair over the band, (P, B), each summing to 1 in |.|.
+        power=True: (level_dB, W, power per bin (B,), mean over the mics)."""
         x = frame - frame.mean(axis=1, keepdims=True)
         X = np.fft.rfft(x * self.win, axis=1)[:, self.band]
-        level = 10 * np.log10(np.mean(np.abs(X) ** 2) + 1e-12)
+        P = np.mean(np.abs(X) ** 2, axis=0)
+        level = 10 * np.log10(np.mean(P) + 1e-12)
         W = np.empty((len(PAIRS), X.shape[1]), np.complex64)
         for p, (i, j) in enumerate(PAIRS):
             cs = X[i] * np.conj(X[j])
             cs = cs / (np.abs(cs) ** self.beta + 1e-12)       # PHAT-beta weighting
             W[p] = cs / (np.abs(cs).sum() + 1e-12)
-        return level, W
+        return (level, W, P) if power else (level, W)
 
     def srp(self, W):
         return np.einsum("pgb,pb->g", self.steer, W).real / len(PAIRS)
@@ -228,12 +230,13 @@ class Detector:
         srp, hits = None, []
         while self.end - self.done >= self.hop:
             self.done += self.hop
-            level, W = self.frame_doa.weights(self._get(self.done - self.nfft, self.done))
+            level, W, P = self.frame_doa.weights(self._get(self.done - self.nfft, self.done), True)
             srp = self.frame_doa.srp(W)
             if self.floor is None:
                 self.floor = level
             if self.tap:
-                self.tap.hop(self.done, level - self.floor, W, self.frame_doa)
+                self.tap.hop(self.done, level - self.floor, W, self.frame_doa, float(srp.max()),
+                             P, self.hop / self.fs)
             loud = level > self.floor + self.gate
             rose = len(self.levels) and level - min(self.levels) >= self.rise
             if loud and rose and self.done - self.last_onset >= self.dead:
@@ -589,16 +592,266 @@ class NetStream(SerialStream):
         return self.device_time(frame, ch) - cache[2]
 
 
+class AudioTap(threading.Thread):
+    """--tap PORT: serves the raw 3-mic stream to any number of TCP clients, e.g.
+    software/whisper/record_prompts.py on the laptop, while direction finding and
+    Whisper keep running. Each client gets one JSON header line (rate, adc_rate,
+    channels, format, mics, radius), then interleaved signed 16-bit samples
+    (A0 A1 A2 A0 ...: 12-bit ADC counts, centred and scaled by 16) from the moment
+    it connected. Gaps in the mic stream are skipped."""
+
+    def __init__(self, st, port, args):
+        super().__init__(daemon=True)
+        self.st, self.port, self.args = st, port, args
+        self.clients = 0
+
+    def run(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", self.port))
+        srv.listen(4)
+        print(f"audio tap: raw 3-mic stream on tcp :{self.port}", flush=True)
+        while True:
+            conn, addr = srv.accept()
+            threading.Thread(target=self._serve, args=(conn, addr[0]), daemon=True).start()
+
+    def _serve(self, conn, peer):
+        self.clients += 1
+        print(f"audio tap: {peer} connected", flush=True)
+        st = self.st
+        head = {"rate": st.rate, "adc_rate": st.adc_rate, "channels": NCH, "format": "s16le",
+                "mics": list(self.args.mics), "radius": self.args.radius}
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.sendall((json.dumps(head) + "\n").encode())
+            pos = st.total
+            while True:
+                end = st.total
+                if end - pos > st.ring.shape[1] // 2:           # client too slow: skip ahead
+                    pos = end
+                if end > pos:
+                    x = st.read(pos, end)
+                    pos = end
+                    if x is not None:
+                        v = np.clip((x - (ADC_MAX + 1) / 2) * 16, -32768, 32767)
+                        conn.sendall(v.T.astype("<i2").tobytes())
+                time.sleep(0.01)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            self.clients -= 1
+            print(f"audio tap: {peer} left", flush=True)
+
+
+class SpatialFilter:
+    """Direction filter for the speech sent to Whisper: keeps what comes from a sector
+    around the target bearing, turns everything else down.
+
+    Short-time FFT (nfft samples, hop nfft/2, sqrt-Hann in and out), up to fmax:
+      1. For every frequency bin, each mic pair's phase difference is compared with the
+         one a direction would give (a source `range_m` from the centre):
+         score(d) = sum over the 3 pairs of cos(phase error), so 3 = a perfect fit.
+         Inside the sector the directions are on a fine grid (azimuth every 1.5 deg,
+         elevation 0-40 deg every 10 deg), everywhere else on a coarse one (every 4 deg,
+         elevations 0, 20, 40 deg).
+      2. Mask: 1 where the sector fits as well as the best direction anywhere, falling
+         to `floor_db` when it fits `tol` worse. Bins whose direction can't be told apart
+         (low frequencies, spatial aliasing at the 26 cm spacing) fit the sector as well
+         as anything and pass, and the finer sector grid leans the same way: the filter
+         only removes what clearly comes from elsewhere. Smoothed over 3 bins and in time.
+      3. Base signal, then masked: base="sum" delay-and-sums the three mics toward the
+         sector direction that fits the whole spectrum best (smoothed over ~50 ms; this
+         also finds the height); base="mic" takes mic `ch` alone.
+    With no target the output is mic `ch` alone through the same transform (same delay:
+    output sample i is input sample i, ready nfft samples = 21 ms later), so switching on
+    and off doesn't glitch."""
+
+    def __init__(self, fs, adc_rate, radius, mic_deg, nfft=1024, fmax=8000.0, range_m=1.5,
+                 floor_db=-20.0, tol=0.6, ch=0, base="sum"):
+        self.N, self.H, self.ch, self.base = nfft, nfft // 2, ch, base
+        self.win = np.sqrt(np.hanning(nfft + 1)[:-1]).astype(np.float32)   # periodic
+        f = np.fft.rfftfreq(nfft, 1 / fs)
+        self.kb = np.flatnonzero((f > 0) & (f <= fmax))
+        self.w = (2 * np.pi * f[self.kb]).astype(np.float32)
+        a = np.deg2rad(np.asarray(mic_deg, float))
+        self.mics = np.stack([radius * np.cos(a), radius * np.sin(a), np.zeros(3)], 1)
+        self.rr = np.arange(3) / (adc_rate or fs * NCH)
+        self.range_m = range_m
+        self.az_c, self.tau_c, self.steer_c = self._grid(np.arange(0, 360, 4.0), (0.0, 20.0, 40.0))
+        self.az_f, self.tau_f, self.steer_f = self._grid(np.arange(0, 360, 1.5), np.arange(0, 41, 10.0))
+        self.floor = 10 ** (floor_db / 20)
+        self.tol = tol
+        self.reset()
+        self.last_mask = None
+
+    def _grid(self, azs, els):
+        az, el = np.meshgrid(np.asarray(azs, float), np.asarray(els, float))
+        az, el = az.ravel(), np.deg2rad(el.ravel())
+        u = np.stack([np.cos(el) * np.cos(np.deg2rad(az)), np.cos(el) * np.sin(np.deg2rad(az)),
+                      np.sin(el)], 1)
+        # arrival at each mic relative to the centre (only the differences matter; the
+        # common travel time of a few ms would wrap around inside a frame)
+        t = (np.linalg.norm(self.range_m * u[:, None, :] - self.mics[None], axis=2) - self.range_m) / C
+        tau = self.rr - t                                                       # x_m = s(t + tau_m)
+        steer = np.stack([np.exp(-1j * np.outer(tau[:, i] - tau[:, j], self.w))
+                          for i, j in PAIRS])                                    # (P, D, B)
+        return az, tau, np.ascontiguousarray(steer.transpose(2, 0, 1)).astype(np.complex64)
+
+    def reset(self):
+        self.inbuf = np.zeros((NCH, 0), np.float32)
+        self.ola = np.zeros(self.N, np.float32)
+        self.mprev = None
+        self.beam_score = None
+        self.sector = None
+
+    def process(self, x, target=None, ch=None):
+        """x: (3, n) samples, centred. target: None or (bearing deg, half width deg).
+        ch: the mic to pass through (and, with base="mic", to mask), default self.ch;
+        changing it switches between frames, so it crossfades over one frame.
+        Returns the filtered mono samples that are ready (a multiple of nfft/2)."""
+        if ch is not None:
+            self.ch = ch
+        self.inbuf = np.concatenate([self.inbuf, np.asarray(x, np.float32)], axis=1)
+        nf = (self.inbuf.shape[1] - self.N) // self.H + 1
+        if nf <= 0:
+            return np.zeros(0, np.float32)
+        idx = np.arange(nf)[:, None] * self.H + np.arange(self.N)[None]
+        fr = self.inbuf[:, idx].transpose(1, 0, 2) * self.win                     # (F, 3, N)
+        self.inbuf = self.inbuf[:, nf * self.H:]
+        X = np.fft.rfft(fr, axis=-1)[..., self.kb].astype(np.complex64)            # (F, 3, B)
+        if target is None:
+            Y = X[:, self.ch]
+            self.mprev = self.last_mask = self.beam_score = None
+        else:
+            deg, half = target
+            sel = np.flatnonzero(np.abs((self.az_f - deg + 180) % 360 - 180) <= half)
+            if self.sector is None or len(self.sector) != len(sel) or (self.sector != sel).any():
+                self.sector, self.steer_s, self.beam_score = sel, self.steer_f[:, :, sel], None
+            W = np.stack([X[:, i] * np.conj(X[:, j]) for i, j in PAIRS], 2)       # (F, B, P)
+            W /= np.abs(W) + 1e-12
+            Wt = W.transpose(1, 0, 2)                                             # (B, F, P)
+            best = np.matmul(Wt, self.steer_c).real.max(2).T                      # (F, B) anywhere
+            ins = np.matmul(Wt, self.steer_s).real                                # (B, F, S) sector
+            m = np.clip(1 - (best - ins.max(2).T) / self.tol, 0, 1)
+            m = np.concatenate([m[:, :1], m, m[:, -1:]], 1)
+            m = (m[:, :-2] + m[:, 1:-1] + m[:, 2:]) / 3                           # over frequency
+            bs = ins.sum(0)                                                       # (F, S) whole spectrum
+            d = np.empty(nf, int)
+            for k in range(nf):                                                   # over time
+                if self.mprev is not None:
+                    m[k] = np.maximum(m[k], 0.3 * self.mprev)                     # quick on, slower off
+                self.mprev = m[k]
+                self.beam_score = bs[k] if self.beam_score is None else 0.6 * self.beam_score + 0.4 * bs[k]
+                d[k] = sel[int(np.argmax(self.beam_score))]
+            m = self.floor + (1 - self.floor) * m
+            align = np.exp(-1j * self.w[None, None, :] * self.tau_f[d][:, :, None])  # (F, 3, B)
+            Y = ((X * align).mean(1) if self.base == "sum" else X[:, self.ch]) * m
+            self.last_mask, self.last_beam = m, d
+        full = np.zeros((len(Y), self.N // 2 + 1), np.complex64)
+        full[:, self.kb] = Y
+        y = np.fft.irfft(full, self.N, axis=-1).astype(np.float32) * self.win      # Hann at hop N/2 sums to 1
+        out = np.empty(nf * self.H, np.float32)
+        for k in range(nf):
+            self.ola += y[k]
+            out[k * self.H:(k + 1) * self.H] = self.ola[:self.H]
+            self.ola = np.concatenate([self.ola[self.H:], np.zeros(self.H, np.float32)])
+        return out
+
+
+class FilterControl(threading.Thread):
+    """--speech-filter PORT: the camera receiver (software/comms/jetson/sound_overlay.py)
+    sends the speaking person's bearing here as UDP JSON, about 5 times a second:
+    {"enabled": true, "deg": 268.0, "half": 21.0} (deck frame). target() returns
+    (deg, half) while the latest message is under 2 s old, enabled and has a bearing.
+    Optional fields set the speech path's values from the camera page's settings:
+    "tol" and "floor_db" (SpatialFilter), "switch_deg" (closest-mic hysteresis)."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.port, self.msg, self.t = port, None, 0.0
+
+    def run(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", self.port))
+        while True:
+            data, _ = sock.recvfrom(4096)
+            try:
+                self.msg, self.t = json.loads(data), time.monotonic()
+            except ValueError:
+                pass
+
+    def target(self):
+        m = self.msg
+        if not m or time.monotonic() - self.t > 2.0 or not m.get("enabled") or m.get("deg") is None:
+            return None
+        return float(m["deg"]), float(m.get("half", 20.0))
+
+    def params(self):
+        m = self.msg
+        if not m or time.monotonic() - self.t > 2.0:
+            return {}
+        return {k: float(m[k]) for k in ("tol", "floor_db", "switch_deg")
+                if isinstance(m.get(k), (int, float))}
+
+
 class SpeechSender(threading.Thread):
-    """Sends one mic channel (default A0) to software/whisper/transcriber.py as raw signed
-    16-bit PCM at the stream rate (48 kHz; the transcriber listens with tcp:5701@48000).
+    """Sends the speech audio to software/whisper/transcriber.py as raw signed 16-bit PCM at
+    the stream rate (48 kHz; the transcriber listens with tcp:5701@48000).
+
+    Mic: ch = "closest" (default) uses the mic nearest the speaker: the bearing of the
+    speaking person the camera receiver names (FilterControl), else the last sound onset
+    of the last 5 s (note_hit). It changes mic only when another one is at least 20 deg
+    closer, and switching crossfades over one 21 ms frame. A number fixes the mic.
+    With a FilterControl (--speech-filter) the audio is also filtered by direction while
+    the camera receiver names a speaker and the filter is switched on (SpatialFilter).
     Reconnects when the transcriber restarts; gaps in the mic stream are skipped."""
 
-    def __init__(self, st, dest, ch=0):
+    def __init__(self, st, dest, ch="closest", control=None, args=None):
         super().__init__(daemon=True)
         host, port = dest.rsplit(":", 1)
-        self.st, self.host, self.port, self.ch = st, host, int(port), ch
+        self.st, self.host, self.port = st, host, int(port)
+        self.closest = ch == "closest"
+        self.ch = 0 if self.closest else int(ch)
+        self.mic_deg = list(args.mics)
+        self.switch_deg = 20.0       # hysteresis of the closest-mic choice
+        self.control = control
+        self.hit = None              # (time, bearing) of the last sound onset
+        self.filt = SpatialFilter(st.rate, st.adc_rate, args.radius, args.mics, ch=self.ch,
+                                  floor_db=args.speech_filter_floor, base=args.speech_filter_base)
         self.connected = False
+        self.active = False          # filtering right now
+        self.behind_s = 0.0          # audio received but not yet sent to Whisper
+        self.cpu_s = 0.0
+
+    def note_hit(self, angle):
+        self.hit = (time.monotonic(), float(angle))
+
+    def _bearing(self, target):
+        if target is not None:
+            return target[0]
+        if self.hit and time.monotonic() - self.hit[0] < 5.0:
+            return self.hit[1]
+        return None
+
+    def _pick_mic(self, bearing):
+        if not self.closest or bearing is None:
+            return self.ch
+        dist = [abs((bearing - a + 180) % 360 - 180) for a in self.mic_deg]
+        best = int(np.argmin(dist))
+        if best != self.ch and dist[self.ch] - dist[best] >= self.switch_deg:
+            print(f"speech: mic A{best} (speaker at {bearing:.0f} deg)", flush=True)
+            return best
+        return self.ch
+
+    def _apply(self, p):
+        """Values from the camera page's settings (FilterControl.params)."""
+        if "tol" in p:
+            self.filt.tol = min(max(p["tol"], 0.05), 5.0)
+        if "floor_db" in p:
+            self.filt.floor = 10 ** (min(max(p["floor_db"], -60.0), 0.0) / 20)
+        if "switch_deg" in p:
+            self.switch_deg = min(max(p["switch_deg"], 0.0), 120.0)
 
     def run(self):
         while True:
@@ -608,17 +861,46 @@ class SpeechSender(threading.Thread):
             except OSError:
                 time.sleep(2)
                 continue
-            print(f"speech: sending A{self.ch} to {self.host}:{self.port}", flush=True)
+            print(f"speech: sending {'the closest mic' if self.closest else f'A{self.ch}'} to "
+                  f"{self.host}:{self.port}" + (" (direction filter available)" if self.control else ""),
+                  flush=True)
             self.connected = True
             pos = self.st.total
+            self.filt.reset()
+            last_report = time.monotonic()
             try:
                 while True:
                     end = self.st.total
+                    self.behind_s = (end - pos) / self.st.rate
+                    if self.behind_s > 2.0:                  # never let a backlog build up
+                        print(f"speech: {self.behind_s:.1f} s behind, skipping ahead", flush=True)
+                        pos = end
+                        self.filt.reset()
+                    if time.monotonic() - last_report > 30:
+                        last_report = time.monotonic()
+                        print(f"speech: {self.behind_s * 1000:.0f} ms of audio waiting"
+                              + f", filter {self.cpu_s / 30 * 100:.0f} % of a core, mic A{self.ch}",
+                              flush=True)
+                        self.cpu_s = 0.0
                     if end > pos:
                         x = self.st.read(pos, end)
                         pos = end
-                        if x is not None:
-                            v = (x[self.ch] - (ADC_MAX + 1) / 2) * 16       # 12 -> 16 bit
+                        if x is None:
+                            self.filt.reset()
+                        else:
+                            x = x - (ADC_MAX + 1) / 2
+                            target = self.control.target() if self.control else None
+                            if self.control:
+                                self._apply(self.control.params())
+                            self.ch = self._pick_mic(self._bearing(target))
+                            if (target is not None) != self.active:
+                                self.active = target is not None
+                                print("speech: direction filter "
+                                      + (f"on, {target[0]:.0f} +- {target[1]:.0f} deg"
+                                         if target else "off (plain mic)"), flush=True)
+                            c0 = time.thread_time()
+                            v = self.filt.process(x, target, self.ch) * 16          # 12 -> 16 bit
+                            self.cpu_s += time.thread_time() - c0
                             s.sendall(np.clip(v, -32768, 32767).astype("<i2").tobytes())
                     time.sleep(0.01)
             except OSError as e:
@@ -634,23 +916,64 @@ class SoundMapSender:
     picture. One UDP datagram of JSON about every `period` s ("map"), plus one per
     detected sound onset ("hit"), carrying the correlations of its direct sound.
 
-    Each hop of a "map" is weighted by its level above the noise floor: 0 at +3 dB,
-    1 from +12 dB, so silence adds nothing and loud sounds count most. The mic
-    geometry rides along in every message, so --radius / --mics need no change on
-    the receiving side. "lag" is how long after the sound the message left, in s."""
+    Each hop of a "map" is weighted so that the direct sound counts and the room's
+    reflections don't (measured on a 6-minute room recording: after a sound starts, its
+    direction holds for ~10 ms, then reflections pull 20-35 % of the later frames more
+    than 30 deg away). weighting="bin" (default) does this per frequency bin:
+      - the bin's level above its own noise floor: 0 at +3 dB, 1 from +12 dB;
+      - the bin's onset: its level must have risen within the last ~50 ms, 0 at 0 dB,
+        1 from +6 dB (direct sound arrives first; decaying tails are mostly reflections).
+    Two people talking at once mostly fill different bins at different moments, so each
+    keeps their own onsets. weighting="frame" (the earlier rule) weights whole hops by
+    the total level, its rise and the hop's coherence (SRP-PHAT peak 0.3..0.5): while one
+    voice holds the level up, the other's onsets hardly count as a rise, and a mixed hop is
+    less coherent, so the quieter talker was all but dropped (simulated two-talker rooms,
+    tools/multi_source_bench.py: the second talker got a fifteenth of the weight).
+    "act" is the share of the period's bins that counted (0..1). The mic geometry rides
+    along in every message, so --radius / --mics need no change on the receiving side.
+    "lag" is how long after the sound the message left, in s."""
 
-    def __init__(self, dest, args, host_time=None, period=0.04, up=4):
+    def __init__(self, dest, args, host_time=None, period=0.04, up=4, weighting=None):
         host, port = dest.rsplit(":", 1)
         self.addr = (host, int(port))
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.host_time, self.period, self.up = host_time, period, up
         self.max_lag = 2 * args.radius / C + 50e-6     # whole array + the channel offsets
         self.geom = {"radius": args.radius, "mics": list(args.mics), "range": args.range}
+        self.weighting = weighting or getattr(args, "map_weighting", None) or "bin"
         self.sent = 0
+        self.levels = collections.deque(maxlen=11)       # ~50 ms of hops (frame weighting)
+        self.bin_floor = None                            # per-bin noise floor, dB (bin weighting)
+        self.bin_levels = collections.deque(maxlen=11)
         self._reset(None)
 
     def _reset(self, start):
         self.start, self.acc, self.wsum, self.n, self.snr = start, None, 0.0, 0, -99.0
+
+    def weight(self, snr, coh=None):
+        """weighting="frame": how much a whole hop counts (see the class doc)."""
+        self.levels.append(snr)
+        w = min(max((snr - 3.0) / 9.0, 0.0), 1.0)
+        w *= min(max((snr - min(self.levels)) / 6.0, 0.0), 1.0)
+        if coh is not None:
+            w *= min(max((coh - 0.3) / 0.2, 0.0), 1.0)
+        return w
+
+    def bin_weights(self, power, hop_s):
+        """weighting="bin": how much each frequency bin of a hop counts (see the class doc).
+        power: the hop's power per bin (Doa.weights(..., power=True))."""
+        lv = 10 * np.log10(np.asarray(power, float) + 1e-20)
+        if self.bin_floor is None or len(self.bin_floor) != len(lv):
+            self.bin_floor = lv.copy()
+            self.bin_levels.clear()
+        self.bin_levels.append(lv)
+        low = np.min(self.bin_levels, axis=0)
+        w = np.clip((lv - self.bin_floor - 3.0) / 9.0, 0, 1) * np.clip((lv - low) / 6.0, 0, 1)
+        # floor time constants as the Detector's: 2 s when quiet, 60 s when loud
+        a = hop_s / 2.0
+        loud = lv > self.bin_floor + 8.0
+        self.bin_floor += np.where(loud, a / 30, a) * (lv - self.bin_floor)
+        return w
 
     def _send(self, kind, index, fields, doa=None, W=None):
         msg = {"v": 1, "type": kind, "idx": int(index), "geom": self.geom, **fields}
@@ -666,16 +989,26 @@ class SoundMapSender:
         except OSError:
             pass
 
-    def hop(self, index, snr, W, doa):
+    def hop(self, index, snr, W, doa, coh=None, power=None, hop_s=None):
+        """One analysed hop: its level above the floor (dB), PHAT-weighted cross-spectra W
+        (P, B), coherence (SRP-PHAT peak) and power per bin (for weighting="bin")."""
         if self.start is None or index < self.start:
             self._reset(index)
-        w = min(max((snr - 3.0) / 9.0, 0.0), 1.0)
-        self.acc = w * W if self.acc is None else self.acc + w * W
+        if self.weighting == "bin" and power is not None:
+            wb = self.bin_weights(power, hop_s or 256 / doa.fs)
+            mag = np.abs(W).sum(0)
+            w = float((wb * mag).sum() / max(float(mag.sum()), 1e-12))
+            Ww = W * wb[None, :].astype(np.float32)
+        else:
+            w = self.weight(snr, coh)
+            Ww = w * W
+        self.acc = Ww if self.acc is None else self.acc + Ww
         self.wsum += w
         self.n += 1
         self.snr = max(self.snr, snr)
         if index - self.start >= self.period * doa.fs:
-            fields = {"act": round(float(self.wsum) / self.n, 3), "snr": round(float(self.snr), 1)}
+            fields = {"act": round(float(self.wsum) / self.n, 3), "snr": round(float(self.snr), 1),
+                      "weighting": self.weighting}
             self._send("map", index, fields, doa, self.acc / self.wsum if self.wsum > 0 else None)
             self._reset(index)
 
@@ -835,8 +1168,16 @@ def cmd_live(args):
     st = open_stream(args, record=args.record is not None)
     st.start()
     st.wait_ready()
+    speech = None
     if args.speech_to:
-        SpeechSender(st, args.speech_to, args.speech_mic).start()
+        control = None
+        if args.speech_filter:
+            control = FilterControl(args.speech_filter)
+            control.start()
+        speech = SpeechSender(st, args.speech_to, args.speech_mic, control, args)
+        speech.start()
+    if args.tap:
+        AudioTap(st, args.tap, args).start()
     rails = (np.zeros(NCH), np.full(NCH, float(ADC_MAX)))
     det = make_detector(args, st.rate, st.adc_rate, rails)
     if args.map_to:
@@ -891,6 +1232,8 @@ def cmd_live(args):
                 s, hits = det.feed(x)
                 srp = s if s is not None else srp
                 for hit in hits:
+                    if speech and hit.conf >= 0.3 and not hit.clipped:
+                        speech.note_hit(hit.angle)
                     ht = st.host_time(hit.index)
                     lag = f"   (reported {(time.perf_counter() - ht) * 1000:.0f} ms after the onset)" \
                         if ht is not None and args.verbose else ""
@@ -1044,10 +1387,25 @@ def main():
     add_common_args(p)
     p.add_argument("--speech-to", metavar="HOST:PORT",
                    help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
-    p.add_argument("--speech-mic", type=int, default=0, help="channel for --speech-to (default 0 = A0)")
+    p.add_argument("--speech-mic", default="closest",
+                   help="mic for --speech-to: 'closest' to the speaker (default) or 0, 1, 2")
+    p.add_argument("--speech-filter", type=int, metavar="PORT",
+                   help="filter the --speech-to audio by direction, steered at the bearing the "
+                        "camera receiver sends to this UDP port (e.g. 5901); its page turns it on/off")
+    p.add_argument("--speech-filter-base", choices=("sum", "mic"), default="mic",
+                   help="what the direction filter masks: the closest mic (default; best in "
+                        "software/whisper/compare_mics.py) or all mics steered at the speaker (sum)")
+    p.add_argument("--speech-filter-floor", type=float, default=-20.0,
+                   help="dB for sound from other directions (default -20)")
+    p.add_argument("--tap", type=int, metavar="PORT",
+                   help="serve the raw 3-mic stream on this TCP port, e.g. 5702 "
+                        "(software/whisper/record_prompts.py records from it)")
     p.add_argument("--map-to", metavar="HOST:PORT",
                    help="send the sound map to the camera overlay (software/comms/jetson/"
                         "sound_overlay.py), e.g. 127.0.0.1:5900; with --replay, plays the file to it")
+    p.add_argument("--map-weighting", choices=("bin", "frame"), default="bin",
+                   help="--map-to: weight the direct sound per frequency bin (default; keeps a "
+                        "second talker) or per whole hop (the earlier rule); see SoundMapSender")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--verbose", action="store_true", help="print how long after the onset each hit came")
     p.add_argument("--seconds", type=float, default=0, help="stop after N s (0 = Ctrl+C)")

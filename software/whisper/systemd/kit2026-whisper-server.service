@@ -5,9 +5,11 @@ After=network.target
 [Service]
 User=tim
 WorkingDirectory=/home/tim/kit2026/whisper
-# small = multilingual (en/de); swap for models/ggml-base.en.bin if the GPU is short of time
+# large-v3-turbo q5_0 (574 MB): much better German than small; about 1.35 s per 12 s utterance
+# with the language set (small 0.94 s). With auto on every run it is 2.4 s, so the transcriber
+# locks de/en per utterance (--language de+en). models/ggml-small.bin still works here.
 ExecStart=/home/tim/kit2026/whisper/whisper.cpp/build/bin/whisper-server \
-  -m /home/tim/kit2026/whisper/models/ggml-small.bin \
+  -m /home/tim/kit2026/whisper/models/ggml-large-v3-turbo-q5_0.bin \
   --host 127.0.0.1 --port 8178 -t 4 -nlp -fa \
   --vad -vm /home/tim/kit2026/whisper/models/ggml-silero-v6.2.0.bin
 Restart=always

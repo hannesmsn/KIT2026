@@ -280,6 +280,7 @@ class CameraReceiver:
         self._det_id = 0
         self._det_cond = threading.Condition()
         self._infer_ms = None
+        self.det_time = 0.0
 
     # -- public API for processing code -----------------------------------------------
     def add_frame_callback(self, fn) -> None:
@@ -335,6 +336,7 @@ class CameraReceiver:
         }
         with self._det_cond:
             self._det = result
+            self.det_time = time.monotonic()
             self._det_id += 1
             self._det_cond.notify_all()
 
@@ -546,6 +548,9 @@ PAGE = r"""<!doctype html>
  .legend{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
  .legend b{width:120px;height:8px;border-radius:99px;background:linear-gradient(90deg,#000004,#57106e,#bc3754,#f98e09,#fcffa4)}
  .caption{display:flex;align-items:baseline;gap:12px;padding:12px 16px 14px;border-top:1px solid var(--line);min-height:50px}
+ .lang{margin-left:auto;flex:none;display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+ .lang button{background:var(--panel2);color:var(--muted);border:0;padding:4px 12px;font:600 12px system-ui,sans-serif;cursor:pointer}
+ .lang button.on{background:var(--accent);color:#1a1206}
  .caption .lbl{flex:none;font-size:11.5px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
  #said{font-size:17px;color:var(--text)} #said.partial{color:var(--muted);font-style:italic} #said.none{color:var(--dim)}
  /* sound */
@@ -569,6 +574,7 @@ PAGE = r"""<!doctype html>
  .det.src .n:after{content:"♪ sound";margin-left:8px;font-size:11px;font-weight:600;color:#1a1206;background:var(--accent);padding:1px 6px;border-radius:99px}
  .empty{color:var(--dim);padding:4px 0}
  /* speech */
+ .tg.sf{margin:0 0 4px} .sfnote{margin:0 0 12px}
  #log{list-style:none;margin:0;padding:0;display:grid;gap:8px}
  #log li{display:flex;gap:10px;align-items:baseline}
  #log time{flex:none;color:var(--dim);font-size:11.5px;font-variant-numeric:tabular-nums}
@@ -585,6 +591,40 @@ PAGE = r"""<!doctype html>
  .ok{color:var(--ok)} .bad{color:var(--bad)}
  code{font:12px ui-monospace,SFMono-Regular,Consolas,monospace;color:#a9c7ff;background:var(--panel2);padding:2px 5px;border-radius:5px;word-break:break-all}
  .dev p{margin:8px 0;color:var(--muted);font-size:12.5px}
+ /* bottom: raw whisper output, settings */
+ .bottom{max-width:1900px;margin:0 auto;padding:0 22px 40px;display:grid;gap:14px}
+ .bottom .card+.card{margin-top:0}
+ .rawbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+ .vad{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+ .vadm{position:relative;width:160px;height:8px;margin:0;border-radius:99px;background:var(--panel2);overflow:hidden}
+ .vadm i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ok);transition:width .15s}
+ .vadm.on i{background:var(--bad)}
+ .vadm s{position:absolute;top:0;bottom:0;width:2px;background:var(--accent)}
+ #raw{list-style:none;margin:0;padding:0;max-height:440px;overflow:auto;font-size:13.5px;border-top:1px solid var(--line)}
+ #raw li{display:grid;grid-template-columns:72px 54px 74px minmax(0,1fr);gap:2px 10px;padding:6px 4px;border-bottom:1px solid var(--line)}
+ #raw time,#raw .src{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums;padding-top:1px}
+ #raw .kind{font-size:11px;font-weight:650;padding:1px 7px;border-radius:99px;justify-self:start;align-self:start;background:var(--panel2);color:var(--muted)}
+ #raw .k-final .kind{color:var(--ok);background:rgba(62,207,142,.1)}
+ #raw .k-final.none .kind{color:var(--bad);background:rgba(255,99,99,.1)}
+ #raw .k-vad_drop .kind,#raw .k-error .kind{color:var(--accent);background:rgba(248,162,58,.12)}
+ #raw .k-partial{opacity:.6}
+ #raw .seg{margin-right:6px} #raw .seg small{color:var(--dim);font-size:11px;margin-left:4px;font-variant-numeric:tabular-nums}
+ #raw .seg.drop{color:var(--dim);text-decoration:line-through} #raw .seg.drop small{text-decoration:none;display:inline-block;color:var(--bad)}
+ #raw .meta{grid-column:4;color:var(--dim);font-size:11.5px;font-variant-numeric:tabular-nums}
+ #raw .why{color:var(--accent)}
+ #sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px 22px}
+ .sgrp h3{margin:0 0 6px;font-size:12px;font-weight:650;color:var(--text)}
+ .set{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:2px 10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+ .set label{font-size:13px;color:var(--text)} .set.changed label:after{content:" ●";color:var(--accent);font-size:10px}
+ .set p{grid-column:1/3;margin:0;color:var(--dim);font-size:11.5px;line-height:1.35}
+ .set .ctl{display:flex;gap:6px;align-items:center}
+ .set input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+ .set input[type=number],.set input[type=text],.set select{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 6px;font:inherit;font-size:12.5px}
+ .set input[type=number]{width:64px;flex:none;font-variant-numeric:tabular-nums}
+ .setbar{display:flex;align-items:center;gap:12px;margin-top:12px}
+ .setbar button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:5px 12px;font:inherit;font-size:12.5px;cursor:pointer}
+ .setbar button:hover{border-color:var(--accent)}
+ .setbar .note{margin:0}
 </style></head><body>
 <header>
  <div class="brand"><div class="logo"></div><div>KIT2026 acoustic camera<small>Pi camera &rarr; Jetson &middot; YOLO &middot; 3-mic sound map &middot; Whisper</small></div></div>
@@ -593,6 +633,7 @@ PAGE = r"""<!doctype html>
   <span class="pill" id="pDet"><i></i>YOLO</span>
   <span class="pill" id="pMic"><i></i>Mics</span>
   <span class="pill" id="pWsp"><i></i>Whisper</span>
+  <span class="pill" id="pFol"><i></i>Servo</span>
  </div>
 </header>
 <main>
@@ -611,7 +652,8 @@ PAGE = r"""<!doctype html>
    <label class="tg"><input type="checkbox" id="showSpeech" checked><b></b>Speech bubbles</label>
    <div class="legend">quiet<b></b>loud</div>
   </div>
-  <div class="caption"><span class="lbl">Said</span><span id="said" class="none">nothing yet</span></div>
+  <div class="caption"><span class="lbl">Said</span><span id="said" class="none">nothing yet</span>
+   <span class="lang" title="Language Whisper listens for (no detection)"><button data-lang="de">DE</button><button data-lang="en">EN</button></span></div>
  </section>
  <aside>
   <section class="card">
@@ -619,7 +661,7 @@ PAGE = r"""<!doctype html>
    <div class="sound">
     <canvas id="compass"></canvas>
     <div class="kv">
-     <div><span>Loudest bearing</span><b id="kPeak">-</b></div>
+     <div><span>Sound bearings</span><b id="kPeak">-</b></div>
      <div><span>Last onset</span><b id="kHit">-</b></div>
      <div><span>Activity</span><div class="meter"><i id="kAct"></i></div></div>
     </div>
@@ -627,11 +669,19 @@ PAGE = r"""<!doctype html>
    <p class="note">Seen from above, the camera's direction up. The mics lie in one plane: the heatmap shows the bearing well but not the height, so a sound is a vertical band in the picture.</p>
   </section>
   <section class="card">
+   <h2>Camera turn <span class="tag" id="folTag">-</span></h2>
+   <label class="tg sf"><input type="checkbox" id="follow"><b></b>Turn to the speaker</label>
+   <p class="note sfnote" id="folState">-</p>
+   <p class="note">Turns the deck to whoever is talking (what Whisper turns into words), or to the middle of several speakers. Green on the 360&deg; bar and the compass: the speakers, and the triangle where the camera is heading.</p>
+  </section>
+  <section class="card">
    <h2><span id="detTitle">Detections</span> <span class="tag" id="detTag">-</span></h2>
    <div id="dets"><div class="empty">waiting for the detector&hellip;</div></div>
   </section>
   <section class="card">
    <h2>Speech <span class="tag">deck mics</span></h2>
+   <label class="tg sf"><input type="checkbox" id="speechFilter"><b></b>Only the speaker's direction</label>
+   <p class="note sfnote" id="sfState">-</p>
    <ol id="log"><li class="empty">nothing transcribed yet</li></ol>
   </section>
   <section class="card">
@@ -652,6 +702,24 @@ PAGE = r"""<!doctype html>
   </section>
  </aside>
 </main>
+<div class="bottom">
+ <section class="card">
+  <h2>Whisper raw output <span class="tag" id="rawTag">-</span></h2>
+  <div class="rawbar">
+   <label class="tg"><input type="checkbox" id="rawRejected" checked><b></b>Rejected &amp; VAD drops</label>
+   <label class="tg"><input type="checkbox" id="rawPartials"><b></b>Partials</label>
+   <label class="tg"><input type="checkbox" id="rawLaptop"><b></b>Laptop mic</label>
+   <span class="vad"><span>VAD</span><span class="meter vadm" id="vadM"><i id="vadLvl"></i><s id="vadThr"></s></span><span id="vadTxt">-</span></span>
+  </div>
+  <ol id="raw"><li class="empty">waiting for Whisper&hellip;</li></ol>
+  <p class="note">Every Whisper run in order, oldest at the top: what it returned, struck through when it was rejected (and why), with its confidence (avg logprob, 0 = sure) / no-speech probability per segment. "vad drop": too little speech, never sent to Whisper. If someone talks and nothing appears, the VAD meter didn't cross the orange threshold.</p>
+ </section>
+ <section class="card">
+  <h2>Settings <span class="tag" id="setTag">-</span></h2>
+  <div id="sets"><div class="empty">loading&hellip;</div></div>
+  <div class="setbar"><button id="setReset">Reset all to defaults</button><span class="note" id="setNote"></span></div>
+ </section>
+</div>
 <script>
 const $=id=>document.getElementById(id);
 const ff=$('ff'); ff.textContent=ff.textContent.replace('HOST',location.hostname);
@@ -680,6 +748,26 @@ async function tick(){try{const s=await (await fetch('/stats.json')).json();
  setPill('pWsp',performance.now()-lastSpeechT<120000?true:null);
  setTimeout(tick,1000)}
 tick();
+// ---- video watchdog. An <img> showing /stream.mjpg never reconnects by itself: when its
+// connection drops (receiver restarted, USB network blip) or the browser stops updating it
+// (some versions do after the tab was in the background), the last frame stays up until a
+// reload. Every 0.5 s a 64x48 copy of the picture is compared with the last one; sensor
+// noise makes every real frame differ. 3 s without a change while the Pi is sending, or
+// the tab coming back into view, reopens the stream.
+const vw={c:document.createElement('canvas'), h:null, t:performance.now(), n:0};
+vw.c.width=64; vw.c.height=48; vw.g=vw.c.getContext('2d',{willReadFrequently:true});
+function reopenStream(why){
+  vw.n++; vw.t=performance.now(); vw.h=null;
+  console.info('video: reopening the stream ('+why+', '+vw.n+')');
+  $('img').src='/stream.mjpg?r='+Date.now();}
+setInterval(()=>{
+  const im=$('img'); if(!im.complete||!im.naturalWidth) return;
+  try{vw.g.drawImage(im,0,0,64,48); const d=vw.g.getImageData(0,0,64,48).data; let h=0;
+    for(let i=0;i<d.length;i+=5) h=(h*31+d[i])|0;
+    if(h!==vw.h){vw.h=h; vw.t=performance.now(); return;}}catch(e){return;}
+  if(piOn&&!document.hidden&&performance.now()-vw.t>3000) reopenStream('frozen');},500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) reopenStream('tab visible');});
+$('img').addEventListener('error',()=>setTimeout(()=>reopenStream('error'),1000));
 // ---- overlay on the video
 const img=$('img'), cv=$('ov'), ctx=cv.getContext('2d');
 const color=c=>`hsl(${(c*47)%360} 85% 60%)`;
@@ -719,21 +807,29 @@ function drawSound(w,h){
   if(!snd||!snd.map||!snd.connected) return;
   if($('showHeat').checked){
     ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high'; ctx.drawImage(hc,0,0,w,h);}
-  for(const t of snd.hits.slice(-4)){ if(t.u==null||t.age>2.5) continue;   // the bearing of the last few sound onsets
-    const x=t.u*w, a=1-t.age/2.5; ctx.globalAlpha=a; ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=1.5;
-    ctx.setLineDash([5,6]); ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke(); ctx.setLineDash([]);
-    pillLabel(`${t.deg.toFixed(0)}°`,x+6,t.v*h+4,'rgba(10,12,16,.7)','#fff',12); ctx.globalAlpha=1;}
+  for(const t of snd.hits.slice(-4)){ if(t.u==null||t.age>2.5) continue;   // the last few sound onsets, where they came from
+    const x=t.u*w, a=1-t.age/2.5, y0=Math.max(0,(t.v-0.12)*h), y1=Math.min(h,(t.v+0.12)*h), ly=t.v*h-8;
+    ctx.globalAlpha=a; ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=1.5;
+    ctx.setLineDash([5,6]); ctx.beginPath(); ctx.moveTo(x,y0); ctx.lineTo(x,y1); ctx.stroke(); ctx.setLineDash([]);
+    pillLabel(`${t.deg.toFixed(0)}°`,x+6,ly,'rgba(10,12,16,.7)','#fff',12); ctx.globalAlpha=1;}
   if(!$('showRing').checked) return;
   const m=12, bh=20, bx=m, bw=w-2*m, by=h-bh-m;
   ctx.save(); ctx.beginPath(); ctx.roundRect(bx,by,bw,bh,bh/2); ctx.fillStyle='rgba(10,12,16,.62)'; ctx.fill(); ctx.clip();
   const n=sndRing.length, X=az=>bx+ringX(az,bw);
   for(let i=0;i<n;i++){const c=LUT[sndRing[i]], x=X(i), x2=X(i+1); if(Math.abs(x2-x)>bw/2||!c[3]) continue;
     ctx.fillStyle=`rgba(${c[0]},${c[1]},${c[2]},${Math.min(1,c[3]/255*1.4)})`; ctx.fillRect(Math.min(x,x2),by,Math.abs(x2-x)+0.6,bh);}
+  const sf=snd.speech_filter; if(sf&&sf.enabled&&sf.deg!=null){   // the sector Whisper listens to
+    const s0=X(sf.deg-sf.half), s1=X(sf.deg+sf.half);
+    if(Math.abs(s1-s0)<bw/2){ctx.fillStyle='rgba(90,200,250,.35)'; ctx.fillRect(Math.min(s0,s1),by,Math.abs(s1-s0),bh);}}
   ctx.fillStyle='rgba(255,255,255,.55)'; ctx.font='500 10px system-ui,sans-serif'; ctx.textBaseline='middle';
   for(const a of [0,90,180,270]){const x=X(a); ctx.fillRect(x,by+bh-5,1,5); ctx.fillText(a+'°',x+3,by+bh/2);}
   for(const t of snd.hits){ if(t.age>5) continue; ctx.globalAlpha=1-t.age/5; ctx.fillStyle='#fff';
     ctx.beginPath(); ctx.arc(X(t.deg),by+bh/2,3.5,0,7); ctx.fill(); ctx.globalAlpha=1;}
+  const fo=folOn();
+  if(fo) for(const s of fo.speakers_deck||[]){ctx.fillStyle=FOL; ctx.fillRect(X(s)-1.5,by,3,bh);}
   ctx.restore();
+  if(fo&&fo.target_deck!=null){const x=X(fo.target_deck); ctx.fillStyle=FOL;
+    ctx.beginPath(); ctx.moveTo(x,by-1); ctx.lineTo(x-7,by-11); ctx.lineTo(x+7,by-11); ctx.closePath(); ctx.fill();}
   const f0=X(snd.fov[0]), f1=X(snd.fov[1]);
   ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=1.5; ctx.beginPath();
   ctx.roundRect(Math.min(f0,f1),by-1,Math.abs(f1-f0),bh+2,6); ctx.stroke();
@@ -758,15 +854,23 @@ function drawCompass(){
       const r0=rel(i), r1=rel(i+1); if(Math.abs(r1-r0)>180) continue;
       g.strokeStyle=`rgba(${col[0]},${col[1]},${col[2]},${Math.min(1,col[3]/255*1.4)})`;
       g.beginPath(); g.arc(cx,cy,R-9,A(Math.min(r0,r1))-0.01,A(Math.max(r0,r1))+0.01); g.stroke();}
-    if(snd.peak_deg!=null){const a=A(rel(snd.peak_deg));
+    // one needle per separate source on the ring (sound_overlay.ring_peaks), the strongest brightest
+    const srcs=snd.sources||(snd.peak_deg!=null?[{deg:snd.peak_deg,rel:1}]:[]);
+    for(const sv of srcs){const a=A(rel(sv.deg));
       const gr=g.createLinearGradient(cx,cy,cx+Math.cos(a)*R,cy+Math.sin(a)*R);
       gr.addColorStop(0,'rgba(248,162,58,0)'); gr.addColorStop(1,ACCENT);
-      g.strokeStyle=gr; g.lineWidth=2.5; g.lineCap='round';
-      g.beginPath(); g.moveTo(cx,cy); g.lineTo(cx+Math.cos(a)*(R-18),cy+Math.sin(a)*(R-18)); g.stroke(); g.lineCap='butt';}
+      g.globalAlpha=0.45+0.55*sv.rel; g.strokeStyle=gr; g.lineWidth=2.5; g.lineCap='round';
+      g.beginPath(); g.moveTo(cx,cy); g.lineTo(cx+Math.cos(a)*(R-18),cy+Math.sin(a)*(R-18)); g.stroke();
+      g.lineCap='butt'; g.globalAlpha=1;}
     for(const t of snd.hits){ if(t.age>5) continue; const a=A(rel(t.deg));
       g.globalAlpha=1-t.age/5; g.fillStyle='#fff';
       g.beginPath(); g.arc(cx+Math.cos(a)*(R-9),cy+Math.sin(a)*(R-9),3.5,0,7); g.fill(); g.globalAlpha=1;}
   }
+  const fo=on&&folOn();           // (on is false on the first call, before folOn exists)
+  if(fo){ g.fillStyle=FOL;
+    for(const s of fo.speakers_deck||[]){const a=A(rel(s)); g.beginPath(); g.arc(cx+Math.cos(a)*(R-22),cy+Math.sin(a)*(R-22),4,0,7); g.fill();}
+    if(fo.target_deck!=null){const a=A(rel(fo.target_deck)), p=(r,da)=>[cx+Math.cos(a+da)*r,cy+Math.sin(a+da)*r];
+      g.beginPath(); g.moveTo(...p(R-30,0)); g.lineTo(...p(R-42,-0.12)); g.lineTo(...p(R-42,0.12)); g.closePath(); g.fill();}}
   g.fillStyle='#e8eaef'; g.beginPath(); g.arc(cx,cy,4,0,7); g.fill();           // the deck
   g.beginPath(); g.moveTo(cx,cy-R-1); g.lineTo(cx-6,cy-R+9); g.lineTo(cx+6,cy-R+9); g.closePath(); g.fill();   // camera
   g.fillStyle='#596173'; g.font='600 9px system-ui,sans-serif'; g.textAlign='center'; g.textBaseline='middle';
@@ -775,12 +879,48 @@ function drawCompass(){
 function sndPanel(){
   const s=snd||{}, tag=$('sndTag'), on=s.connected&&!s.off;
   tag.textContent=s.off?'off':on?`live · ${s.lag_ms==null?'-':s.lag_ms} ms`:'no data'; tag.className='tag '+(on?'ok':s.off?'':'bad');
-  setPill('pMic',s.off?null:!!on);
-  $('kPeak').innerHTML=on&&s.peak_deg!=null?`${s.peak_deg}°`:'-';
+  setPill('pMic',s.off?null:!!on); sfShow(); folShow();
+  const sb=on?(s.sources&&s.sources.length?s.sources.map(v=>Math.round(v.deg)):s.peak_deg!=null?[s.peak_deg]:[]):[];
+  $('kPeak').innerHTML=sb.length?sb.map(d=>`${d}°`).join(' · '):'-';
   const h=on&&s.hits&&s.hits.length?s.hits[s.hits.length-1]:null;
   $('kHit').innerHTML=h?`${Math.round(h.deg)}°<small>${h.age.toFixed(1)} s ago</small>`:'-';
   $('kAct').style.width=on&&s.act!=null?Math.min(100,s.act*100)+'%':'0';}
 drawCompass(); window.addEventListener('resize',drawCompass);
+// ---- speech direction filter: the switch sets it on the server (POST /speech_filter), /sound reports it back
+const sfBox=$('speechFilter'); let sfInit=false;
+sfBox.onchange=()=>fetch('/speech_filter',{method:'POST',body:JSON.stringify({enabled:sfBox.checked})});
+function sfShow(){ const f=snd&&snd.speech_filter, el=$('sfState');
+  if(!f){el.textContent='-'; return;}
+  if(!sfInit){sfBox.checked=f.enabled; sfInit=true;}
+  el.textContent=!f.enabled?'Off: Whisper hears the mic closest to the sound.'
+    :f.deg==null?'On, no speaker in view: Whisper hears the mic closest to the sound.'
+    :`On: Whisper hears ${f.deg.toFixed(0)}° ± ${f.half.toFixed(0)}° (blue on the 360° bar).`;}
+// ---- turn to the speaker: the switch sets it on the server (POST /follow), /sound reports it back
+// together with what software/servo/follow_speaker.py is doing
+const folBox=$('follow'); let folClick=-1e9;
+const FOL='#3ecf8e';
+folBox.onchange=()=>{folClick=performance.now();
+  fetch('/follow',{method:'POST',body:JSON.stringify({enabled:folBox.checked})});};
+const folOn=()=>{const f=snd&&snd.follow; return f&&f.running&&f.active&&!f.error?f:null;};
+function folShow(){ const f=snd&&snd.follow, el=$('folState'), tag=$('folTag');
+  if(!f){el.textContent='-'; tag.textContent='-'; tag.className='tag'; return;}
+  if(performance.now()-folClick>1500) folBox.checked=f.enabled;
+  const dry=f.dry_run?' (dry run: simulated servo, nothing moves)':'';
+  let txt, t='-', cls='';
+  if(!f.running){
+    t='not running'; cls=f.enabled?'bad':'';
+    txt='follow_speaker.py is not running on the Jetson: sudo systemctl start kit2026-follow-speaker';}
+  else if(f.error){t='servo error'; cls='bad'; txt='Servo: '+f.error;}
+  else if(!f.active){t='off'; txt='Off: the deck stays where it is and the servo port is free.';}
+  else{
+    t=f.moving?'turning':'on'; cls='ok';
+    const n=(f.speakers_deck||[]).length, r=f.target_deck==null?null:Math.round(rel(f.target_deck));
+    const what=n>1?`the middle of ${n} speakers`:n==1?'the speaker':'the target';
+    txt=r==null?'On, no speaker yet: holding.'
+      :`${f.moving?'Turning to':'Facing'} ${what}`+(Math.abs(r)>2?` (${r>0?'+':''}${r}°)`:'')+'.';
+    if(!f.web) txt+=' Started by hand: it follows whatever this switch says.';}
+  el.textContent=txt+dry; tag.textContent=t; tag.className='tag '+cls;
+  setPill('pFol',!f.running?null:f.error?false:f.active?true:null);}
 function draw(){
   const w=img.clientWidth, h=img.clientHeight, dpr=window.devicePixelRatio||1;
   if(cv.width!=Math.round(w*dpr)||cv.height!=Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);}
@@ -788,9 +928,9 @@ function draw(){
   drawSound(w,h);
   const now=performance.now();
   srcName=null;
-  if(last && now-lastT<1500){
+  if(last && last.detections && now-lastT<1500){
     // the box with the most sound in it (if any is clearly hot) is marked as the source
-    let best=null, bestHeat=0.5;
+    let best=null, bestHeat=HOT;
     const dets=shown(last);
     for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
     trackSpeaker(best, now);
@@ -855,8 +995,9 @@ function drawBubble(w,h,now){
 // only the deck mics (input tcp:5701), not the laptop mic.
 const said=$('said'), logEl=$('log'), heard=[];
 const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const wes=new EventSource('/speech');
+const wes=new EventSource('/speech?all');
 wes.onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
+  if(r&&r.type==='raw'){addRaw(r); return;}
   if(!r||(r.type!=='partial'&&r.type!=='final')||r.source!=='tcp:5701') return;
   lastSpeechT=performance.now(); setPill('pWsp',true);
   if(r.type==='final'&&!r.text){ if(speech&&speech.utt===r.utt&&!speech.final) speech=null; return; }
@@ -868,6 +1009,89 @@ wes.onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
     heard.length=Math.min(heard.length,6);
     logEl.innerHTML=heard.map(x=>`<li><time>${x.t}</time><span>${esc(x.text)}</span></li>`).join('');}};
 requestAnimationFrame(draw);
+// ---- Whisper raw output (transcriber raw events, relayed: /speech?all, /whisper/raw.json)
+let HOT=0.5;
+const rawEl=$('raw'), rawAll=[], rawSeen=new Set();
+const srcLabel=s=>s==='tcp:5701'?'deck':s==='tcp:5700'?'laptop':s;
+const fmtT=w=>new Date(w*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function rawShown(r){
+  if(r.source!=='tcp:5701'&&!$('rawLaptop').checked) return false;
+  if(r.kind==='partial'&&!$('rawPartials').checked) return false;
+  const kept=(r.segments||[]).some(x=>x.kept);
+  if(!kept&&r.kind!=='partial'&&!$('rawRejected').checked) return false;
+  return true;}
+function rawItem(r){
+  const segs=r.segments||[], kept=segs.some(x=>x.kept);
+  const li=document.createElement('li');
+  li.className='k-'+r.kind+(r.kind==='final'&&!kept?' none':'');
+  const kind=r.kind==='vad_drop'?'vad drop':r.kind==='final'&&!kept?'rejected':r.kind;
+  let body='';
+  if(segs.length) body=segs.map(x=>`<span class="seg ${x.kept?'kept':'drop'}"${x.why?` title="${esc(x.why)}"`:''}>${esc(x.text||'')}`+
+     `<small>${x.avg_logprob.toFixed(2)} / ${x.no_speech_prob.toFixed(2)}${x.why?' · '+esc(x.why):''}</small></span>`).join('');
+  else if(r.kind==='final') body='<span class="why">Whisper returned nothing</span>';
+  else if(r.why) body=`<span class="why">${esc(r.why)}</span>`;
+  const meta=[r.audio_s!=null?r.audio_s.toFixed(1)+' s':null, r.peak_dbfs!=null?`peak ${r.peak_dbfs} dBFS`:null,
+    r.language?`lang ${r.language}${r.language_set&&r.language_set!=='auto'?' (set '+r.language_set+')':''}`:null,
+    r.infer_ms!=null?r.infer_ms+' ms':null].filter(Boolean).join(' · ');
+  li.innerHTML=`<time>${fmtT(r.wall_time)}</time><span class="src">${esc(srcLabel(r.source||''))}</span>`+
+    `<span class="kind">${kind}</span><div>${body}</div>`+(meta?`<span class="meta">${meta}</span>`:'');
+  return li;}
+function rawCount(){
+  const f=rawAll.filter(r=>r.kind==='final'), ok=f.filter(r=>(r.segments||[]).some(x=>x.kept)).length;
+  $('rawTag').textContent=`${f.length} runs · ${ok} kept · ${f.length-ok} rejected · ${rawAll.filter(r=>r.kind==='vad_drop').length} VAD drops`;}
+function addRaw(r, bulk){
+  const key=[r.source,r.utt,r.kind,r.wall_time].join('|'); if(rawSeen.has(key)) return; rawSeen.add(key);
+  rawAll.push(r); if(rawAll.length>400) rawAll.shift();
+  if(bulk) return;
+  if(r.source==='tcp:5701'){lastSpeechT=performance.now(); setPill('pWsp',true);}
+  rawCount(); if(!rawShown(r)) return;
+  const stick=rawEl.scrollHeight-rawEl.scrollTop-rawEl.clientHeight<40;
+  const e=rawEl.querySelector('.empty'); if(e) e.remove();
+  rawEl.appendChild(rawItem(r)); while(rawEl.children.length>400) rawEl.firstChild.remove();
+  if(stick) rawEl.scrollTop=rawEl.scrollHeight;}
+function rawRender(){
+  const items=rawAll.filter(rawShown).map(rawItem); rawEl.replaceChildren(...items);
+  if(!items.length) rawEl.innerHTML='<li class="empty">nothing yet</li>';
+  rawEl.scrollTop=rawEl.scrollHeight; rawCount();}
+for(const id of ['rawRejected','rawPartials','rawLaptop']) $(id).addEventListener('change',rawRender);
+fetch('/whisper/raw.json').then(r=>r.json()).then(a=>{a.forEach(r=>addRaw(r,true)); rawRender();}).catch(()=>{});
+const vpct=db=>Math.max(0,Math.min(100,(db+90)/80*100));
+async function vadPoll(){try{const s=await (await fetch('/whisper/stats.json')).json();
+  $('vadLvl').style.width=vpct(s.level_db)+'%'; $('vadThr').style.left=vpct(s.threshold_db)+'%';
+  $('vadM').className='meter vadm'+(s.speaking?' on':'');
+  $('vadTxt').textContent=`${s.level_db} dB · threshold ${s.threshold_db} (floor ${s.floor_db}) · ${srcLabel(s.source)}${s.speaking?' · speaking':''}`;}
+ catch(e){$('vadTxt').textContent='transcriber not reachable';}
+ setTimeout(vadPoll,300)}
+vadPoll();
+// ---- settings (live_settings.py): saved on the Jetson, applied at once
+let setDef=null;
+function langShow(l){for(const b of document.querySelectorAll('.lang button')) b.classList.toggle('on',b.dataset.lang===l);}
+for(const b of document.querySelectorAll('.lang button')) b.onclick=()=>{langShow(b.dataset.lang); setSend({language:b.dataset.lang});};
+function setRender(d){
+  setDef=d; HOT=+d.values.hot; langShow(d.values.language);
+  $('setTag').textContent=d.changed.length?`${d.changed.length} changed`:'defaults';
+  $('setNote').textContent=(d.whisper_error?d.whisper_error+' · ':'')+'saved in '+d.file;
+  const groups={}; for(const f of d.schema)(groups[f.group]=groups[f.group]||[]).push(f);
+  $('sets').innerHTML=Object.entries(groups).map(([g,fs])=>`<div class="sgrp"><h3>${esc(g)}</h3>`+fs.map(f=>{
+    const v=d.values[f.key], id='s_'+f.key; let ctl;
+    if(f.kind==='num'){const [lo,hi,st]=f.options;
+      ctl=`<input type="range" min="${lo}" max="${hi}" step="${st}" value="${v}" data-k="${f.key}">`+
+          `<input type="number" id="${id}" min="${lo}" max="${hi}" step="${st}" value="${v}" data-k="${f.key}">`;}
+    else if(f.kind==='select') ctl=`<select id="${id}" data-k="${f.key}">`+f.options.map(o=>`<option${o===v?' selected':''}>${o}</option>`).join('')+'</select>';
+    else ctl=`<input type="text" id="${id}" value="${esc(String(v??''))}" data-k="${f.key}" placeholder="(none)">`;
+    return `<div class="set${d.changed.includes(f.key)?' changed':''}" title="default: ${esc(String(f.default))}"><label for="${id}">${esc(f.label)}</label>`+
+      `<div class="ctl">${ctl}</div><p>${esc(f.help)}</p></div>`;}).join('')+'</div>').join('');}
+async function setSend(body){
+  try{const r=await fetch('/settings',{method:'POST',body:JSON.stringify(body)});
+    if(!r.ok){$('setNote').textContent=await r.text(); return;} setRender(await r.json());}
+  catch(e){$('setNote').textContent='not saved: '+e;}}
+$('sets').addEventListener('input',e=>{const k=e.target.dataset.k; if(!k||e.target.type==='text') return;
+  for(const el of document.querySelectorAll(`#sets [data-k="${k}"]`)) if(el!==e.target) el.value=e.target.value;});
+$('sets').addEventListener('change',e=>{const k=e.target.dataset.k; if(k) setSend({[k]:e.target.value});});
+$('setReset').onclick=()=>{if(confirm('Reset every setting to its default?')) setSend({reset:true});};
+fetch('/settings').then(r=>r.json()).then(setRender).catch(()=>{$('sets').innerHTML='<div class="empty">settings not available</div>';});
+setInterval(()=>{if(!document.querySelector('#sets :focus')) fetch('/settings').then(r=>r.json()).then(d=>{
+  if(JSON.stringify(d.values)!==JSON.stringify(setDef&&setDef.values)||d.whisper_error!==(setDef&&setDef.whisper_error)) setRender(d);}).catch(()=>{});},5000);
 // ---- detections list
 // "People only": boxes, this list and the sound source keep only the person detections
 const peopleOnly=()=>$('peopleOnly').checked;
@@ -885,19 +1109,53 @@ function list(r){
    :`<div class="empty">${po?'no people in view':'nothing detected'}</div>`;
 }
 // the switches keep their state over a reload
-for(const el of document.querySelectorAll('.tg input')){
+for(const el of document.querySelectorAll('.tg input:not(#speechFilter):not(#follow)')){
   const v=localStorage.getItem('kit2026.'+el.id); if(v!=null) el.checked=v==='1';
   el.addEventListener('change',()=>{localStorage.setItem('kit2026.'+el.id,el.checked?'1':'0'); if(last) list(last);});}
 if(new URLSearchParams(location.search).has('people')) $('peopleOnly').checked=true;   // link: /?people
 let lastList=0;
 const es=new EventSource('/detections');
 es.onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();
-  if(lastT-lastList>250){lastList=lastT; list(last);}};
+  if(last&&lastT-lastList>250){lastList=lastT; list(last);}};
 </script></body></html>"""
 
 
+class FollowState:
+    """The page's "Turn to the speaker" switch and what software/servo/follow_speaker.py
+    reports back. The switch reaches the follower inside every /sound event ("follow");
+    the follower POSTs its state to /follow/status about twice a second. Off after every
+    restart of the receiver, so the deck never starts turning by itself."""
+
+    def __init__(self):
+        self.enabled = False
+        self.status: dict = {}
+        self.t_status = None
+        self._lock = threading.Lock()
+
+    def report(self, status):
+        with self._lock:
+            self.status, self.t_status = status, time.monotonic()
+
+    def snapshot(self):
+        with self._lock:
+            age = None if self.t_status is None else time.monotonic() - self.t_status
+            out: dict = {"enabled": self.enabled, "running": age is not None and age < 3.0}
+            if out["running"]:
+                out.update(self.status)
+            return out
+
+
 def make_http_handler(rx: CameraReceiver, sound=None,
-                      speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701"):
+                      speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701",
+                      flink=None, settings=None, follow=None):
+    whisper_base = speech_url.rsplit("/", 1)[0]
+    follow = follow or FollowState()
+
+    def sound_snapshot():
+        snap: dict = sound.snapshot() if sound else {"connected": False, "off": True}
+        snap["follow"] = follow.snapshot()
+        return snap
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -931,16 +1189,61 @@ def make_http_handler(rx: CameraReceiver, sound=None,
             elif path == "/detections":
                 self._detections_sse()
             elif path == "/sound.json":
-                snap = sound.snapshot() if sound else {"connected": False, "off": True}
-                self._send(200, "application/json", json.dumps(snap).encode())
+                self._send(200, "application/json", json.dumps(sound_snapshot()).encode())
+            elif path == "/follow.json":
+                self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
             elif path == "/sound":
                 self._sound_sse()
             elif path == "/speech":
-                self._speech_sse()
+                self._speech_sse(all_sources="all" in self.path.partition("?")[2])
+            elif path in ("/whisper/raw.json", "/whisper/stats.json"):
+                try:                              # relayed: some browsers block port 8081
+                    with urllib.request.urlopen(whisper_base + path[8:], timeout=3) as r:
+                        self._send(200, "application/json", r.read())
+                except (urllib.error.URLError, OSError) as e:
+                    self._send(503, "text/plain", ("transcriber: %s\n" % e).encode())
+            elif path == "/settings":
+                if settings is None:
+                    return self._send(503, "text/plain", b"no settings\n")
+                self._send(200, "application/json", json.dumps(settings.snapshot()).encode())
             else:
                 self._send(404, "text/plain", b"not found\n")
 
         def do_POST(self):
+            if self.path == "/settings":
+                if settings is None:
+                    return self._send(503, "text/plain", b"no settings\n")
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    settings.update(json.loads(self.rfile.read(n) or b"{}"))
+                except (ValueError, TypeError, AttributeError) as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                return self._send(200, "application/json", json.dumps(settings.snapshot()).encode())
+            if self.path == "/speech_filter":
+                if flink is None:
+                    return self._send(503, "text/plain", b"sound overlay off\n")
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    flink.enabled = bool(json.loads(self.rfile.read(n) or b"{}").get("enabled"))
+                except ValueError as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                log.info("speech direction filter %s", "on" if flink.enabled else "off")
+                return self._send(200, "application/json",
+                                  json.dumps({"enabled": flink.enabled}).encode())
+            if self.path in ("/follow", "/follow/status"):
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a JSON object")
+                except ValueError as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                if self.path == "/follow/status":       # from software/servo/follow_speaker.py
+                    follow.report(body)
+                else:                                   # the page's switch
+                    follow.enabled = bool(body.get("enabled"))
+                    log.info("turn to the speaker %s", "on" if follow.enabled else "off")
+                return self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
             if self.path != "/control":
                 return self._send(404, "text/plain", b"not found\n")
             try:
@@ -981,7 +1284,7 @@ def make_http_handler(rx: CameraReceiver, sound=None,
             self.end_headers()
             try:
                 while True:
-                    snap = sound.snapshot() if sound else {"connected": False, "off": True}
+                    snap = sound_snapshot()
                     self.wfile.write(b"data: " + json.dumps(snap).encode() + b"\n\n")
                     self.wfile.flush()
                     time.sleep(1 / 12 if snap.get("connected") else 1.0)
@@ -989,9 +1292,10 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 pass
             self.close_connection = True
 
-        def _speech_sse(self):
+        def _speech_sse(self, all_sources=False):
             """Server-sent events: the Whisper transcriber's results for the deck mics, relayed
-            from its own event stream (another port, which some browsers block from this page)."""
+            from its own event stream (another port, which some browsers block from this page).
+            /speech?all: every input and the raw events too (the page's raw output list)."""
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -1015,7 +1319,8 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                             if not line:
                                 break
                             if line.startswith(b"data: ") and (
-                                    not speech_source or speech_source.encode() in line):
+                                    all_sources or not speech_source
+                                    or speech_source.encode() in line):
                                 self.wfile.write(line + b"\n")
                                 self.wfile.flush()
                             elif line.startswith(b":"):
@@ -1026,6 +1331,9 @@ def make_http_handler(rx: CameraReceiver, sound=None,
             self.close_connection = True
 
         def _stream(self):
+            # A viewer that stops reading (tab gone without closing, USB unplugged) would
+            # otherwise block this thread in write() forever; drop it after 10 s instead.
+            self.connection.settimeout(10)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -1059,14 +1367,24 @@ def main() -> None:
         os.path.dirname(os.path.abspath(__file__)), "models", "yolo26n.onnx"),
         help="YOLO ONNX model for detection on the GPU ('' = no detection)")
     ap.add_argument("--conf", type=float, default=0.35, help="detection confidence threshold")
+    ap.add_argument("--detect-fps", type=float, default=10.0,
+                    help="run YOLO at most this often (default 10; 0 = on every frame, 30 fps); frees "
+                         "the GPU for Whisper")
     ap.add_argument("--sound-port", type=int, default=5900,
                     help="udp port for tools/doa_live.py --map-to (0 = no sound overlay)")
     ap.add_argument("--sound-range", type=float, default=1.5,
                     help="assumed distance of sounds in m, for the parallax between mics and camera")
+    ap.add_argument("--speech-filter", choices=("on", "off"), default="on",
+                    help="start with the speech direction filter on or off (the page switches it); "
+                         "needs doa_live --speech-filter 5901")
+    ap.add_argument("--speech-filter-port", type=int, default=5901)
     ap.add_argument("--speech-url", default="http://127.0.0.1:8081/events",
                     help="Whisper transcriber's event stream, relayed as /speech for the speech bubbles")
     ap.add_argument("--speech-source", default="tcp:5701",
                     help="only this transcriber input (the deck mics); '' = all")
+    ap.add_argument("--settings", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "settings.json"),
+        help="where the page's settings are saved (see live_settings.py)")
     ap.add_argument("--camera", metavar="CAMERA.json",
                     help="camera model overrides for the overlay (see sound_overlay.CAMERA)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -1085,7 +1403,8 @@ def main() -> None:
         def load_detector():  # the first run builds the TensorRT engine, which takes minutes
             try:
                 from detector import DetectorWorker, TrtYolo
-                worker = DetectorWorker(TrtYolo(args.model, conf=args.conf), None)
+                worker = DetectorWorker(TrtYolo(args.model, conf=args.conf), None,
+                                        max_fps=args.detect_fps)
                 worker.start()
                 rx.attach_detector(worker)
                 log.info("detector ready: %s", os.path.basename(args.model))
@@ -1095,7 +1414,7 @@ def main() -> None:
     elif args.model:
         log.warning("no model at %s, detection off", args.model)
     rx.start()
-    sound = None
+    sound = flink = None
     if args.sound_port:
         from sound_overlay import SoundOverlay
         cam = None
@@ -1110,9 +1429,18 @@ def main() -> None:
                              rotation_fn=lambda: (rx.pi_hello or {}).get("rotation", 0),
                              aspect_fn=aspect)
         sound.start()
+        from sound_overlay import SpeechFilterLink
+
+        def fresh_dets():                 # only detections from the last second count
+            return rx.latest_detections() if time.monotonic() - rx.det_time < 1.0 else None
+        flink = SpeechFilterLink(sound, fresh_dets, args.speech_filter_port,
+                                 enabled=args.speech_filter == "on")
+        flink.start()
+    from live_settings import LiveSettings
+    settings = LiveSettings(args.settings, sound, flink, args.speech_url.rsplit("/", 1)[0])
     ThreadingHTTPServer.daemon_threads = True
-    http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_http_handler(rx, sound, args.speech_url,
-                                                                       args.speech_source))
+    http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_http_handler(
+        rx, sound, args.speech_url, args.speech_source, flink, settings))
     log.info("browser view on port %d, H.264 relay on port %s", args.http_port,
              args.relay_port or "off")
     threading.Thread(target=http.serve_forever, daemon=True).start()

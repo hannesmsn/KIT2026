@@ -35,14 +35,14 @@ Then:
 **Rules of thumb:**
 - **Timestamps:** use `track()` and `angle_at()` for anything that needs to know *when* an angle was true. A plain read (`position()`, `status()`) can be up to ~1 ms old (see below).
 - **Clock:** all times are `time.monotonic_ns()` on the machine running the code, the same clock the camera receiver in `software/comms` uses.
-- **Speed:** the limit is **300 °/s** by default (`max_speed_deg_s`). Faster at the current 6.5 V supply tripped the servo's overcurrent protection.
+- **Speed:** the limit is **600 °/s** by default (`max_speed_deg_s`), just under the C046's rated no-load speed (0.094 s/60° ≈ 638 °/s, 106 rpm at 7.4 V). At the current 6.5 V supply the servo once tripped its overcurrent protection near 360 °/s, so go above that carefully.
 - **One owner:** only one process can use the servo port at a time. Put the tracker and the commands in the same process: `track()` shares the bus with commands.
 
 ## API
 
 | Call | What it does |
 |---|---|
-| `STS3215.open(port=None, servo_id=1, max_speed_deg_s=300)` | open and ping. `port=None` tries `/dev/ttyTHS1` (Jetson), then USB adapters |
+| `STS3215.open(port=None, servo_id=1, max_speed_deg_s=600)` | open and ping. `port=None` tries `/dev/ttyTHS1` (Jetson), then USB adapters |
 | `servo.spin(deg_s, acc=50)` | wheel mode, continuous rotation; returns the speed actually set (after clamping) |
 | `servo.stop()` | speed 0, torque stays on |
 | `servo.goto(deg, speed_deg_s=90)` | position mode, absolute angle within one turn |
@@ -90,9 +90,57 @@ Plug the adapter's USB-C into the laptop, put the jumpers on **B ("USB – SERVO
 ### Updating the copy on the Jetson
 
 ```
-scp software/servo/sts3215.py software/servo/README.md jetson:kit2026/servo/
+scp software/servo/sts3215.py software/servo/follow_speaker.py software/servo/README.md jetson:kit2026/servo/
 scp software/servo/tools/*.py jetson:kit2026/servo/tools/
 ```
+
+## Following the speaker: `follow_speaker.py`
+
+Turns the deck so the camera faces whoever is talking. With several people taking turns, it aims at the **centre** of the group (the middle of the smallest arc that holds them all).
+
+**From the camera page:** the card **Camera turn** at <http://192.168.55.1:8080/> has a **Turn to the speaker** switch.
+- **Behind it:** the service `kit2026-follow-speaker` runs `follow_speaker.py --web --mode loudest` on the Jetson. It takes the servo only while the switch is on. Switched off, it stops the servo and frees the port for `sts3215.py` and the other tools.
+- **Safe after a restart:** the switch is off whenever the camera receiver restarts, so the deck never starts turning by itself.
+- **On the page:** the card says what it does ("Facing the middle of 2 speakers", "Turning to the speaker (+25°)", servo errors), and the **Servo** light in the header turns green while it follows. Green marks on the 360° bar and the compass show the speakers, and a triangle shows where the camera is heading.
+- **Install or update:** `bash software/servo/deploy.sh`. It copies this folder to `~/kit2026/servo` and installs the service. The switch itself comes with the camera receiver: `bash software/comms/deploy.sh jetson`.
+- **Direction:** if `--check` turns the camera right, add `--invert` to `ExecStart` in `systemd/kit2026-follow-speaker.service` and deploy again.
+- **Log:** `ssh jetson journalctl -u kit2026-follow-speaker -f`.
+
+**By hand** (stop the service first, `sudo systemctl stop kit2026-follow-speaker`, or leave its switch off):
+
+```
+ssh jetson
+cd ~/kit2026/servo
+python3 follow_speaker.py --check       # first time: turns the camera 30° LEFT and back
+python3 follow_speaker.py               # follow the speakers; Ctrl-C stops the servo
+python3 follow_speaker.py --dry-run     # same decisions with a simulated servo: nothing moves
+python3 follow_speaker.py --selftest    # offline test of the logic
+python3 follow_speaker.py --web         # what the service runs: follows while the page's switch is on
+```
+Run by hand without `--web`, it follows whatever the switch says and still shows its state on the page.
+
+**Needs:** the camera receiver (`/sound`, the 360° sound ring) and `kit2026-doa` + the transcriber (`/speech`) running on the Jetson. Like every servo program, it must be the only one using the servo.
+
+**Direction:** it assumes a growing servo angle turns the deck counterclockwise seen from above. Run `--check` once. If the camera turns **right** first, add `--invert` to every run.
+
+**How it decides:**
+- **Room frame:** the overlay's ring is in the deck's frame. The script turns each ring into the room's frame with the servo tracker's angle, so the speakers stay put while the deck turns.
+- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° bar, while it stands out.
+  - **Why:** in the hall, the speaker map of `--mode speech` put the speakers in places that made no sense.
+  - **When it turns:** a ring counts when its level is at least 1.5× the median of the last 10 s (`--gate-rel`) and at least `--gate`. The direction is kept for 2 s (`--hold`).
+  - **Frames:** this target needs only the ring's bearing relative to the camera, not the room-frame map.
+- **Speech only** (`--mode speech`, the script's default): the rings count only while Whisper turns the sound into words, from each partial or final's `t_start_ns` to its `t_end_ns`. Claps, knocks and fans don't move the camera.
+  - It reacts about 1–2 s after someone starts talking, since Whisper's first partial comes after 1 s of speech.
+  - `--mode sound` reacts to any sound louder than `--gate` straight away.
+- **Memory:** the evidence fades with a half-life of 8 s (`--memory`), so people taking turns all stay on the map.
+- **Who counts:** a speaker needs at least 40 % of the strongest one's evidence (`--rel`). Speakers closer than 25° (`--min-sep`) count as one.
+- **Aiming:**
+  - **One speaker:** the camera aims at them. If the camera sees that person talking (the page's speaking-person box), it aims at the box's centre instead (`--no-visual` turns this off).
+  - **Several speakers:** it aims at their centre. With `--max-spread 90`, a group wider than 90° falls back to the strongest speaker, so that at least one person stays in the picture (the view is about 97° wide).
+- **Moving:** wheel mode with a speed controller, always the short way round. It starts when the target is more than 10° off (`--deadband`) and stops within 1.5° (`--arrive`), at up to 120 °/s (`--max-speed`). New sound is ignored while the deck turns and for 0.8 s after (`--settle`), because the overlay smooths over 0.6 s in the deck's frame.
+
+**Tested (2026-12-05):** the self-test passes, including a simulated closed loop in both servo directions. A `--dry-run` from the laptop on the live Jetson streams, in the busy hackathon hall, found speakers from the room's conversation and switched between one speaker and the centre of 2–3. It also picked up people behind the deck there; in a crowd, raise `--rel` or set `--max-spread`. It now runs on the real servo from the page, in `--mode loudest`. In the hall the loudest direction changes every 2–5 s.
+- **Not yet confirmed:** whether the deck turns the right way (`--check`).
 
 ## Console commands
 
@@ -140,7 +188,7 @@ For the acoustic map, what matters isn't how fast we read the angle but **how ex
 
 - **The figures are upper bounds:** they also contain the servo's real speed ripple and the 0.088° step size. Offline, the same lock scored 37–86 µs. At 45–90 °/s the error is below what the step size lets us measure.
 - **Effect on the angle:** at 60 °/s, 100 µs is 0.006°, far below one step (0.088°).
-- \***−360 °/s at 6.5 V:** the servo only reached about −320 °/s, missed 2–4% of requests, and once tripped overcurrent protection (status 0x08). That needed a power cycle of the servo supply, which is why the default limit is now 300 °/s.
+- \***−360 °/s at 6.5 V:** the servo only reached about −320 °/s, missed 2–4% of requests, and once tripped overcurrent protection (status 0x08). That needed a power cycle of the servo supply. The default limit was 300 °/s for a while because of this; it is now 600 °/s, just under the rated speed.
 
 **Notes:**
 - **Constant offset:** timestamps carry a roughly constant offset of +0.1 ms (request transmit time) plus the servo's unknown internal latency. Reversing direction every turn cancels it, and the once-per-turn marker calibrates it (see the research doc).

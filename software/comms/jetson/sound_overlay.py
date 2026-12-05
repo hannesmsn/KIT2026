@@ -70,7 +70,9 @@ CAMERA = {
     "mount_roll_deg": 180.0,     # board mounted upside down
 }
 MIC_Z_MM = 40.0
-RING_EL = np.arange(-30, 41, 10)
+# Everything is taken to be above the mics: the array lies in one plane, so it can't tell a
+# sound 20 deg above it from one 20 deg below, and people's heads are above the deck.
+RING_EL = np.arange(0, 51, 10)
 
 
 def _unit(v):
@@ -128,10 +130,16 @@ class SoundOverlay:
     rotation_fn() returns the stream's rotation in degrees (from the Pi's hello), so the
     map follows the picture; aspect_fn() its width / height."""
 
-    def __init__(self, port=DEFAULT_PORT, range_m=1.5, grid_w=80, tau=0.6, gamma=2.0,
-                 ref=0.04, hit_gain=0.3, camera=None, rotation_fn=None, aspect_fn=None):
+    def __init__(self, port=DEFAULT_PORT, range_m=1.5, grid_w=80, tau=0.6, gamma=3.0,
+                 ref=0.006, hit_gain=0.1, el_sharp=6.0, spot=4.0, camera=None, rotation_fn=None,
+                 aspect_fn=None):
         self.port, self.range_m, self.grid_w = port, range_m, grid_w
         self.tau, self.gamma, self.ref, self.hit_gain = tau, gamma, ref, hit_gain
+        self.el_sharp = el_sharp          # height: power on each column's profile (0 = band)
+        self.spot = spot                  # bearing: spot width (sigma, deg) at each period's peak; 0 = lobe
+        # the speaking person (speaker_target): heat needed, sector margin and minimum
+        self.hot, self.margin, self.min_half = 0.5, 10.0, 15.0
+        self.min_cap = 5.0                # narrowest sector when another source is close
         self.camera_cfg = camera
         self.rotation_fn = rotation_fn or (lambda: 0)
         self.aspect_fn = aspect_fn or (lambda: 4 / 3)
@@ -145,6 +153,8 @@ class SoundOverlay:
         self.source = None
         self.messages = 0
         self._last_map_t = None
+        self.speaker = None
+        self.filter_state = {"enabled": False, "deg": None, "half": None}
 
     # -- geometry ---------------------------------------------------------------------
     def _setup(self, geom, fs, up, k):
@@ -160,13 +170,16 @@ class SoundOverlay:
                          np.full(3, MIC_Z_MM / 1000)], 1)
         # picture: a source range_m along each cell's ray from the camera
         src = self.cam.centre + self.range_m * self.cam.rays(u, v)               # (gh, gw, 3)
-        # ring: a source range_m from the axis every degree, at elevations from -30 to +40
+        # ring: a source range_m from the axis every degree, at elevations from 0 to +50
         # deg; each degree keeps its best elevation. (Searching only level with the mics,
         # as doa_live does, can pick a sidelobe for sounds well above them.)
         az, el = np.meshgrid(np.deg2rad(np.arange(360)), np.deg2rad(RING_EL), indexing="xy")
         ring = np.stack([self.range_m * np.cos(el) * np.cos(az), self.range_m * np.cos(el) * np.sin(az),
                          MIC_Z_MM / 1000 + self.range_m * np.sin(el)], -1)            # (E, 360, 3)
         self.cell_az = np.degrees(np.arctan2(src[..., 1], src[..., 0])) % 360
+        d = src - np.array([0.0, 0.0, MIC_Z_MM / 1000])
+        self.cell_el = np.degrees(np.arcsin(d[..., 2] / np.linalg.norm(d, axis=-1)))
+        self.above = np.clip((self.cell_el + 3) / 3, 0, 1).astype(np.float32)   # 1 from 0 deg up
         self.idx_map = self._lag_index(src, mics, fs, up, k)
         self.idx_ring = self._lag_index(ring, mics, fs, up, k)
         # the picture's left / right edge on the ring, at the height of the horizon
@@ -224,14 +237,22 @@ class SoundOverlay:
             gcc = None
             if "gcc" in msg:
                 self._setup(msg["geom"], msg["fs"], msg["up"], msg["k"])
-                gcc = np.frombuffer(base64.b64decode(msg["gcc"]), "<f2").astype(np.float32)
-                gcc = gcc.reshape(len(PAIRS), -1)
+                gcc = _gcc(msg["gcc"])
             if msg["type"] == "map":
                 self._map(gcc, float(msg.get("act", 0.0)), now)
             elif msg["type"] == "hit" and gcc is not None:
                 self._hit(msg, gcc, now)
 
     def _map(self, gcc, act, now):
+        """One map period (~40 ms): decay what is there, add this period's sound.
+
+        With spot > 0 (default) the period adds one spot at its SRP peak, `spot` deg wide
+        (Gaussian sigma), as strong as the whole lobe would have been at its peak. The lobe
+        itself is broad: one bin's fit spans tens of degrees at 1 kHz with 26 cm between the
+        mics, so two talkers 20-40 deg apart summed into one blob between them or at the
+        louder one, however hard it was sharpened. Two people talking take turns at the
+        scale of syllables, and each 40 ms period mostly points at whoever dominates it, so
+        spots pile up at both. spot = 0 draws the whole lobe (the earlier map)."""
         self.last_act = act
         dt = 0.04 if self._last_map_t is None else min(max(now - self._last_map_t, 0.005), 0.5)
         self._last_map_t = now
@@ -241,28 +262,154 @@ class SoundOverlay:
         self.heat *= a
         self.ring *= a
         if gcc is not None and act > 0:
-            g = (1 - a) * act
-            self.heat += g * np.clip(self._srp(gcc, self.idx_map), 0, None) ** self.gamma
-            self.ring += g * np.clip(self._srp(gcc, self.idx_ring).max(0), 0, None) ** self.gamma
+            self._add(gcc, (1 - a) * act)
+
+    def _add(self, gcc, gain):
+        """Add one frame of correlations (a map period or an onset), scaled by gain.
+        Returns (ring SRP, picture SRP) for the caller to look at."""
+        ring = self._srp(gcc, self.idx_ring).max(0)
+        floor = float(np.median(ring))                # what every direction gets: not a source
+        heat, pic = self._pic(gcc, floor)
+        if self.spot > 0:
+            c = _ring_peak(ring)
+            s = gain * max(float(ring.max()) - floor, 0.0) ** self.gamma
+            self.ring += s * _bump(np.arange(360), c, self.spot)
+            self.heat += s * _bump(self.cell_az, c, self.spot) * self._shape(pic, floor) * self.above
+        else:
+            self.heat += gain * heat
+            self.ring += gain * np.clip(ring - floor, 0, None) ** self.gamma
+        return ring, pic
+
+    def _shape(self, p, floor):
+        """Each picture column's height profile, stretched to 0..1 and raised to el_sharp."""
+        if self.el_sharp <= 0:
+            return np.ones_like(p)
+        m = self.above > 0
+        hi = np.where(m, p, -np.inf).max(0)
+        lo = np.where(m, p, np.inf).min(0)
+        ok = np.isfinite(hi)
+        hi, lo = np.where(ok, hi, floor), np.where(ok, lo, floor)
+        return np.clip((p - lo) / np.maximum(hi - lo, 1e-6), 0, 1) ** self.el_sharp
+
+    def _pic(self, gcc, floor):
+        """One frame's heat over the picture as a lobe (spot = 0), and its raw SRP.
+
+        Bearing and height are sharpened apart. The bearing is clear: each column gets its
+        best cell above the mics, minus the floor, to the power gamma (as the ring). The
+        height is subtle: a planar array sees it only as a slightly shorter delay
+        (cos(elevation); on room speech one 21 ms frame still shows a clear peak, about 60 %
+        above the column's lowest point). So each column's profile is stretched to 0..1 and
+        raised to el_sharp (_shape), which puts the heat at the source's height instead of
+        in a vertical band. Cells below the mics get nothing (see RING_EL)."""
+        p = self._srp(gcc, self.idx_map)
+        hi = np.where(self.above > 0, p, -np.inf).max(0)
+        hi = np.where(np.isfinite(hi), hi, floor)
+        strength = np.clip(hi - floor, 0, None) ** self.gamma
+        return strength[None, :] * self._shape(p, floor) * self.above, p
 
     def _hit(self, msg, gcc, now):
-        """A sound onset: its bearing from its own correlations, 3D, like the heatmap."""
-        ring = self._srp(gcc, self.idx_ring).max(0)
-        pic = self._srp(gcc, self.idx_map)
+        """A sound onset: its bearing from its own correlations, 3D, like the heatmap, and
+        a short splash of heat (hit_gain) so single claps show up too."""
+        if self.heat is not None:
+            ring, pic = self._add(gcc, self.hit_gain)
+        else:
+            ring = self._srp(gcc, self.idx_ring).max(0)
+            pic = self._srp(gcc, self.idx_map)
+        pic = np.where(self.above > 0, pic, -np.inf)
         deg = int(np.argmax(ring))
-        u = None
+        u = v = None
         if pic.max() >= 0.9 * ring.max():        # it came from inside the picture
             r, c = np.unravel_index(int(np.argmax(pic)), pic.shape)
-            u, deg = (c + 0.5) / pic.shape[1], float(self.cell_az[r, c])
-        if self.heat is not None:                # a short splash, so claps show up too
-            self.heat += self.hit_gain * np.clip(pic, 0, None) ** self.gamma
-            self.ring += self.hit_gain * np.clip(ring, 0, None) ** self.gamma
+            u, v, deg = (c + 0.5) / pic.shape[1], (r + 0.5) / pic.shape[0], float(self.cell_az[r, c])
         self.hits.append({"t": now, "deg": round(float(deg), 1), "doa_deg": msg.get("angle"),
                           "conf": msg.get("conf"), "snr": msg.get("snr"),
-                          "clipped": msg.get("clipped"), "u": u})
+                          "clipped": msg.get("clipped"), "u": u, "v": v})
         self.hits = [h for h in self.hits if now - h["t"] < 5.0][-20:]
 
     # -- output -------------------------------------------------------------------------
+    def _flipped(self):
+        roll = (float(self.cam.cfg["mount_roll_deg"]) + float(self.rotation_fn() or 0)) % 360
+        return abs(roll - 180) < 1
+
+    def _picture_az(self, u, flipped):
+        """Bearing (deck frame, deg) of picture column u (0..1) at the horizon."""
+        um = 1 - u if flipped else u
+        r = self.cam.rays(np.array([um]), np.array([self._horizon_v()]))[0]
+        return float(np.degrees(np.arctan2(r[1], r[0])) % 360)
+
+    def speaker_target(self, dets, now=None, hot=None, hold=6.0, margin=None, min_half=None):
+        """The speaking person, for the speech direction filter (doa_live --speech-filter):
+        (bearing deg, half width deg) or None. Same rule as the page's speech bubble: the
+        person box under the hottest part of the heatmap (above `hot` of the display scale),
+        followed by box overlap while they talk, dropped `hold` s after it was last hot or
+        when its box is gone for 1 s. The sector is the box's width plus `margin` deg on
+        each side, at least +-`min_half` deg; with another source on the ring inside it,
+        it is narrowed to half the way to that one (but not below +-min_cap deg)."""
+        now = time.monotonic() if now is None else now
+        hot = self.hot if hot is None else hot
+        margin = self.margin if margin is None else margin
+        min_half = self.min_half if min_half is None else min_half
+        with self._lock:
+            if self.heat is None:
+                return None
+            heat, rmax = self.heat.copy(), float(self.ring.max())
+        flipped = self._flipped()
+        vis = heat / max(rmax, float(heat.max()), self.ref)
+        if flipped:
+            vis = vis[::-1, ::-1]
+        gh, gw = vis.shape
+        persons = [d for d in (dets or {}).get("detections", []) if d.get("name") == "person"]
+
+        def box_heat(b):
+            x1, y1, x2, y2 = b
+            c0, c1 = max(0, int(x1 * gw)), min(gw, int(np.ceil(x2 * gw)))
+            r0, r1 = max(0, int(y1 * gh)), min(gh, int(np.ceil(y2 * gh)))
+            return float(vis[r0:r1, c0:c1].max()) if c1 > c0 and r1 > r0 else 0.0
+
+        best, bv = None, hot
+        for d in persons:
+            v = box_heat(d["box"])
+            if v > bv:
+                best, bv = d, v
+        sp = self.speaker
+        if best is not None:
+            sp = {"box": best["box"], "hot": now, "seen": now}
+        elif sp is not None:
+            match, mv = None, 0.3
+            for d in persons:
+                v = _iou(d["box"], sp["box"])
+                if v > mv:
+                    match, mv = d, v
+            if match is not None:
+                sp["box"], sp["seen"] = match["box"], now
+            if now - sp["hot"] > hold:
+                sp = None
+        self.speaker = sp
+        if sp is None or now - sp["seen"] > 1.0:
+            return None
+        x1, _, x2, _ = sp["box"]
+        a1, a2 = self._picture_az(x1, flipped), self._picture_az(x2, flipped)
+        centre = self._picture_az((x1 + x2) / 2, flipped)
+        half = max(min_half, abs((a1 - a2 + 180) % 360 - 180) / 2 + margin)
+        # Another sound source inside the sector (a second talker 20-40 deg away is, with
+        # the default +-15 deg minimum and 10 deg margin): narrow the sector to half the way
+        # to it, so the filter turns that one down instead of passing both.
+        others = [abs((deg - centre + 180) % 360 - 180) for deg, _ in self.sources()]
+        own = min(others) if others else None
+        for d in others:
+            if d != own and d < half + 5.0:
+                half = min(half, max(self.min_cap, d / 2))
+        return round(centre, 1), round(half, 1)
+
+    def sources(self, rel=0.35):
+        """Separate sound sources on the ring right now: [(bearing deg, height relative to
+        the strongest), ...], strongest first; [] when it is quiet (ring below ref)."""
+        with self._lock:
+            if self.ring is None or float(self.ring.max()) <= self.ref:
+                return []
+            ring = self.ring.copy()
+        return ring_peaks(ring, rel)
+
     def snapshot(self):
         """What the page draws: heatmap and ring as base64 bytes (0..255), hits, status."""
         now = time.monotonic()
@@ -277,24 +424,115 @@ class SoundOverlay:
             hits = [dict(h, age=round(now - h["t"], 2)) for h in self.hits]
             fov = list(self.fov)
         ref = max(float(ring.max()), float(heat.max()), self.ref)
-        roll = (float(self.cam.cfg["mount_roll_deg"]) + float(self.rotation_fn() or 0)) % 360
-        flipped = abs(roll - 180) < 1
+        flipped = self._flipped()
         if flipped:                     # the picture arrives upside down: so does the map
             heat = heat[::-1, ::-1]
         hv = self._horizon_v()
         for h in hits:
             h.pop("t", None)
-            h["v"] = hv
+            if h.get("v") is None:
+                h["v"] = hv
             if flipped and h["u"] is not None:
-                h["u"], h["v"] = 1 - h["u"], 1 - hv
+                h["u"], h["v"] = 1 - h["u"], 1 - h["v"]
         gh, gw = heat.shape
         b = lambda x: base64.b64encode(np.clip(x / ref * 255, 0, 255).astype(np.uint8).tobytes()).decode()
         peak = int(np.argmax(ring))
+        srcs = ring_peaks(ring) if ring.max() > self.ref else []
         out.update(w=gw, h=gh, map=b(heat), ring=b(ring), fov=fov, flipped=flipped,
                    yaw=float(self.cam.cfg["yaw_deg"]), hits=hits,
                    level=round(float(ring.max() / self.ref), 2),
-                   peak_deg=peak if ring.max() > self.ref else None)
+                   peak_deg=peak if ring.max() > self.ref else None,
+                   sources=[{"deg": d, "rel": r} for d, r in srcs],
+                   speech_filter=self.filter_state)
         return out
+
+
+def _ring_peak(ring, k=None):
+    """Bearing (deg) of a 360-value ring's highest point (or of the peak at index k),
+    refined with a parabola through it and its neighbours."""
+    n = len(ring)
+    k = int(np.argmax(ring)) if k is None else k
+    a, b, c = float(ring[(k - 1) % n]), float(ring[k]), float(ring[(k + 1) % n])
+    den = a - 2 * b + c
+    return (k + (0.5 * (a - c) / den if den < 0 else 0.0)) % n
+
+
+def _bump(az, centre, sigma):
+    """Gaussian in bearing around centre (deg), wrapping at 360."""
+    d = (np.asarray(az, float) - centre + 180) % 360 - 180
+    return np.exp(-0.5 * (d / sigma) ** 2).astype(np.float32)
+
+
+def ring_peaks(ring, rel=0.35, min_sep=8.0, dip=0.8):
+    """Separate sources on a 360 ring: local maxima at least `rel` of the highest, each
+    at least min_sep deg from a higher one with the ring dipping below `dip` x the lower
+    peak between them. Highest first, as (bearing deg, height relative to the highest)."""
+    ring = np.asarray(ring, float)
+    top = float(ring.max())
+    if top <= 0:
+        return []
+    n = len(ring)
+    cand = [i for i in range(n) if ring[i] >= rel * top
+            and ring[i] >= ring[(i - 1) % n] and ring[i] > ring[(i + 1) % n]]
+    out = []
+    for i in sorted(cand, key=lambda i: -ring[i]):
+        ok = True
+        for j, _ in out:
+            d = int(round((i - j + 180) % 360 - 180))
+            if abs(d) < min_sep:
+                ok = False
+                break
+            path = (j + np.sign(d) * np.arange(abs(d) + 1)) % n
+            if ring[path.astype(int)].min() > dip * ring[i]:
+                ok = False
+                break
+        if ok:
+            out.append((i, float(ring[i]) / top))
+    return [(round(_ring_peak(ring, i), 1), round(h, 3)) for i, h in out]
+
+
+def _gcc(b64):
+    """A message's pair correlations: base64 float16 -> (pairs, lags) float32."""
+    return np.frombuffer(base64.b64decode(b64), "<f2").astype(np.float32).reshape(len(PAIRS), -1)
+
+
+def _iou(a, b):
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    i = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i
+    return i / u if u > 0 else 0.0
+
+
+class SpeechFilterLink(threading.Thread):
+    """Tells tools/doa_live.py --speech-filter PORT where the speaking person is, 5 times a
+    second: {"enabled": bool, "deg": bearing or null, "half": deg, **params}. doa_live
+    filters the audio it sends to Whisper while enabled and a bearing is given; otherwise
+    Whisper gets the closest mic as it is. `enabled` is switched from the camera page
+    (/speech_filter); `params` (tol, floor_db, switch_deg) come from its settings."""
+
+    def __init__(self, overlay, dets_fn, port=5901, enabled=True):
+        super().__init__(daemon=True)
+        self.overlay, self.dets_fn, self.port, self.enabled = overlay, dets_fn, port, enabled
+        self.params = {}
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def run(self):
+        while True:
+            try:
+                target = self.overlay.speaker_target(self.dets_fn())
+            except Exception:
+                log.exception("speech filter: speaker lookup failed")
+                target = None
+            state = {"enabled": self.enabled, "deg": target[0] if target else None,
+                     "half": target[1] if target else None}
+            self.overlay.filter_state = state
+            try:
+                self.sock.sendto(json.dumps(dict(state, **self.params)).encode(),
+                                 ("127.0.0.1", self.port))
+            except OSError:
+                pass
+            time.sleep(0.2)
 
 
 def main():

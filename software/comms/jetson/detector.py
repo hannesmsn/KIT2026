@@ -237,8 +237,9 @@ def _nms_per_class(boxes, scores, classes, iou_thr, max_det=300):
 # Background worker: always runs on the newest frame, never queues
 # ---------------------------------------------------------------------------------------
 class DetectorWorker:
-    def __init__(self, model: TrtYolo, on_result):
+    def __init__(self, model: TrtYolo, on_result, max_fps: float = 0.0):
         self.model = model
+        self.max_fps = max_fps            # 0 = as fast as frames come (and the GPU allows)
         self.on_result = on_result
         self._frame = None
         self._cond = threading.Condition()
@@ -266,3 +267,5 @@ class DetectorWorker:
                 time.sleep(1)
                 continue
             self.on_result(dets, info, (time.monotonic() - t0) * 1000)
+            if self.max_fps > 0:          # leave the GPU to Whisper in between
+                time.sleep(max(0.0, t0 + 1.0 / self.max_fps - time.monotonic()))
