@@ -3,6 +3,42 @@
 **Project:** TBD (see shortlist below)
 **Event info:** [Notion page](https://global-whale-cad.notion.site/KA-IGNITE-427c7ca0df9680638169c942c9dd11fd)
 
+---
+
+# ▶ TESTING DIRECTION FINDING FROM YOUR LAPTOP: USE `tools/doa_live.py`
+
+**This is the script to use for mic / direction-finding tests from a laptop (Mac or Windows).** It already has the **new mic positions** of the upper deck built in. Don't use older copies, and don't pass `--radius` / `--mics` unless you're replaying an old test-rig recording.
+
+**Mic geometry (default since 2026-12-05):** from `cad/upper-deck/upper_deck.scad`.
+- The three SEN0487 mics sit on **r = 150 mm**, measured to the MEMS element, not the board.
+- They're at **90°, 210° and 330°**, all at the same height.
+- Angles are counterclockwise seen from above:
+  - **90° = the mic straight behind the camera**;
+  - the camera looks out at **270°**, between the 210° and 330° mics.
+- Bearings printed by the script use the same angles.
+
+**1. Plug the Feather into your laptop.** It's normally on the Pi, which streams it to the Jetson, and only one computer can use it at a time. Unplug it from the Pi, or stop the Pi's forwarder first: `ssh pi sudo systemctl stop kit2026-mic-forwarder`. Start it again afterwards with `start`.
+
+**2. Install the libraries once:** `pip install numpy pyserial matplotlib`.
+
+**3. Run:**
+
+```
+python3 tools/doa_live.py --check      # all 3 mics alive? sample rate, USB latency
+python3 tools/doa_live.py              # live polar plot + a bearing per clap/snap
+python3 tools/doa_live.py --record     # same, and saves recordings/doa_<time>.wav (+ .json)
+```
+
+**4. First test: check the wiring.**
+- The CAD doesn't say which mic goes to which Feather input. The script assumes **A0 = 90°, A1 = 210°, A2 = 330°**.
+- Clap about 1 m out, straight in line with each mic in turn.
+- **If 210° and 330° come out swapped:** the order is mirrored. Use `--mics 90,330,210` and tell the team, so it can become the default.
+- **If every bearing is off by the same 120°:** use the rotation that fits, e.g. `--mics 210,330,90`.
+
+Accuracy in simulation with this geometry: about **1–2° from 0.5 to 3 m**. Sound sources closer than about 0.5 m are only a hand's width outside the mics, which gives large errors.
+
+---
+
 ## Challenge: "Pull it off the cloud"
 Run AI where the data is created. Solve a real problem, with ML on a microcontroller, board or local server, and show it in a live demo with the internet off.
 
@@ -79,14 +115,15 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 
 **Flashing:** Mac: `tools/flash.sh firmware/mic_test`. Windows: `arduino-cli upload --fqbn rp2040:rp2040:adafruit_feather_rp2350_hstx:psram=8mb -p COM6 firmware/mic_test` (run `arduino-cli compile` with the same FQBN first).
 
-**Direction finding (test stage; methods are still being compared):**
+**Direction finding (test stage; methods are still being compared). For laptop tests, start with the box at the top of this file:**
 ```
 python3 tools/doa_live.py --check        # all 3 mics alive? rates, channel timing, USB latency
 python3 tools/doa_live.py --record       # live polar plot, saves recordings/doa_<time>.wav (+ .json)
 python3 tools/doa_live.py --selftest     # simulation: far-field vs near-field model by distance
-python3 tools/doa_compare.py recordings/doa_claps_quiet_7cm.wav \
+python3 tools/doa_compare.py recordings/doa_claps_quiet_7cm.wav --radius 0.07 --mics 0,120,240 \
     --labels "3-9:0,17-24:120,30-36:240,42-48:60,54-60:180,64-70:300"
 ```
+Both scripts default to the upper-deck geometry (see the box at the top). Recordings from the old 7 cm test rig need `--radius 0.07 --mics 0,120,240`, as above.
 `doa_claps_quiet_7cm.wav` holds 6 groups of 3 claps at about 1 m, recorded in a quiet room on the test rig with the older firmware: mics about 7 cm from the centre, 120° apart, array plane horizontal. Not the final geometry. The labels give the time windows in seconds and the clap direction in degrees: 0 = towards A0, 120 = towards A1, 240 = towards A2. Most claps clip, so lower the gain or clap further away for the next recording.
 
 `doa_live.py` reports each sound once, from the 40 ms after its onset (`--window`), and assumes a source about 1 m away (`--range`, 0 = far field). Recordings get a `.json` with the exact sample rate and channel timing, which the DOA tools read. `doa_compare.py --save-cal cal.json` fits a fixed delay per mic from labelled claps, for `doa_live.py --cal cal.json`. On the clap recording it helps the cross-correlation method (6.4° → 3.6° median) but not the SRP method `doa_live` uses, so it is off by default.
