@@ -51,6 +51,7 @@ except ImportError:  # running from the repo checkout: protocol.py is one level 
     import protocol as P
 
 log = logging.getLogger("camera_receiver")
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 
 
 class FrameInfo(NamedTuple):
@@ -525,6 +526,7 @@ PAGE = r"""<!doctype html>
  :root{--bg:#18191c;--panel:#1e1f23;--line:#2e3036;--ink:#e9e9ea;--mut:#8a8f98;--or:#ff7a1a;--red:#ff5a4f;--ok:#3ecf8e;
   --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;color-scheme:dark}
  *{box-sizing:border-box;min-width:0}
+ @font-face{font-family:"Comic Neue";font-weight:700;src:url(/fonts/ComicNeue-Bold.ttf) format("truetype")}  /* bubbles; OFL, fonts/ */
  html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
  button{font:inherit;color:inherit}
  button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--or);outline-offset:2px}
@@ -666,23 +668,23 @@ PAGE = r"""<!doctype html>
  <div id="panel">
   <section><h2>View<small>stays when Bench is closed</small></h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
-   <label><input type="checkbox" id="peopleOnly">People only</label>
+   <label><input type="checkbox" id="peopleOnly" checked>People only</label>
    <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
    <label><input type="checkbox" id="showTx">Transcript</label></div></section>
   <section><h2>Sound in the picture</h2>
-   <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="off">Off</button></div>
+   <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="glow">Glow</button><button data-v="off">Off</button></div>
    <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
    <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
    <div class="rng"><label for="sndPal">Colours</label><select id="sndPal" class="keep"><option value="inferno">Inferno</option><option value="turbo">Turbo</option><option value="viridis">Viridis</option><option value="ice">Ice</option><option value="orange">Orange</option><option value="white">White</option></select></div>
-   <div class="rng"><label for="sndGam">Contrast</label><input type="range" id="sndGam" class="keep" min="0.4" max="3" step="0.1" value="1"><output id="sndGamV"></output></div>
-   <div class="rng"><label for="sndGlow">Afterglow</label><input type="range" id="sndGlow" class="keep" min="0" max="3" step="0.1" value="0"><output id="sndGlowV"></output></div>
+   <div class="rng"><label for="sndGam">Contrast</label><input type="range" id="sndGam" class="keep" min="0.4" max="3" step="0.1" value="0.6"><output id="sndGamV"></output></div>
+   <div class="rng"><label for="sndGlow">Afterglow</label><input type="range" id="sndGlow" class="keep" min="0" max="3" step="0.1" value="0.3"><output id="sndGlowV"></output></div>
    <div class="rng"><label for="sndBlend">Blend</label><select id="sndBlend" class="keep"><option value="source-over">Normal</option><option value="screen">Screen</option><option value="lighter">Add</option><option value="multiply">Multiply</option></select></div>
    <div class="chips opts"><label><input type="checkbox" id="sndHeight" checked>Height</label>
     <label><input type="checkbox" id="sndSmooth" checked>Smooth</label>
     <label><input type="checkbox" id="sndInBoxes">Only in boxes</label>
-    <label><input type="checkbox" id="peakLine" checked>Peak line</label>
-    <label><input type="checkbox" id="showOnsets" checked>Onset pulses</label></div>
-   <div class="setbar"><button id="sndReset">Defaults</button><span>colours, contrast and height: heatmap only</span></div></section>
+    <label><input type="checkbox" id="peakLine">Peak line</label>
+    <label><input type="checkbox" id="showOnsets">Onset pulses</label></div>
+   <div class="setbar"><button id="sndReset">Defaults</button><span>colours and blend: heatmap only · contrast, height: heatmap and glow</span></div></section>
   <section><h2>Translation<small id="trState"></small></h2>
    <div class="rng"><label for="trLang">Translate speech to</label><select id="trLang" class="keep"><option value="off">off</option><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="es">Español</option><option value="it">Italiano</option><option value="tr">Türkçe</option><option value="uk">Українська</option><option value="ar">العربية</option><option value="zh">中文</option></select></div>
    <p class="state">Bubbles and transcript show the translation. The browser translates (Chrome 138+); the first use of a language downloads it.</p></section>
@@ -788,10 +790,66 @@ function buildSound(){if(!sndMap||!disp) return;
   for(let i=0;i<disp.length;i++){let v=hgt?disp[i]:cm[i%W]; if(g!==1) v=255*Math.pow(v/255,g);
     const c=L[Math.min(255,Math.round(v))]; d[i*4]=c[0]; d[i*4+1]=c[1]; d[i*4+2]=c[2];
     d[i*4+3]=v<th?0:Math.min(1,(v-th)/114.75)*0.72*255*o;}
-  hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
-let sndStyle=localStorage.getItem('kit2026.sndStyle')||'band';
-// opacity and threshold are kept per style; the heatmap starts as Tim drew it (33a5b8d)
-const SND_DEF={band:{op:0.8,thr:0.45}, heat:{op:1,thr:0.15}, off:{op:0.8,thr:0.45}};
+  hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);
+  if(sndStyle==='glow') buildGlow(W,Hn,cm,o,th,g,L,hgt);}
+// ---- Glow: the sound as night lights seen from above: a deep indigo haze, blue-violet cores and a fine
+// grain of bright specks, added onto the picture as light. The map (64x48) is drawn through a smooth
+// curve (cubic B-spline) on an 8x finer grid, so the light has no grid edges. The specks are a fixed
+// pattern at the screen's own pixels that the sound lights up, so they stay sharp at any size.
+const gc=document.createElement('canvas'), gctx=gc.getContext('2d');   // the light
+const gs=document.createElement('canvas'), gsx=gs.getContext('2d');    // speck colours (brighter)
+const sc=document.createElement('canvas'), scx=sc.getContext('2d');    // the specks, screen pixels
+const mk=document.createElement('canvas'), mkx=mk.getContext('2d');    // where the specks are
+let glowDirty=true;
+const UP=8;
+// no white anywhere: added onto the picture, even the loudest spot stays violet
+const NIGHT=mkLUT([[0,14,5,40],[.35,42,14,122],[.65,80,38,215],[1,112,66,255]]);
+const SPECK=mkLUT([[0,42,16,128],[.5,95,56,240],[1,150,122,255]]);
+const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a))); return t*t*(3-2*t);};
+const bspl=(n,N)=>{const o=[];           // for each fine sample: 4 source indices and weights
+  for(let x=0;x<N;x++){const g=(x+0.5)/UP-0.5, i=Math.floor(g), t=g-i, t2=t*t, t3=t2*t;
+    o.push([i-1,i,i+1,i+2].map(k=>Math.max(0,Math.min(n-1,k))),
+           [(1-t)*(1-t)*(1-t)/6,(3*t3-6*t2+4)/6,(-3*t3+3*t2+3*t+1)/6,t3/6]);}
+  return o;};
+let bsX=null, bsY=null;
+function buildGlow(W,Hn,cm,o,th,g,L,hgt){
+  const UW=W*UP, UH=Hn*UP;
+  if(gc.width!=UW||gc.height!=UH){gc.width=gs.width=UW; gc.height=gs.height=UH; bsX=bspl(W,UW); bsY=bspl(Hn,UH);}
+  const f=new Float32Array(W*Hn);
+  for(let i=0;i<f.length;i++){let v=hgt?disp[i]:cm[i%W]; if(g!==1) v=255*Math.pow(v/255,g); f[i]=v;}
+  const r=new Float32Array(UW*Hn);                                   // along x, row by row
+  for(let y=0;y<Hn;y++) for(let x=0;x<UW;x++){const k=bsX[2*x], w=bsX[2*x+1], b=y*W;
+    r[y*UW+x]=f[b+k[0]]*w[0]+f[b+k[1]]*w[1]+f[b+k[2]]*w[2]+f[b+k[3]]*w[3];}
+  const im=gctx.createImageData(UW,UH), d=im.data, sp=gsx.createImageData(UW,UH), e=sp.data;
+  for(let y=0;y<UH;y++){const k=bsY[2*y], w=bsY[2*y+1], r0=k[0]*UW, r1=k[1]*UW, r2=k[2]*UW, r3=k[3]*UW;
+    for(let x=0;x<UW;x++){                                           // then along y
+      const v=r[r0+x]*w[0]+r[r1+x]*w[1]+r[r2+x]*w[2]+r[r3+x]*w[3], a=smooth(th,255,v); if(a<=0) continue;
+      const n=v/255, c=NIGHT[Math.max(0,Math.min(255,Math.round(n*255)))], i=(y*UW+x)*4;
+      d[i]=c[0]; d[i+1]=c[1]; d[i+2]=c[2]; d[i+3]=Math.round(Math.min(1,Math.pow(a,0.7)*(0.55+0.6*n))*255*o);
+      const q=SPECK[Math.max(0,Math.min(255,Math.round(n*255)))];
+      e[i]=q[0]; e[i+1]=q[1]; e[i+2]=q[2]; e[i+3]=Math.round(Math.min(1,a*(0.4+0.8*n))*255*o);}}
+  gctx.putImageData(im,0,0); gsx.putImageData(sp,0,0); glowDirty=true;}
+function speckMask(W,H,dpr){            // a few % of the pixels, single points and some 2x2 lights
+  mk.width=W; mk.height=H; const im=mkx.createImageData(W,H), d=im.data, p=Math.max(1,Math.round(dpr));
+  for(let y=0;y<H;y+=p) for(let x=0;x<W;x+=p){const r=Math.random(); if(r<0.9) continue;
+    const a=Math.round(Math.pow((r-0.9)/0.1,1.6)*255), q=r>0.993?2*p:p;
+    for(let yy=y;yy<Math.min(H,y+q);yy++) for(let xx=x;xx<Math.min(W,x+q);xx++){const i=(yy*W+xx)*4;
+      d[i]=d[i+1]=d[i+2]=255; d[i+3]=Math.max(d[i+3],a);}}
+  mkx.putImageData(im,0,0);}
+function drawGlow(w,h){
+  const dpr=window.devicePixelRatio||1, W=Math.round(w*dpr), H=Math.round(h*dpr), cell=W/snd.w;
+  if(mk.width!=W||mk.height!=H){speckMask(W,H,dpr); sc.width=W; sc.height=H; glowDirty=true;}
+  if(glowDirty){scx.globalCompositeOperation='copy'; scx.imageSmoothingEnabled=true; scx.imageSmoothingQuality='high';
+    scx.drawImage(gs,0,0,W,H);                                                     // smooth colours...
+    scx.globalCompositeOperation='destination-in'; scx.drawImage(mk,0,0); glowDirty=false;}   // ...on the specks only
+  ctx.save(); ctx.globalCompositeOperation='lighter'; ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+  ctx.filter=`blur(${Math.round(cell*2)}px)`; ctx.globalAlpha=0.7; ctx.drawImage(gc,0,0,w,h);   // the haze
+  ctx.filter='none'; ctx.globalAlpha=0.6; ctx.drawImage(gc,0,0,w,h);                              // the light itself
+  ctx.globalAlpha=0.85; ctx.drawImage(sc,0,0,w,h);                                                  // the specks
+  ctx.restore();}
+let sndStyle=localStorage.getItem('kit2026.sndStyle')||'glow';
+// opacity and threshold are kept per style; the page starts on the glow at Tim's tuning (2026-12-06)
+const SND_DEF={band:{op:0.8,thr:0.45}, heat:{op:1,thr:0.25}, glow:{op:0.75,thr:0}, off:{op:0.8,thr:0.45}};
 function sliders(){const d=SND_DEF[sndStyle];
   $('sndOp').value=localStorage.getItem('kit2026.sndOp.'+sndStyle)??d.op;
   $('sndThr').value=localStorage.getItem('kit2026.sndThr.'+sndStyle)??d.thr;}
@@ -808,8 +866,6 @@ function heatAt(d){if(!sndMap||!snd.connected) return 0; const [x1,y1,x2,y2]=d.b
   for(let y=Math.max(0,Math.floor(y1*snd.h));y<Math.min(snd.h,Math.ceil(y2*snd.h));y++)
     for(let x=Math.max(0,Math.floor(x1*snd.w));x<Math.min(snd.w,Math.ceil(x2*snd.w));x++) m=Math.max(m,sndMap[y*snd.w+x]);
   return m/255;}
-function tag(g,text,x,y,bg,fg,fs){g.font=`500 ${fs}px ${FONT}`; const tw=g.measureText(text).width+fs*0.8, th=Math.round(fs*1.5);
-  g.fillStyle=bg; g.fillRect(x,y,tw,th); g.fillStyle=fg; g.textBaseline='middle'; g.fillText(text,x+fs*0.4,y+th/2+0.5);}
 function fit(c,w,h){const dpr=window.devicePixelRatio||1;
   if(c.width!=Math.round(w*dpr)||c.height!=Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);}
   const g=c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h); return g;}
@@ -822,6 +878,7 @@ function drawSound(w,h){
     ctx.clip();}
   if(sndStyle==='heat') ctx.drawImage(hc,0,0,w,h);                 // the full heatmap
   else if(sndStyle==='band') ctx.drawImage(bc,0,0,w,h);             // the bearing band, opacity = energy
+  else if(sndStyle==='glow') drawGlow(w,h);                         // night lights
   ctx.restore();
   if(sndStyle!=='off'&&$('peakLine').checked&&colAt>=0&&colMax>Math.max(170,sndThr())){   // the line at the loudest column
     const x=Math.round((colAt+.5)/snd.w*w)+.5; ctx.strokeStyle=OR; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}
@@ -916,13 +973,11 @@ function draw(){
     let best=null, bestHeat=HOT; const dets=shown(last);
     for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
     if(best) srcName=best.name;
-    const fs=w<700?11:12, th=Math.round(fs*1.5), b=bench();
-    if($('showBoxes').checked) for(const d of dets){
+    if($('showBoxes').checked) for(const d of dets){          // no labels; slightly rounded corners
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
-      const txt=b?`${d.name} ${(d.conf*100).toFixed(0)}%`:d.name;
-      if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.strokeRect(X,Y,W,H); tag(ctx,txt,X-1.25,Y>=th+2?Y-th-1:Y+1,OR,'#111',fs);}
-      else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.strokeRect(X+.5,Y+.5,W,H);
-        tag(ctx,txt,X,Y>=th+1?Y-th:Y+1,'rgba(0,0,0,.55)','#fff',fs); ctx.globalAlpha=1;}}
+      const r=Math.min(10,W*0.08,H*0.08);
+      if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
+      else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.roundRect(X+.5,Y+.5,W,H,r); ctx.stroke(); ctx.globalAlpha=1;}}
   }
   drawBubbles(w,h,now); drawScope();
   requestAnimationFrame(draw);
@@ -993,6 +1048,13 @@ function attribute(r,now){  // whose utterance r is: a track id, or null (nobody
 function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur='';
   for(const wd of words){const t=cur?cur+' '+wd:wd; if(ctx.measureText(t).width>maxW&&cur){lines.push(cur); cur=wd;} else cur=t;}
   if(cur) lines.push(cur); return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;}
+// Bubbles: each frame works out where every body should sit (above, or below, its speaker's head,
+// moved aside just enough not to overlap another), then each body eases towards that spot. No springs,
+// so nothing overshoots or wobbles: a body slides there and stops. Its tail's tip stays on the head,
+// so while the body is aside the tail stretches.
+const BUB={TAU:0.16, ITER:24};               // easing time constant (s); passes of the overlap solve
+const bubSim=new Map();                      // tid -> {x,y,below}: where each body is now
+let simT=null;
 function drawBubbles(w,h,now){
   const on=$('showSpeech').checked, per=new Map(); let newest=null;
   if(on) for(const u of utts.values()){
@@ -1007,30 +1069,98 @@ function drawBubbles(w,h,now){
   if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
     const from=newest.deg??(snd?snd.peak_deg:null);   // where its stream was listening, else the loudest sound
     $('subDir').textContent=from!=null?'from '+dirText(from):'';}
-  // the newest bubble gets its place first, older ones move out of its way; drawn oldest first
-  const order=[...per.values()].sort((a,b)=>b.u.t-a.u.t), placed=[];
-  const fs=Math.max(14,Math.round(w/52)), lh=fs*1.3, pad=fs*0.6, tail=fs*0.6;
-  for(const it of order){
-    const u=it.u; ctx.font=`${u.final?'':'italic '}${fs}px ${FONT}`;
+  const fs=Math.max(17,Math.round(w/34)), lh=fs*1.25, tail=fs*1.1;
+  // where each body wants to be: above its speaker's head, or below when there is no room above
+  const items=[];
+  for(const [tid,p] of per){
+    const u=p.u; ctx.font=bubbleFont(fs);
     const lines=wrapText(u.tr||u.text,Math.min(w*0.42,460));
-    const bw=Math.max(...lines.map(l=>ctx.measureText(l).width))+2*pad, bh=lines.length*lh+2*pad-(lh-fs);
-    const [x1,y1,x2]=it.tr.box, cx=(x1+x2)/2*w, top=y1*h;
-    const bx=Math.min(Math.max(cx-bw/2,6),w-bw-6); let by=top-tail-bh-fs*1.7, below=false;
-    if(by<6){by=Math.min(top+fs*2.2+tail,h-bh-12); below=true;}
-    for(let k=0;k<8;k++){   // clear of the bubbles already placed
-      const o=placed.find(p=>bx<p.x+p.w+6&&p.x<bx+bw+6&&by<p.y+p.h+6&&p.y<by+bh+6); if(!o) break;
-      by=o.y-bh-8>=6?o.y-bh-8:o.y+o.h+8;}
-    by=Math.min(Math.max(by,6),h-bh-6);
-    placed.push({x:bx,y:by,w:bw,h:bh}); Object.assign(it,{lines,bx,by,bw,bh,cx,below});}
-  for(const it of order.reverse()){
-    const {u,lines,bx,by,bw,bh,cx,below}=it, tx=Math.min(Math.max(cx,bx+pad+tail),bx+bw-pad-tail);
-    ctx.font=`${u.final?'':'italic '}${fs}px ${FONT}`;
-    ctx.globalAlpha=u.final?Math.max(0,Math.min(1,(FINAL_MS-(now-u.t))/800)):0.94;
-    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.rect(bx,by,bw,bh);
-    if(below){ctx.moveTo(tx-tail*0.6,by); ctx.lineTo(tx,by-tail); ctx.lineTo(tx+tail*0.6,by);}
-    else{ctx.moveTo(tx+tail*0.6,by+bh); ctx.lineTo(tx,by+bh+tail); ctx.lineTo(tx-tail*0.6,by+bh);}
-    ctx.fill(); ctx.fillStyle=u.final?'#111':'#666'; ctx.textBaseline='top';
-    lines.forEach((l,i)=>ctx.fillText(l,bx+pad,by+pad+i*lh)); ctx.globalAlpha=1;}}
+    const tw=Math.max(...lines.map(l=>ctx.measureText(l).width)), th=fs+(lines.length-1)*lh;
+    const bw=tw+2*fs*0.95, bh=th+2*fs*0.7+(u.final?0:fs*0.6);   // a partial keeps room for its dots
+    const [x1,y1,x2]=p.tr.box, cx=(x1+x2)/2*w, top=y1*h;
+    const st=bubSim.get(tid)||{x:null,y:0,below:false};
+    const aboveY=top-fs*0.35-tail-bh;
+    st.below=st.below?aboveY<6+fs:aboveY<6;   // hysteresis: no flicker at the top edge
+    st.tipX=cx; st.tipY=st.below?top+fs*0.6:top-fs*0.35;
+    st.tgx=Math.min(Math.max(cx-bw/2,6),w-bw-6);
+    st.tgy=st.below?st.tipY+tail:st.tipY-tail-bh;
+    if(st.x==null){st.x=st.tgx; st.y=st.tgy;}   // a new bubble starts where it belongs
+    Object.assign(st,{u,lines,bw,bh});
+    bubSim.set(tid,st); items.push(st);}
+  for(const k of [...bubSim.keys()]) if(!per.has(k)) bubSim.delete(k);
+  // layout: start every body on its spot, then move overlapping pairs apart, each by half the overlap,
+  // along the axis where the overlap is smaller. Bubbles side by side are told apart by where their
+  // speakers stand, not where the bodies are now, so the order of two bubbles does not flip mid-slide.
+  const keep=st=>{   // stay in the picture, and on the tail's side of the tip (the tail is what reaches the head)
+    st.lx=Math.min(Math.max(st.lx,6),w-st.bw-6);
+    st.ly=Math.min(Math.max(st.ly,6),h-st.bh-6);
+    st.ly=st.below?Math.max(st.ly,st.tipY+4):Math.min(st.ly,st.tipY-4-st.bh);};
+  for(const st of items){st.lx=st.tgx; st.ly=st.tgy; keep(st);}
+  const m=fs*0.5;   // a small margin: bubbles keep a gap
+  for(let it=0;it<BUB.ITER;it++){let moved=false;
+    for(let i=0;i<items.length;i++) for(let j=i+1;j<items.length;j++){
+      const A=items[i], B=items[j];
+      const ox=Math.min(A.lx+A.bw,B.lx+B.bw)-Math.max(A.lx,B.lx)+m, oy=Math.min(A.ly+A.bh,B.ly+B.bh)-Math.max(A.ly,B.ly)+m;
+      if(ox<=0.5||oy<=0.5) continue; moved=true;
+      if(ox<oy){const s=(A.tipX<B.tipX||(A.tipX===B.tipX&&A.u.t<B.u.t))?-1:1; A.lx+=s*ox/2; B.lx-=s*ox/2;}
+      else     {const s=(A.tipY<B.tipY||(A.tipY===B.tipY&&A.u.t<B.u.t))?-1:1; A.ly+=s*oy/2; B.ly-=s*oy/2;}
+      keep(A); keep(B);}
+    if(!moved) break;}
+  // motion: each body eases towards its spot (exponential, frame-rate independent): fast at first, then settles
+  const dt=simT==null?0:Math.min(0.1,Math.max(0,(now-simT)/1000)); simT=now;
+  const a=1-Math.exp(-dt/BUB.TAU);
+  for(const st of items){
+    st.x+=(st.lx-st.x)*a; st.y+=(st.ly-st.y)*a;
+    if(Math.abs(st.lx-st.x)<0.3) st.x=st.lx; if(Math.abs(st.ly-st.y)<0.3) st.y=st.ly;
+    // the tail side is a hard rule: the body never crosses its own tip, even mid-slide
+    st.y=st.below?Math.max(st.y,st.tipY+4):Math.min(st.y,st.tipY-4-st.bh);}
+  // draw: oldest first, so the newest body is on top
+  const dpr=window.devicePixelRatio||1;
+  if(bub.width!==cv.width||bub.height!==cv.height){bub.width=cv.width; bub.height=cv.height;}
+  for(const st of items.sort((a,b)=>a.u.t-b.u.t)){
+    const {u,lines,bw,bh,x:bx,y:by,tipX,tipY}=st, P=bubblePath(bx,by,bw,bh,Math.min(bh/2,fs*1.05),tipX,tipY,fs);
+    const g=bub.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+    // the whole bubble at full strength on its own layer, then faded as one: no overlaps showing through
+    g.save(); g.shadowColor='rgba(0,0,0,.45)'; g.shadowBlur=fs*1.4; g.shadowOffsetY=fs*0.35;      // depth below
+    g.fillStyle='#fff'; g.fill(P); g.restore();
+    const gr=g.createLinearGradient(0,by,0,by+bh); gr.addColorStop(0,'#ffffff'); gr.addColorStop(0.55,'#f7f7fa'); gr.addColorStop(1,'#dfe1ea');
+    g.fillStyle=gr; g.fill(P);                                                                       // light from above
+    g.save(); g.clip(P);                               // inner shadow: a frame around the bubble whose shadow falls inside
+    const L=Math.min(bx,tipX)-fs*4, T=Math.min(by,tipY)-fs*4, R=Math.max(bx+bw,tipX)+fs*4, B=Math.max(by+bh,tipY)+fs*4;
+    const F=new Path2D(); F.rect(L,T,R-L,B-T); F.addPath(P);
+    g.shadowColor='rgba(30,30,60,.35)'; g.shadowBlur=fs*0.9; g.shadowOffsetY=-fs*0.3; g.fillStyle='#000'; g.fill(F,'evenodd');
+    g.shadowColor='rgba(255,255,255,.9)'; g.shadowBlur=fs*0.5; g.shadowOffsetY=fs*0.2; g.fill(F,'evenodd');   // a soft highlight at the top
+    g.restore();
+    g.lineJoin='round'; g.lineWidth=Math.max(1.5,fs*0.1); g.strokeStyle='#1a1a1f'; g.stroke(P);       // ink outline
+    g.font=bubbleFont(fs); g.fillStyle=u.final?'#141418':'#7a7a85'; g.textAlign='center'; g.textBaseline='middle';
+    lines.forEach((l,i)=>g.fillText(l,bx+bw/2,by+fs*0.7+fs/2+i*lh+fs*0.06));
+    if(!u.final){   // a partial: three dots that pulse under the text, so it reads as still being heard
+      const th=fs+(lines.length-1)*lh, dy=by+fs*0.7+th+fs*0.65;
+      for(let k=0;k<3;k++){g.globalAlpha=0.3+0.7*Math.max(0,Math.sin(now/160-k*1.1));
+        g.beginPath(); g.arc(bx+bw/2+(k-1)*fs*0.42,dy,fs*0.13,0,Math.PI*2); g.fill();}
+      g.globalAlpha=1;}
+    ctx.globalAlpha=u.final?Math.max(0,Math.min(1,(FINAL_MS-(now-u.t))/800)):1;
+    ctx.drawImage(bub,0,0,w,h); ctx.globalAlpha=1;}}
+const bub=document.createElement('canvas');
+// a rounded rectangle and its tail as one outline, clockwise. The tail leaves the top or bottom edge
+// (whichever faces the tip) as a short neck, waists in, and ends in a soft point on the tip. A tip far
+// to the side makes the tail longer and more slanted, which is how a stretched tail looks.
+function bubblePath(x,y,W,H,r,tipX,tipY,fs){
+  const bw2=Math.min(fs*0.8,(W-2*r)/2-1), below=tipY<y, e=below?y:y+H, s=below?-1:1;
+  const Lv=Math.max(4,Math.abs(tipY-e)), tx=Math.min(Math.max(tipX,x+r+bw2),x+W-r-bw2), P=new Path2D();
+  const ny=e+s*Lv*0.1, ty=tipY-s*Lv*0.55;   // the neck leaves the edge; the sides come in to the tip
+  P.moveTo(x+r,y);
+  if(below){P.lineTo(tx-bw2,y);
+    P.bezierCurveTo(tx-bw2*0.6,ny, tipX-bw2*0.2,ty, tipX,tipY);
+    P.bezierCurveTo(tipX+bw2*0.2,ty, tx+bw2*0.6,ny, tx+bw2,y);}
+  P.lineTo(x+W-r,y); P.arcTo(x+W,y,x+W,y+r,r); P.lineTo(x+W,y+H-r); P.arcTo(x+W,y+H,x+W-r,y+H,r);
+  if(!below){P.lineTo(tx+bw2,y+H);
+    P.bezierCurveTo(tx+bw2*0.6,ny, tipX+bw2*0.2,ty, tipX,tipY);
+    P.bezierCurveTo(tipX-bw2*0.2,ty, tx-bw2*0.6,ny, tx-bw2,y+H);}
+  P.lineTo(x+r,y+H); P.arcTo(x,y+H,x,y+H-r,r); P.lineTo(x,y+r); P.arcTo(x,y,x+r,y,r); P.closePath();
+  return P;}
+const bubbleFont=fs=>`700 ${fs}px "Comic Neue","Comic Sans MS",${FONT}`;
+document.fonts.load('700 16px "Comic Neue"').catch(()=>{});   // canvas text does not load a font by itself
 // ---- Whisper (transcriber.py via /speech?all): finals and partials of the deck mics, raw runs for the bench
 let lastAsr=-1e9;
 new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
@@ -1176,7 +1306,7 @@ for(const el of document.querySelectorAll('.keep')){
   el.addEventListener('input',()=>{localStorage.setItem('kit2026.'+el.id,el.value); rngShow(); buildSound();});}
 function rngShow(){$('sndOpV').textContent=Math.round(sndOp()*100)+'%'; $('sndThrV').textContent=$('sndThr').value;
   $('sndGamV').textContent=(+$('sndGam').value).toFixed(1); $('sndGlowV').textContent=+$('sndGlow').value?$('sndGlow').value+' s':'off';}
-$('sndReset').onclick=()=>{   // the sound display back to its defaults (the heatmap as Tim drew it)
+$('sndReset').onclick=()=>{   // the sound display back to its defaults
   for(const k of Object.keys(localStorage)) if(/^kit2026\.(snd|peakLine|showOnsets)/.test(k)&&k!=='kit2026.sndStyle') localStorage.removeItem(k);
   for(const el of document.querySelectorAll('#sndPal,#sndGam,#sndGlow,#sndBlend')) el.tagName==='SELECT'?el.selectedIndex=0:el.value=el.defaultValue;
   for(const id of ['sndHeight','sndSmooth','sndInBoxes','peakLine','showOnsets']) $(id).checked=$(id).defaultChecked;
@@ -1284,6 +1414,8 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                         self._send(200, "application/json", r.read())
                 except (urllib.error.URLError, OSError) as e:
                     self._send(503, "text/plain", ("transcriber: %s\n" % e).encode())
+            elif path.startswith("/fonts/") and path.endswith(".ttf"):
+                self._font(os.path.basename(path))
             elif path == "/settings":
                 if settings is None:
                     return self._send(503, "text/plain", b"no settings\n")
@@ -1335,6 +1467,20 @@ def make_http_handler(rx: CameraReceiver, sound=None,
             except (ValueError, OSError) as e:
                 return self._send(400, "text/plain", ("%s\n" % e).encode())
             self._send(200 if ok else 503, "application/json", json.dumps({"sent": ok}).encode())
+
+        def _font(self, name):
+            """The bubble font (fonts/ next to this file), so the page needs no internet."""
+            try:
+                with open(os.path.join(FONT_DIR, name), "rb") as f:
+                    body = f.read()
+            except OSError:
+                return self._send(404, "text/plain", b"not found\n")
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
 
         def _detections_sse(self):
             """Server-sent events: one JSON object per inference result."""

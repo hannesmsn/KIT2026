@@ -20,6 +20,7 @@ camera ─► Pi: rpicam-vid (hardware H.264) ─► camera_sender.py ══Wi-F
 | `jetson/camera_receiver.py` | Jetson (`~/kit2026`) | Accepts the Pi and decodes frames. Feeds the detector. Serves the browser view, the detections and the H.264 relay. |
 | `jetson/detector.py` | Jetson (`~/kit2026`) | YOLO with TensorRT. Builds the GPU engine from the ONNX on first use and decodes the boxes. No PyTorch or OpenCV needed. |
 | `jetson/sound_overlay.py` | Jetson (`~/kit2026`) | Turns the mics' direction data into a heatmap over the picture (see [Sound heatmap](#sound-heatmap-over-the-picture)). `python3 sound_overlay.py` prints the camera model's view angles. |
+| `jetson/fonts/` | Jetson (`~/kit2026/fonts`) | Comic Neue Bold, the speech bubbles' font (SIL Open Font License, `OFL.txt`). The receiver serves it at `/fonts/`, so the page needs no internet. |
 | `systemd/*.service` | both | `kit2026-camera-sender` / `kit2026-camera-receiver`, enabled at boot, restart on failure. |
 | `deploy.sh` | laptop (Git Bash) | Copies the files over `ssh pi` / `ssh jetson` and restarts the services. |
 
@@ -61,7 +62,7 @@ The browser view draws where sounds come from on top of the video:
     - This holds when two people talk at once. Going by the heat would give both sentences to the louder person, and the heat window would also miss, because the shared Whisper queue delays one stream's results.
   - **No bearing** (laptop input, an older transcriber): a sentence belongs to the person with the most heat while it was spoken (the window comes from the event's `audio_s` and `infer_ms`). If nobody was hot then, it goes to the last person marked as the sound source in the past 6 s.
   - **Corrections:** a final that comes again with `"revised"` (the transcriber cut out a sentence of the other talker) replaces its bubble and transcript line in place. One with `"retracted"` removes them.
-  - When a second person talks, the first bubble stays on the first person and a new one opens on the second. Each person shows their newest sentence. Bubbles that would overlap are stacked.
+  - When a second person talks, the first bubble stays on the first person and a new one opens on the second. Each person shows their newest sentence. A bubble's body floats above its speaker's head and its tail stays on that head, stretching when the body has to move aside. Bubbles that would overlap are moved aside just far enough, and every body slides smoothly to its spot and stops (an exponential ease, no springs, so nothing bounces or wobbles).
   - A bubble is hidden while its person is out of view for more than 1 s, and comes back if the same track is picked up again.
   - **Direction filter for Whisper** (switch: "Only the speaker's direction" in the bench; default on, `--speech-filter on|off`).
     - While a speaking person is in view, the receiver sends their bearing 5 times a second to `doa_live --speech-filter 5901`. The sector is their box width plus 10° on each side, at least ±15°, at any height up to 40°.
