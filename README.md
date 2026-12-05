@@ -68,6 +68,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 |---|---|
 | `software/servo/` | **The servo code: use it for everything servo-related.** `sts3215.py` spins the STS3215 and reads its angle with precise (~0.1 ms) timestamps, on the Jetson's UART or over USB. `python3 sts3215.py` opens a live console. See `software/servo/README.md`. |
 | `software/comms/` | Pi → Jetson camera streaming and YOLO on the Jetson, with a browser view at http://192.168.55.1:8080/. See `software/comms/README.md`. |
+| `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The stream runs the ADC at up to 500 kS/s (432 kS/s for 3 × 48 kHz), so the channels are sampled 2.3 µs apart, averages 3 conversions per sample, and sends ~0.8 ms chunks with sample-exact timestamps. The only firmware the tools below use. |
 | `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py` and `doa_compare.py` (direction finding), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
 | `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |

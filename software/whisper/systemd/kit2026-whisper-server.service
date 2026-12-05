@@ -1,0 +1,17 @@
+[Unit]
+Description=KIT2026 whisper.cpp server (Whisper model on the GPU, 127.0.0.1:8178)
+After=network.target
+
+[Service]
+User=tim
+WorkingDirectory=/home/tim/kit2026/whisper
+# small = multilingual (en/de); swap for models/ggml-base.en.bin if the GPU is short of time
+ExecStart=/home/tim/kit2026/whisper/whisper.cpp/build/bin/whisper-server \
+  -m /home/tim/kit2026/whisper/models/ggml-small.bin \
+  --host 127.0.0.1 --port 8178 -t 4 -nlp -fa \
+  --vad -vm /home/tim/kit2026/whisper/models/ggml-silero-v6.2.0.bin
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
