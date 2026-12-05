@@ -33,7 +33,8 @@ With the Jetson on USB-C:
 
 ## YOLO detections
 
-The receiver loads `~/kit2026/models/yolo26n.onnx` on the Jetson; `--model` picks another file and `--conf` sets the confidence threshold.
+The service loads `~/kit2026/models/yolo26s.onnx` on the Jetson (set with `--model` in `systemd/kit2026-camera-receiver.service`); without `--model` the receiver falls back to `yolo26n.onnx`. `--conf` sets the confidence threshold.
+- **Why `s`:** since 2026-12-05 the service runs YOLO26s instead of YOLO26n: more accurate, slower per frame. Both ONNX files and their engines stay in `~/kit2026/models/`, so switching back is just the `--model` path.
 - **First start:** it builds a TensorRT FP16 engine, which takes several minutes. The engine is cached next to the ONNX file as `*.trt10.3.0.fp16.engine`.
 - **While running:** the detector always works on the newest frame. It never queues, so detections never lag behind the video.
 

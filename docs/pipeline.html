@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound mapper pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering bench sheet, plain and exact; every box is a real part or a real step.
+   IDEA: a wiring-and-dataflow schematic split along the slip line: what spins, what stands still.
+   PICTURE: one wide schematic; the mint zone is the rotating deck, the white zone the base and Jetson.
+   COLOUR and TYPE: monochrome plus mint, matching the physics page. Space Grotesk 700 + Inter.
+   LAYOUT: title and key figures on a mint band, the schematic full width, then the stage notes in two columns. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#000000);--ink:light-dark(#0b0b0b,#e9fff1);--mute:light-dark(#555,#9fc7b0);
+--field:light-dark(#b8f5d0,#0d2419);--fieldink:light-dark(#0b0b0b,#b8f5d0);--line:light-dark(#d6d6d6,#24382d);--deck:light-dark(#e3fbec,#0a1d14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;line-height:1.05;text-wrap:balance;margin:0 0 .5em}
+h1{font-size:clamp(32px,4.4vw,50px)}h2{font-size:clamp(24px,2.6vw,32px)}h3{font-size:18px;margin-top:1.4em}
+p{max-width:68ch;margin:0 0 1em}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.head{background:var(--field);color:var(--fieldink)}
+.head .wrap{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end}
+.lead{font-size:17px;margin:0}
+.kf{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 18px}
+.kf div{border-top:1.5px solid currentColor;padding-top:6px}
+.kf b{display:block;font:700 clamp(20px,2.2vw,26px)/1.1 "Space Grotesk",sans-serif;white-space:nowrap}
+.kf span{font-size:13px}
+.figband{padding:clamp(20px,3vw,40px) max(3vw,12px) 8px}
+.scroll{overflow-x:auto}
+.scroll svg{display:block;width:100%;min-width:940px;max-width:1240px;height:auto;margin:0 auto}
+figcaption{font-size:14px;color:var(--mute);max-width:1240px;margin:10px auto 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14px;max-width:1240px;margin:12px auto 0}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,64px)}
+ol,ul{margin:0;padding-left:1.3em}li{margin:0 0 .7em;max-width:68ch}li b{font-weight:600}
+code{font-size:.92em;overflow-wrap:anywhere}
+.note{font-size:14px;color:var(--mute)}
+@media(max-width:900px){.head .wrap,.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.kf{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head>
+<body>
+
+<header class="band head"><div class="wrap">
+  <div>
+    <h1>Audio and angle meet on one clock, then the Jetson builds the map</h1>
+    <p class="lead">The deck samples and stamps; the base turns it, reads its angle and does all the thinking. Steps 1 to 6 run on the Jetson's CPU; only the ML layers need the GPU.</p>
+  </div>
+  <div class="kf">
+    <div><b>3 × 48 kHz</b><span>one ADC, one clock</span></div>
+    <div><b>2.3 Mbit/s</b><span>raw audio, Feather → Pi</span></div>
+    <div><b>21 ms</b><span>frame of 1024 samples</span></div>
+    <div><b>100–200 Hz</b><span>servo angle polling</span></div>
+    <div><b>360 bins</b><span>1° direction map</span></div>
+    <div><b>1.1°</b><span>deck turn per frame at 50°/s</span></div>
+  </div>
+</div></header>
+
+<section class="figband">
+  <figure style="margin:0">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 760" role="img" aria-label="Pipeline schematic. On the rotating deck, three mics feed the Feather's ADC, which streams to the Pi 4; the camera also feeds the Pi; a power bank powers them. The Pi sends audio and frames over Wi-Fi to the Jetson. On the Jetson, audio goes through receive, clean, GCC-PHAT, SRP-PHAT and the room map; a timeline built from the servo angle and a camera marker gives the angle for each frame and each panorama strip; panorama and ML layers feed the display UI on the touch display. The servo on the base turns the deck.">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+    </defs>
+    <!-- zones -->
+    <rect x="10" y="10" width="320" height="740" rx="16" fill="var(--deck)" stroke="currentColor" stroke-opacity=".35"/>
+    <rect x="370" y="10" width="820" height="740" rx="16" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+    <rect x="572" y="54" width="612" height="500" rx="12" fill="currentColor" fill-opacity=".035" stroke="currentColor" stroke-width="1.5"/>
+    <g font-family="Space Grotesk,Inter,sans-serif" font-weight="700" font-size="17" fill="currentColor">
+      <text x="28" y="40">Rotating deck</text><text x="388" y="40">Stationary base</text><text x="590" y="82" font-size="15">Jetson Orin Nano Super</text>
+    </g>
+
+    <!-- boxes -->
+    <g fill="var(--bg)" stroke="currentColor" stroke-width="1.5">
+      <rect x="60" y="64" width="220" height="64" rx="10"/>
+      <rect x="60" y="190" width="220" height="80" rx="10"/>
+      <rect x="60" y="340" width="220" height="80" rx="10"/>
+      <rect x="60" y="490" width="220" height="64" rx="10" stroke-dasharray="6 4"/>
+      <rect x="60" y="640" width="220" height="64" rx="10"/>
+      <rect x="400" y="650" width="140" height="70" rx="10"/>
+      <rect x="590" y="96" width="130" height="64" rx="10"/><rect x="742" y="96" width="130" height="64" rx="10"/>
+      <rect x="894" y="96" width="130" height="64" rx="10"/><rect x="1046" y="96" width="130" height="64" rx="10"/>
+      <rect x="1046" y="216" width="130" height="64" rx="10"/>
+      <rect x="894" y="336" width="130" height="64" rx="10"/>
+      <rect x="590" y="456" width="130" height="64" rx="10"/>
+      <rect x="742" y="456" width="282" height="64" rx="10"/>
+      <rect x="1046" y="456" width="130" height="64" rx="10" fill="var(--field)"/>
+      <rect x="1046" y="650" width="130" height="64" rx="10"/>
+    </g>
+
+    <!-- box text -->
+    <g fill="currentColor" font-family="Inter,sans-serif" text-anchor="middle">
+      <g font-size="14" font-weight="600">
+        <text x="170" y="91">3 × SEN0487 mics</text><text x="170" y="216">Feather RP2350</text><text x="170" y="366">Raspberry Pi 4</text>
+        <text x="170" y="517">Joy-IT camera</text><text x="170" y="667">USB power bank</text><text x="470" y="678">STS3215 servo</text>
+        <text x="655" y="122">1 Receive</text><text x="807" y="122">2 Clean frame</text><text x="959" y="122">3 GCC-PHAT</text><text x="1111" y="122">4 SRP-PHAT</text>
+        <text x="1111" y="242">5 Room map</text><text x="959" y="362">Timeline</text><text x="655" y="482">6 Panorama</text>
+        <text x="883" y="482">7 ML layers</text><text x="1111" y="482">8 Display UI</text><text x="1111" y="676">7″ touch display</text>
+      </g>
+      <g font-size="12">
+        <text x="170" y="110">r 70 mm, 120° apart</text>
+        <text x="170" y="235">one ADC, 3 × 48 kHz</text><text x="170" y="252">timer + DMA, framed blocks</text>
+        <text x="170" y="385">stamps blocks and frames</text><text x="170" y="402">monotonic_ns, TCP out</text>
+        <text x="170" y="536">IMX219 120°, 1640 × 1232</text>
+        <text x="170" y="686">5 V ≈ 3 A at the hub</text>
+        <text x="470" y="697">speed mode 45–60°/s</text><text x="470" y="712">encoder 0.088°</text>
+        <text x="655" y="140">resync on 0xA5A5</text><text x="655" y="154">flag seq gaps</text>
+        <text x="807" y="140">DC, skew fix</text><text x="807" y="154">band-pass 0.3–6 kHz</text>
+        <text x="959" y="140">3 pairs, whitened</text><text x="959" y="154">− servo template</text>
+        <text x="1111" y="140">360 × 1° bins</text><text x="1111" y="154">in deck frame</text>
+        <text x="1111" y="260">rotate by α, add</text><text x="1111" y="274">peaks, Kalman</text>
+        <text x="959" y="380">chrony + servo fit</text><text x="959" y="394">α at frame midpoint</text>
+        <text x="655" y="500">strip placed at α</text><text x="655" y="514">ArUco marker</text>
+        <text x="883" y="500">YOLO on panorama</text><text x="883" y="514">PANNs + Whisper on mic 1 audio</text>
+        <text x="1111" y="500">heat strip on</text><text x="1111" y="514">panorama, labels</text>
+        <text x="1111" y="695">HDMI, on the base</text>
+      </g>
+    </g>
+
+    <!-- links -->
+    <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#a)">
+      <line x1="170" y1="128" x2="170" y2="188"/>
+      <line x1="170" y1="270" x2="170" y2="338"/>
+      <line x1="170" y1="490" x2="170" y2="422" stroke-dasharray="6 4"/>
+      <path d="M60 672 H40 V380 H58" stroke-width="1.2" stroke-opacity=".7"/>
+      <path d="M280 380 H560 V128 H588"/>
+      <path d="M560 380 V488 H588" stroke-dasharray="6 4"/>
+      <line x1="720" y1="128" x2="740" y2="128"/><line x1="872" y1="128" x2="892" y2="128"/><line x1="1024" y1="128" x2="1044" y2="128"/>
+      <line x1="1111" y1="160" x2="1111" y2="214"/>
+      <path d="M959 336 V248 H1044"/>
+      <path d="M959 400 V428 H690 V454"/>
+      <path d="M630 456 V368 H892"/>
+      <line x1="720" y1="488" x2="740" y2="488"/>
+      <line x1="1024" y1="488" x2="1044" y2="488"/>
+      <line x1="1111" y1="280" x2="1111" y2="454"/>
+      <line x1="1111" y1="520" x2="1111" y2="648"/>
+      <path d="M540 685 H1035 V368 H1026" stroke-dasharray="6 4"/>
+      <line x1="400" y1="685" x2="332" y2="685" stroke-width="3"/>
+    </g>
+
+    <!-- link labels -->
+    <g fill="currentColor" font-family="Inter,sans-serif" font-size="12" paint-order="stroke" stroke="var(--bg)" stroke-width="5" stroke-linejoin="round">
+      <text x="180" y="163">analog</text>
+      <text x="180" y="300">USB serial</text><text x="180" y="315">288 kB/s</text>
+      <text x="180" y="460">15-pin ribbon</text>
+      <text x="34" y="530" transform="rotate(-90 34 530)" text-anchor="middle">5 V to Pi → Feather → mics</text>
+      <text x="440" y="370" text-anchor="middle" font-weight="600">Wi-Fi, Jetson hotspot</text>
+      <text x="440" y="400" text-anchor="middle">chrony: Jetson is time server</text>
+      <text x="552" y="250" text-anchor="end">audio</text><text x="552" y="448" text-anchor="end">frames</text>
+      <text x="1102" y="192" text-anchor="end">map per frame</text>
+      <text x="966" y="300">α(t)</text>
+      <text x="640" y="358">marker, once per turn</text>
+      <text x="800" y="422">α per strip</text>
+            <text x="1120" y="372">peaks</text>
+      <text x="1120" y="590">HDMI</text>
+      <text x="700" y="675">angle readings, speed commands (bus adapter)</text>
+      <text x="366" y="676" text-anchor="middle">turns</text><text x="366" y="705" text-anchor="middle">deck</text>
+    </g>
+  </svg>
+  </div>
+  <div class="legend">
+    <span><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="2"/></svg>part held, link planned</span>
+    <span><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg>needs a part not on the team's parts list yet (camera, servo bus adapter)</span>
+    <span><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="3" fill="var(--deck)" stroke="currentColor" stroke-opacity=".5"/></svg>spins with the deck</span>
+  </div>
+  <figcaption>Only Wi-Fi crosses from the spinning deck to the base, so no slip ring is needed. Wider than your screen? Scroll the schematic sideways.</figcaption>
+  </figure>
+</section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>On the deck</h2>
+    <ul>
+      <li><b>Mics.</b> Three SEN0487 analog MEMS mics (100 Hz–8 kHz, gain 66) at 90°, 210° and 330° on a 70 mm radius, 34 mm above the deck so nothing shadows them.</li>
+      <li><b>Feather RP2350.</b> Its single 12-bit ADC scans A0–A2 round-robin at 48 kHz per channel (144 ksps total) on a hardware timer with DMA, so all three channels share one clock. It sends blocks of <code>0xA5A5</code>, a uint32 sequence number, then 256 × 3 uint16 samples.</li>
+      <li><b>Raspberry Pi 4.</b> It reads the serial stream in large chunks, stamps each block with <code>time.monotonic_ns()</code> and forwards it over TCP. Camera frames carry Picamera2's <code>SensorTimestamp</code> on the same clock (check this once), so audio and video share a timeline before anything crosses Wi-Fi.</li>
+      <li><b>Camera.</b> Joy-IT IMX219 120°, binned 1640 × 1232 mode, with exposure, gain and white balance locked after the first frame. Keep exposure short: 5 ms smears about 0.3° at 60°/s.</li>
+      <li><b>Power.</b> The power bank at the hub must hold 5 V at about 3 A. It powers the Pi, which powers the Feather and the mics. The servo has its own supply on the base.</li>
+    </ul>
+    <h2 style="margin-top:1.2em">On the base</h2>
+    <ul>
+      <li><b>STS3215 servo.</b> Turns the deck in closed-loop speed mode at 45–60°/s to start, reversing every turn so any leftover timing offset cancels; step-and-stop in position mode is the fallback. Its 12-bit magnetic encoder (0.088°) is the angle sensor.</li>
+      <li><b>Angle readings.</b> The Jetson polls position at 100–200 Hz and stamps each reading at the midpoint of its request–reply round trip.</li>
+      <li><b>Network.</b> The Jetson runs its own hotspot (no separate router) and is the chrony time server, so Pi timestamps map onto Jetson time.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>On the Jetson, per frame</h2>
+    <ol>
+      <li><b>Receive.</b> Parse the TCP audio blocks, resync on the magic word, and use the sequence number to flag dropped blocks.</li>
+      <li><b>Clean frame.</b> Cut 1024-sample frames (21 ms). Remove the DC offset (the mics idle at 0.66 VCC). Multiply channel j's spectrum by e<sup>−i2πf·j·Δ</sup> with Δ = 6.9 µs to undo the round-robin skew. Band-pass 300–6000 Hz.</li>
+      <li><b>GCC-PHAT.</b> For each pair, X₁·X₂* / |X₁||X₂|, then inverse FFT; a parabola through the peak gives sub-sample delay. Subtract the servo background template (10 s recorded at operating speed with the room quiet).</li>
+      <li><b>SRP-PHAT.</b> For each of 360 directions, add up the three pairs' GCC values at the delays that direction would produce. The result is a map in the deck's own frame.</li>
+      <li><b>Room map.</b> Shift the map by the frame's angle α (<code>np.roll</code>) and add it to the room map with exponential decay. Pick peaks and track each source with a simple Kalman filter.</li>
+      <li><b>Panorama.</b> Write the central vertical strip of each camera frame at its encoder angle; it refreshes once per turn. Detect the fixed LED or ArUco marker to anchor the angle to the Pi's clock.</li>
+      <li><b>ML layers.</b> YOLO (n or s, TensorRT) on the panorama ties sound peaks to objects; PANNs or YAMNet labels the sound; Whisper transcribes speech. Pick two or three: the 8 GB memory is shared by CPU and GPU.</li>
+      <li><b>Display UI.</b> Radar-sweep panorama with a heat strip that updates every frame, class labels on peaks and speech bubbles at the speaker's bearing, on the 7″ touch display.</li>
+    </ol>
+    <h3>Timeline</h3>
+    <p>Chrony maps Pi time to Jetson time. A smooth curve fitted through the servo readings, corrected by the marker once per turn, gives α at each audio frame's midpoint and each panorama strip. One-time calibration: play noise from a phone at a known bearing and store the offset between the encoder's zero and mic 1.</p>
+    <p class="note">Faster than about 1.5 rev/s, steps 3–4 switch to per-frame predicted delays or the motion-following beamformer on the GPU.</p>
+  </div>
+</div>
+<div class="wrap"><p class="note" style="margin-top:24px">From the architecture and Jetson-pipeline sections of “Software pipeline research.md”, with the Version A rig's 70 mm mic radius. The Version A README describes step-by-step turning; the pipeline is the same, only how frames get their angle changes.</p></div>
+</section>
+</body>
+</html>

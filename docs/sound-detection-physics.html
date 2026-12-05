@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound detection physics</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical lab explainer, every number is for the real rig.
+   IDEA: a bench sheet beside an oscilloscope: the wave, the delays, the map.
+   PICTURE: top view of the spinning deck, a clap front sweeping the three mics, path differences drawn.
+   COLOUR and TYPE: monochrome plus mint field; three pair hues only where they carry meaning. Space Grotesk + Inter.
+   LAYOUT: mint field with title and live delays beside the large diagram; then signature, map, chain, limits. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#000000);--ink:light-dark(#0b0b0b,#e9fff1);--mute:light-dark(#555,#9fc7b0);
+--field:light-dark(#b8f5d0,#0d2419);--fieldink:light-dark(#0b0b0b,#b8f5d0);--line:light-dark(#d6d6d6,#24382d);
+--p1:light-dark(#d9480f,#ff8a50);--p2:light-dark(#1c6fd6,#62adff);--p3:light-dark(#9c36b5,#d68af0);--mint:#b8f5d0}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;line-height:1.05;text-wrap:balance;margin:0 0 .5em}
+h1{font-size:clamp(32px,4.4vw,50px)}h2{font-size:clamp(24px,2.6vw,32px)}
+p{max-width:68ch;margin:0 0 1em}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"t f" "c f";min-height:min(92vh,760px)}
+.ht{grid-area:t;background:var(--field);color:var(--fieldink);padding:clamp(28px,4vw,56px) max(4vw,16px) 12px}
+.hc{grid-area:c;background:var(--field);color:var(--fieldink);padding:0 max(4vw,16px) clamp(28px,4vw,56px)}
+.hf{grid-area:f;display:flex;align-items:center;justify-content:center;padding:16px}
+.hf svg{width:100%;max-width:660px;height:auto;touch-action:none;cursor:grab}
+.lead{font-size:17px}
+.ctl{display:grid;grid-template-columns:auto minmax(0,1fr) 4.5em;gap:8px 12px;align-items:center;margin:8px 0 18px}
+.ctl output{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+input[type=range]{width:100%;height:44px;accent-color:currentColor}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:22px;border:1.5px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.hc button[aria-pressed=true]{background:var(--fieldink);color:var(--field)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--p2);outline-offset:2px}
+.rows{display:grid;gap:10px;margin-top:6px}
+.row{display:grid;grid-template-columns:5.2em minmax(0,1fr) auto;gap:10px;align-items:center;font-variant-numeric:tabular-nums}
+.row b{font-weight:600}.row span.v{white-space:nowrap;text-align:right}
+.bar{position:relative;height:12px;border-radius:6px;background:color-mix(in srgb,currentColor 12%,transparent)}
+.bar i{position:absolute;top:0;bottom:0;border-radius:6px}
+.bar::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1.5px;background:currentColor;opacity:.5}
+.small{font-size:14px;color:inherit;opacity:.8}
+.two{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);align-items:start}
+figure{margin:0}figcaption{font-size:14px;color:var(--mute);margin-top:8px;max-width:68ch}
+.fig{position:relative;min-height:340px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.sq{aspect-ratio:1;min-height:0}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;margin-bottom:8px}
+.key span::before{content:"";display:inline-block;width:18px;height:3px;border-radius:2px;background:var(--c);vertical-align:middle;margin-right:6px}
+.seg{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.chain{border-top:1px solid var(--line)}
+.chain svg{display:block;width:100%;min-width:760px;height:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+th{font-weight:600;font-size:14px;color:var(--mute)}
+td.f{font-family:"Space Grotesk",sans-serif;white-space:nowrap}td.n{font-variant-numeric:tabular-nums}
+.note{font-size:14px;color:var(--mute);margin-top:18px}
+pre,.scroll{overflow-x:auto}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "f" "c";min-height:0}.hf{background:var(--bg)}.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+
+<header class="hero">
+  <div class="ht">
+    <h1>One clap reaches three microphones at three different times</h1>
+    <p class="lead">The wheel measures those tiny gaps, a few hundred microseconds at most, and turns them into a bearing. Drag the source around the deck, or let the deck spin.</p>
+  </div>
+  <div class="hf">
+    <svg id="top" viewBox="0 0 560 560" role="img" aria-label="Top view of the rig: a plane wavefront from the source passes the three microphones one after another; dashed lines show each mic's extra path."></svg>
+  </div>
+  <div class="hc">
+    <div class="ctl">
+      <label for="th">Source bearing</label><input id="th" type="range" min="0" max="359" value="35"><output id="thv">35°</output>
+      <label for="al">Deck angle</label><input id="al" type="range" min="0" max="359" value="0"><output id="alv">0°</output>
+    </div>
+    <button id="spin" aria-pressed="true">Spinning at 50°/s</button>
+    <div class="rows" aria-live="off">
+      <div class="row"><b style="color:var(--p1)">M1 → M2</b><div class="bar"><i id="b0" style="background:var(--p1)"></i></div><span class="v" id="r0"></span></div>
+      <div class="row"><b style="color:var(--p2)">M2 → M3</b><div class="bar"><i id="b1" style="background:var(--p2)"></i></div><span class="v" id="r1"></span></div>
+      <div class="row"><b style="color:var(--p3)">M3 → M1</b><div class="bar"><i id="b2" style="background:var(--p3)"></i></div><span class="v" id="r2"></span></div>
+    </div>
+    <p class="small" style="margin-top:12px">Delay from the first mic of each pair to the second; full bar = ±353 µs, the most a 121 mm pair can show. The clap front is slowed about 5000× so you can see it.</p>
+  </div>
+</header>
+
+<section class="band"><div class="wrap two">
+  <figure>
+    <h2>As the deck turns, each pair's delay traces a sine wave</h2>
+    <div class="key"><span style="--c:var(--p1)">M1 → M2</span><span style="--c:var(--p2)">M2 → M3</span><span style="--c:var(--p3)">M3 → M1</span></div>
+    <div class="fig"><svg id="sin" role="img" aria-label="Delay in samples against deck angle over one turn: three sinusoids 120 degrees apart whose phase is set by the source bearing."></svg></div>
+    <figcaption>τ = d·sin θ / c for each pair, at 48 kHz. The phase of the three curves is the source bearing, so a fixed source draws the same waves every turn. A pair is sharpest where its curve crosses zero (source broadside) and blurriest at the peaks (source along the pair's axis); rotation gives every pair its sharp moments.</figcaption>
+  </figure>
+  <figure>
+    <h2>Three pairs vote on every direction</h2>
+    <div class="seg" role="group" aria-label="Signal">
+      <button data-s="clap" aria-pressed="true">Clap</button><button data-s="1000" aria-pressed="false">1 kHz tone</button><button data-s="3000" aria-pressed="false">3 kHz tone</button>
+    </div>
+    <div class="fig sq"><svg id="pol" role="img" aria-label="Polar SRP-PHAT map in room coordinates: the thin line is this frame, the filled shape is the map accumulated while the deck turns."></svg></div>
+    <figcaption>SRP-PHAT: for each of 360 directions, add up each pair's correlation at the delay that direction would cause. Thin line: this frame. Filled: the map averaged as the deck turns. A 3 kHz tone is above the 1.41 kHz aliasing limit, so one frame shows ghost peaks; they move with the deck and wash out, while the true bearing stays put.</figcaption>
+  </figure>
+</div></section>
+
+<section class="band chain"><div class="wrap">
+  <h2>From air pressure to a room map</h2>
+  <div class="scroll">
+  <svg viewBox="0 0 1100 210" role="img" aria-label="Signal chain: three mics feed one ADC clock, frames are tagged with the encoder angle, GCC-PHAT gives one lag per pair, SRP-PHAT gives a 360-bin map, which is rotated by the deck angle and accumulated.">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <g fill="none" stroke="currentColor" stroke-width="1.5">
+      <rect x="10" y="60" width="140" height="70" rx="10"/><rect x="200" y="60" width="150" height="70" rx="10"/><rect x="400" y="60" width="150" height="70" rx="10"/>
+      <rect x="600" y="60" width="150" height="70" rx="10"/><rect x="800" y="60" width="130" height="70" rx="10"/><rect x="980" y="60" width="110" height="70" rx="10" fill="var(--mint)" fill-opacity=".55"/>
+      <g marker-end="url(#ar)"><line x1="150" y1="95" x2="198" y2="95"/><line x1="350" y1="95" x2="398" y2="95"/><line x1="550" y1="95" x2="598" y2="95"/><line x1="750" y1="95" x2="798" y2="95"/><line x1="930" y1="95" x2="978" y2="95"/></g>
+      <path d="M475 168 V185 H865 V132" stroke-dasharray="4 4" marker-end="url(#ar)"/>
+    </g>
+    <g fill="currentColor" font-family="Inter,sans-serif" font-size="14" text-anchor="middle">
+      <text x="80" y="91" font-weight="600">3 × SEN0487</text><text x="80" y="111" font-size="12">analog, 0.1–8 kHz</text>
+      <text x="275" y="91" font-weight="600">Feather ADC</text><text x="275" y="111" font-size="12">one clock, 3 × 48 kHz</text>
+      <text x="475" y="91" font-weight="600">Frames</text><text x="475" y="111" font-size="12">1024 samples, 21 ms</text>
+      <text x="675" y="91" font-weight="600">GCC-PHAT</text><text x="675" y="111" font-size="12">one lag per pair</text>
+      <text x="865" y="91" font-weight="600">SRP-PHAT</text><text x="865" y="111" font-size="12">360-bin map</text>
+      <text x="1035" y="91" font-weight="600">Room map</text><text x="1035" y="111" font-size="12">rotate by α, add</text>
+      <g font-size="12"><text x="174" y="48">voltage</text><text x="374" y="48">samples</text><text x="574" y="48">FFT, whiten</text><text x="774" y="48">3 lags</text><text x="955" y="48">platform frame</text></g>
+      <text x="475" y="160" font-size="12">STS3215 encoder angle α</text><text x="670" y="202" font-size="12">tags every frame with its midpoint angle</text>
+    </g>
+  </svg>
+  </div>
+  <p class="note">GCC-PHAT divides the cross-spectrum X₁·X₂* by its magnitude, so loudness drops out and every frequency votes equally on the delay. Fit a parabola through the correlation peak for sub-sample timing. Correct the 6.9 µs round-robin channel skew (⅓ sample) in the spectrum first; left in, it is a 1–2° bias that turns with the deck.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>What sets the limits on this rig</h2>
+  <table class="stack">
+    <thead><tr><th>Effect</th><th>Formula</th><th>On this rig</th><th>What it means</th></tr></thead>
+    <tbody>
+      <tr><td>Arrival delay</td><td class="f">τ = d·sin θ / c</td><td class="n">±353 µs = ±17 samples; 1 sample = 7.1 mm of path ≈ 3.4° at broadside</td><td>Sub-sample peak fitting matters more than a faster ADC.</td></tr>
+      <tr><td>Spatial aliasing</td><td class="f">f &lt; c / 2d</td><td class="n">1.41 kHz</td><td>Pure tones above it give ghost bearings. Broadband sounds (speech, claps) still give one true peak, and rotation washes out the rest.</td></tr>
+      <tr><td>Doppler</td><td class="f">f′ ≈ f(1 + v·cos θ / c)</td><td class="n">±0.18 Hz on 1 kHz at 50°/s; ±1.3 Hz at 1 rev/s</td><td>Far below one 23 Hz FFT bin: ignore it at these speeds.</td></tr>
+      <tr><td>Turn during a frame</td><td class="f">ΔΘ = Ω·T</td><td class="n">1.1° at 50°/s with 21 ms frames</td><td>The real motion error. Tag each frame with its midpoint angle; use shorter frames if you spin faster.</td></tr>
+      <tr><td>Close sources</td><td class="f">≈ (r/2) / R</td><td class="n">1.3° at 1.5 m, 4° at 0.5 m</td><td>Each pair sees from its own midpoint, so a near source looks slightly different to each.</td></tr>
+      <tr><td>Plane-wave range</td><td class="f">R &gt; 2d² / λ</td><td class="n">0.09 m at 1 kHz, 0.34 m at 4 kHz</td><td>Beyond about 0.35 m the straight-wavefront model holds for speech.</td></tr>
+      <tr><td>Separating two sources</td><td class="f">≈ λ / D</td><td class="n">≈ 70° at 2 kHz (D = 140 mm)</td><td>Two nearby sources merge; one source can still be placed to a few degrees. Spinning does not widen D.</td></tr>
+      <tr><td>Up vs down</td><td class="f">coplanar mics</td><td class="n">mirror fold</td><td>A flat deck cannot tell above from below its plane, which is harmless for room azimuth.</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Version A rig: mics at 90°, 210° and 330° on a 70 mm radius (d = r√3 = 121 mm, from <code>MIC_RADIUS</code> in rig.py), c = 343 m/s, 48 kHz per channel. Formulas from “Software pipeline research.md”, whose own tables assume a 15 cm radius; the values here are recomputed for 70 mm.</p>
+</div></section>
+
+<script>
+{
+const C=343,FS=48000,R=0.070,PHI=[90,210,330],PAIRS=[[0,1],[1,2],[2,0]],D=Math.PI/180;
+const MAXT=R*Math.sqrt(3)/C,PX=120/70; // px per mm on the top view
+const $=id=>document.getElementById(id);
+const top=$('top'),sin=$('sin'),pol=$('pol'),th=$('th'),al=$('al'),spinB=$('spin');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let theta=35,alpha=0,spin=!reduce,sig='clap',last=performance.now(),phase=0;
+const acc=new Float32Array(360);
+const arr=(a,t,m)=>-(R/C)*Math.cos((a+PHI[m]-t)*D);           // arrival time vs hub, s
+const dl=(a,t,p)=>arr(a,t,PAIRS[p][1])-arr(a,t,PAIRS[p][0]);   // pair delay, s
+const sinc=x=>x===0?1:Math.sin(Math.PI*x)/(Math.PI*x);
+const g=dt=>{if(sig==='clap'){const f1=300,f2=6000;return(f2*sinc(2*f2*dt)-f1*sinc(2*f1*dt))/(f2-f1)}return Math.cos(2*Math.PI*+sig*dt)};
+const col=i=>getComputedStyle(document.documentElement).getPropertyValue('--p'+(i+1));
+spinB.setAttribute('aria-pressed',spin);spinB.textContent=spin?'Spinning at 50°/s':'Spin the deck';
+
+function drawTop(){
+  const cx=280,cy=280,u=[Math.cos(theta*D),Math.sin(theta*D)],v=[-u[1],u[0]];
+  const S=(x,y)=>[(cx+x).toFixed(1),(cy-y).toFixed(1)];
+  const mics=PHI.map(f=>{const a=(alpha+f)*D;return[120*Math.cos(a),120*Math.sin(a)]});
+  const proj=mics.map(m=>m[0]*u[0]+m[1]*u[1]);const first=proj.indexOf(Math.max(...proj));
+  const s=reduce?proj[first]:250-phase*500;
+  let h='<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>';
+  h+='<circle cx="280" cy="280" r="150" fill="var(--mint)" fill-opacity=".35" stroke="currentColor" stroke-width="1.5"/>';
+  h+='<circle cx="280" cy="280" r="120" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-dasharray="3 5"/>';
+  // electronics block at hub, rotates with deck
+  const bx=[[-40,-26],[40,-26],[40,26],[-40,26]].map(([x,y])=>{const a=alpha*D;return S(x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a)).join(',')}).join(' ');
+  h+=`<polygon points="${bx}" fill="currentColor" fill-opacity=".08" stroke="currentColor" stroke-opacity=".5"/>`;
+  const [hx,hy]=S(0,-4);h+=`<text x="${hx}" y="${hy}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">hub</text>`;
+  // deck angle tick
+  const [tx,ty]=S(150*Math.cos(alpha*D),150*Math.sin(alpha*D)),[tx2,ty2]=S(166*Math.cos(alpha*D),166*Math.sin(alpha*D));
+  h+=`<line x1="${tx}" y1="${ty}" x2="${tx2}" y2="${ty2}" stroke="currentColor" stroke-width="3"/>`;
+  // wavefronts: the clap front plus fading ripples behind it
+  for(let k=0;k<4;k++){const sk=s+k*34;if(sk>260)continue;const[c1,c2]=S(u[0]*sk+v[0]*330,u[1]*sk+v[1]*330),[d1,d2]=S(u[0]*sk-v[0]*330,u[1]*sk-v[1]*330);
+    h+=`<line x1="${c1}" y1="${c2}" x2="${d1}" y2="${d2}" stroke="currentColor" stroke-width="${k?1:2.5}" stroke-opacity="${k?0.3-k*0.07:1}"/>`}
+  // reference front through first mic, extra paths
+  const pf=proj[first],[e1,e2]=S(u[0]*pf+v[0]*175,u[1]*pf+v[1]*175),[f1,f2]=S(u[0]*pf-v[0]*175,u[1]*pf-v[1]*175);
+  h+=`<line x1="${e1}" y1="${e2}" x2="${f1}" y2="${f2}" stroke="currentColor" stroke-opacity=".55" stroke-dasharray="6 5"/>`;
+  mics.forEach((m,i)=>{if(i===first)return;const L=pf-proj[i],[a1,a2]=S(m[0],m[1]),[b1,b2]=S(m[0]+u[0]*L,m[1]+u[1]*L);
+    h+=`<line x1="${a1}" y1="${a2}" x2="${b1}" y2="${b2}" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 3"/>`;
+    const side=(m[0]*v[0]+m[1]*v[1])>=0?1:-1,[l1,l2]=S(m[0]+u[0]*L/2+v[0]*side*16,m[1]+u[1]*L/2+v[1]*side*16);
+    h+=`<text x="${l1}" y="${l2}" text-anchor="middle" dominant-baseline="middle" font-size="12" fill="currentColor" paint-order="stroke" stroke="var(--bg)" stroke-width="4">+${(L/PX).toFixed(0)} mm</text>`});
+  // mics
+  mics.forEach((m,i)=>{const[x,y]=S(m[0],m[1]),hit=!reduce&&proj[i]-s>=0&&proj[i]-s<34;
+    const[lx,ly]=S(m[0]*1.3,m[1]*1.3);
+    if(hit)h+=`<circle cx="${x}" cy="${y}" r="20" fill="currentColor" fill-opacity=".18"/>`;
+    h+=`<circle cx="${x}" cy="${y}" r="9" fill="var(--bg)" stroke="currentColor" stroke-width="2.5"/><circle cx="${x}" cy="${y}" r="3.5" fill="currentColor"/>`;
+    h+=`<text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="600" fill="currentColor" paint-order="stroke" stroke="var(--bg)" stroke-width="4">M${i+1}${i===first?' first':''}</text>`});
+  // source
+  const[sx,sy]=S(240*u[0],240*u[1]),[qx,qy]=S(200*u[0],200*u[1]),[ax,ay]=S(175*u[0],175*u[1]);
+  h+=`<line x1="${qx}" y1="${qy}" x2="${ax}" y2="${ay}" stroke="currentColor" stroke-width="2" marker-end="url(#ah)"/>`;
+  h+=`<circle id="src" cx="${sx}" cy="${sy}" r="16" fill="var(--mint)" stroke="currentColor" stroke-width="2.5"/><path d="M${+sx-5} ${+sy-6}v12l8 5v-22z" fill="currentColor"/>`;
+  const lab=S(240*u[0],240*u[1]-30);h+=`<text x="${lab[0]}" y="${lab[1]}" text-anchor="middle" font-size="13" fill="currentColor" paint-order="stroke" stroke="var(--bg)" stroke-width="4">source ${Math.round(theta)}°</text>`;
+  h+=`<text x="16" y="548" font-size="12" fill="currentColor" opacity=".7">deck Ø 154 mm · mics on r = 70 mm · tick = deck angle</text>`;
+  top.innerHTML=h;
+}
+function readouts(){
+  for(let p=0;p<3;p++){const t=dl(alpha,theta,p),f=t/MAXT,b=$('b'+p);
+    b.style.left=(50+Math.min(0,f)*50)+'%';b.style.width=Math.abs(f)*50+'%';
+    $('r'+p).textContent=`${t>=0?'+':'−'}${Math.abs(t*1e6).toFixed(0)} µs · ${Math.abs(t*FS).toFixed(1)} smp`}
+}
+function drawSin(){
+  const W=sin.clientWidth,H=sin.clientHeight,m={l:W<520?34:48,r:12,t:12,b:30},w=W-m.l-m.r,h=H-m.t-m.b,Y=17;
+  const X=a=>m.l+a/360*w,YY=v=>m.t+h/2-v/Y*h/2;let o='';
+  [-17,-8,0,8,17].forEach(v=>{o+=`<line x1="${m.l}" x2="${m.l+w}" y1="${YY(v)}" y2="${YY(v)}" stroke="currentColor" stroke-opacity="${v?0.12:0.4}"/><text x="${m.l-6}" y="${YY(v)+4}" text-anchor="end" font-size="12" fill="currentColor">${v}</text>`});
+  (W<520?[0,180,360]:[0,90,180,270,360]).forEach(a=>o+=`<text x="${X(a)}" y="${H-8}" text-anchor="middle" font-size="12" fill="currentColor">${a}°</text>`);
+  for(let p=0;p<3;p++){let d='';for(let a=0;a<=360;a+=3)d+=(a?'L':'M')+X(a).toFixed(1)+' '+YY(dl(a,theta,p)*FS).toFixed(1);
+    o+=`<path d="${d}" fill="none" stroke="${col(p)}" stroke-width="2.5"/><circle cx="${X(alpha)}" cy="${YY(dl(alpha,theta,p)*FS)}" r="5" fill="${col(p)}"/>`}
+  o+=`<line x1="${X(alpha)}" x2="${X(alpha)}" y1="${m.t}" y2="${m.t+h}" stroke="currentColor" stroke-width="1.5"/>`;
+  if(W>=420)o+=`<text x="${m.l+4}" y="${m.t+12}" font-size="12" fill="currentColor" opacity=".75">delay, samples</text><text x="${m.l+w}" y="${H-8}" text-anchor="end" font-size="12" fill="currentColor" opacity="0">.</text>`;
+  sin.innerHTML=o;
+}
+function drawPol(){
+  const frame=new Float32Array(360),tr=[0,1,2].map(p=>dl(alpha,theta,p));
+  for(let k=0;k<360;k++){let s=0;for(let p=0;p<3;p++)s+=g(dl(alpha,k,p)-tr[p]);frame[k]=Math.max(0,s)/3;acc[k]+=(frame[k]-acc[k])*0.035}
+  const W=pol.clientWidth,H=pol.clientHeight,cx=W/2,cy=H/2,Rr=Math.min(W,H)/2-26;
+  const pt=(k,v)=>[(cx+Rr*v*Math.cos(k*D)).toFixed(1),(cy-Rr*v*Math.sin(k*D)).toFixed(1)];
+  let o='';[0.25,0.5,0.75,1].forEach(r=>o+=`<circle cx="${cx}" cy="${cy}" r="${Rr*r}" fill="none" stroke="currentColor" stroke-opacity="${r===1?0.4:0.12}"/>`);
+  [0,90,180,270].forEach(a=>{const[x,y]=pt(a,1.1);o+=`<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="middle" font-size="12" fill="currentColor">${a}°</text>`});
+  const path=f=>{let d='';for(let k=0;k<=360;k++){const[x,y]=pt(k%360,f[k%360]);d+=(k?'L':'M')+x+' '+y}return d+'Z'};
+  o+=`<path d="${path(acc)}" fill="var(--mint)" fill-opacity=".75" stroke="currentColor" stroke-width="2"/>`;
+  o+=`<path d="${path(frame)}" fill="none" stroke="${col(1)}" stroke-width="1.5"/>`;
+  const[sx,sy]=pt(theta,1);o+=`<line x1="${cx}" y1="${cy}" x2="${sx}" y2="${sy}" stroke="currentColor" stroke-dasharray="4 4"/><circle cx="${sx}" cy="${sy}" r="6" fill="currentColor"/>`;
+  pol.innerHTML=o;
+}
+function tick(now){
+  const dt=Math.min(0.1,(now-last)/1000);last=now;
+  if(spin){alpha=(alpha+50*dt)%360;al.value=Math.round(alpha);$('alv').textContent=Math.round(alpha)+'°'}
+  if(!reduce)phase=(phase+dt/2.4)%1;
+  drawTop();readouts();drawSin();drawPol();
+  requestAnimationFrame(tick);
+}
+th.oninput=()=>{theta=+th.value;$('thv').textContent=theta+'°'};
+al.oninput=()=>{alpha=+al.value;$('alv').textContent=alpha+'°'};
+spinB.onclick=()=>{spin=!spin;spinB.setAttribute('aria-pressed',spin);spinB.textContent=spin?'Spinning at 50°/s':'Spin the deck'};
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{sig=b.dataset.s;acc.fill(0);document.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+let drag=false;
+const setFromPtr=e=>{const r=top.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*560-280,y=280-(e.clientY-r.top)/r.height*560;
+  theta=Math.round(((Math.atan2(y,x)/D)+360)%360);th.value=theta;$('thv').textContent=theta+'°'};
+top.addEventListener('pointerdown',e=>{drag=true;top.setPointerCapture(e.pointerId);setFromPtr(e)});
+top.addEventListener('pointermove',e=>{if(drag)setFromPtr(e)});
+top.addEventListener('pointerup',()=>drag=false);top.addEventListener('pointercancel',()=>drag=false);
+requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

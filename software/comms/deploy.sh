@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Copies the comms code to the Jetson and the Pi (ssh aliases "jetson" and "pi", see
 # ~/.ssh/config) and installs/restarts the systemd services so both start at boot.
-# The YOLO model is not copied here: put the ONNX file at ~/kit2026/models/yolo26n.onnx on
-# the Jetson once (see README).
+# The YOLO model is not copied here: put the ONNX file named by --model in the receiver's
+# service file (~/kit2026/models/yolo26s.onnx) on the Jetson once (see README).
 #   ./deploy.sh            both
 #   ./deploy.sh jetson     only the Jetson
 #   ./deploy.sh pi         only the Pi
