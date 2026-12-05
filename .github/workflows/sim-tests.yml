@@ -1,0 +1,20 @@
+# Simulation tests: run on every push and pull request. Only numpy; no hardware.
+name: sim-tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  point-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install numpy
+      - name: 3D point map on sim_room recordings
+        run: python tools/point_map_simtest.py

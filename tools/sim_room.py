@@ -225,7 +225,12 @@ def scene(sources, seconds=6.0, seed=0, beta=0.75, snr_db=25.0, deck=DECK):
 
 
 def _fftconvolve(a, b):
-    from scipy.signal import fftconvolve
+    try:
+        from scipy.signal import fftconvolve
+    except ImportError:                 # numpy only (the CI job installs nothing else)
+        n = len(a) + len(b) - 1
+        N = 1 << (n - 1).bit_length()
+        return np.fft.irfft(np.fft.rfft(a, N) * np.fft.rfft(b, N), N)[:n]
     return fftconvolve(a, b)
 
 

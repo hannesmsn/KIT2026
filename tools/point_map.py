@@ -778,7 +778,7 @@ def cmd_selftest(args):
           "method can do. The table here is flat and endless; a real one ends somewhere.")
 
 
-def main():
+def make_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     d.add_common_args(p)
     p.add_argument("--calibrate", nargs="?", type=int, const=12, default=0, metavar="N",
@@ -806,7 +806,11 @@ def main():
     p.add_argument("--no-plot", action="store_true", help="print the sounds only")
     p.add_argument("--seconds", type=float, default=0, help="stop after N s (0 = Ctrl+C)")
     p.add_argument("--selftest", action="store_true", help="simulated claps at known spots, no hardware")
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = make_parser().parse_args()
     if args.selftest:
         cmd_selftest(args)
     else:
