@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PARTS = [  # STL, offset (x, y): each part is also lifted so its lowest point sits on the bed
-    (HERE / "out/stl/servo_holder.stl", (0.0, -65.0)),                # 160 x 160, y -145 .. 15
+    (HERE / "out/stl/servo_holder.stl", (0.0, -65.0)),                # 154 x 154, y -142 .. 12
     (HERE / "../lower-level/out/stl/lower_level.stl", (0.0, 85.0)),   # 143 x 104, y 33 .. 137
 ]
 OUT = HERE / "out/plate.stl"

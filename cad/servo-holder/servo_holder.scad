@@ -5,7 +5,7 @@
 // 4 small corner ledges under its bottom face; the bin's corners keep it from turning. Only the top (output) horn is
 // fitted. The servo's 2 connectors are on its underside, beside the axis: the plug points down, and there is
 // PLUG_ROOM under the case for the plug and the cable bend. The cable leaves through any arch at table level (the +x end is the natural way).
-// 4 flat feet spread out to (+/-FOOT_A, +/-FOOT_A) round the axis, tall at the bin and low at the tips.
+// 4 flat feet spread out to (+/-FOOT_A, +/-FOOT_A) round the axis: plain bars as low as the ties, so they print fast.
 //
 // Coordinates (mm): the upper deck's frame, as cad/lower-level/lower_level.scad. z = 0 is the upper deck's underside,
 // the rotation axis is the z axis, the servo shaft is on it. The output horn's top face is the lower level's
@@ -57,11 +57,8 @@ TIE_H = 4.0;
 
 /* [Feet] */
 FOOT_A = 72.0;               // foot tips at (+/-FOOT_A, +/-FOOT_A) round the axis
-FOOT_W = 7.0;
-FOOT_H0 = 14.0;              // at the bin
-FOOT_H1 = 4.0;               // at the tip
-FOOT_PAD_D = 16.0;
-FOOT_PAD_H = 2.0;
+FOOT_W = 10.0;               // flat on the table, so width costs little time and height a lot
+FOOT_H = TIE_H;              // the same layers as the ties: above them only the bin prints
 
 $fn = 64;
 eps = 0.01;
@@ -129,20 +126,10 @@ module ties() translate([0, 0, ZT]) linear_extrude(TIE_H) {
     rib2d([PX0, PY], [PX1, -PY], TIE_W);
 }
 
-// flat feet from the bin's outer corners to (+/-FOOT_A, +/-FOOT_A): tall at the bin, low at the tip
-module feet() {
-    for (s = [-1, 1], t = [-1, 1]) {
-        c = [s > 0 ? OX1 - 3 : OX0 + 3, t * (OY - 3)];
-        tip = [s * FOOT_A, t * FOOT_A];
-        translate([0, 0, ZT]) {
-            hull() {
-                translate(c) cylinder(d = FOOT_W, h = FOOT_H0);
-                translate(tip) cylinder(d = FOOT_W, h = FOOT_H1);
-            }
-            translate(tip) cylinder(d = FOOT_PAD_D, h = FOOT_PAD_H);
-        }
-    }
-}
+// flat feet from the bin's outer corners to (+/-FOOT_A, +/-FOOT_A). They lie on the table along their whole length,
+// so they need no height for stiffness; constant height means no sloped top to fill layer by layer
+module feet() translate([0, 0, ZT]) linear_extrude(FOOT_H)
+    for (s = [-1, 1], t = [-1, 1]) rib2d([s > 0 ? OX1 - 3 : OX0 + 3, t * (OY - 3)], [s * FOOT_A, t * FOOT_A], FOOT_W);
 
 module holder() { bin(); ledges(); ties(); feet(); }
 
