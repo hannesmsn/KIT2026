@@ -1,0 +1,14 @@
+[Unit]
+Description=KIT2026 camera receiver (Pi stream -> decode, browser view, H.264 relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tim
+WorkingDirectory=/home/tim/kit2026
+ExecStart=/usr/bin/python3 -u /home/tim/kit2026/camera_receiver.py --no-bgr
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

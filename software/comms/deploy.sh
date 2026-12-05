@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Copies the comms code to the Jetson and the Pi (ssh aliases "jetson" and "pi", see
+# ~/.ssh/config) and installs/restarts the systemd services so both start at boot.
+# The YOLO model is not copied here: put the ONNX file at ~/kit2026/models/yolo26n.onnx on
+# the Jetson once (see README).
+#   ./deploy.sh            both
+#   ./deploy.sh jetson     only the Jetson
+#   ./deploy.sh pi         only the Pi
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+targets="${*:-jetson pi}"
+
+deploy() {  # host, service, script(s)...
+  local host=$1 unit=$2; shift 2
+  local files=("$here/protocol.py" "$here/systemd/$unit")
+  for f in "$@"; do files+=("$here/$f"); done
+  echo "== $host"
+  ssh "$host" 'mkdir -p ~/kit2026'
+  scp -q "${files[@]}" "$host:kit2026/"
+  ssh "$host" "sudo install -m 644 ~/kit2026/$unit /etc/systemd/system/$unit \
+    && sudo systemctl daemon-reload && sudo systemctl enable -q $unit \
+    && sudo systemctl restart $unit && sleep 2 && systemctl is-active $unit"
+}
+
+for t in $targets; do
+  case $t in
+    jetson) deploy jetson kit2026-camera-receiver.service jetson/camera_receiver.py jetson/detector.py ;;
+    pi)     deploy pi kit2026-camera-sender.service pi/camera_sender.py ;;
+    *) echo "unknown target: $t" >&2; exit 1 ;;
+  esac
+done

@@ -56,6 +56,19 @@ Run AI where the data is created. Solve a real problem, with ML on a microcontro
 ## Goal
 A hardware-heavy project: camera or mic detection that triggers a physical action, fully showcasable live.
 
+## Code map
+
+| Where | What |
+|---|---|
+| `software/servo/` | **The servo code.** `sts3215.py` spins the STS3215 and reads its angle with precise timestamps; use it for everything servo-related. Also has a live console (`python3 sts3215.py`). See its README. |
+| `software/comms/` | Pi → Jetson camera streaming and the Jetson's YOLO detector, plus the browser view at http://192.168.55.1:8080/. See its README. |
+| `software/doa/` | Direction-of-arrival processing (`doa_live.py`, `compare_methods.py`) |
+| `software/feather_mic_stream/`, `firmware/` | Feather RP2350 mic firmware |
+| `tools/` | Quick checks and recording tools (mic check/monitor, recording, USB servo check) |
+| `cad/` | Rig CAD, exports and print files |
+
+**Device access** (Jetson over USB-C, Pi through the Jetson's hotspot): `ssh jetson` (user `tim`, 192.168.55.1) and `ssh pi` (user `tom`). The hotspot password is in `secrets/hotspot.env`, which git ignores.
+
 ## Idea shortlist (not decided yet)
 1. **Sound source turret** (recommended): MEMS mic array localizes a sound, a pan/tilt camera turns to it and identifies the source.
 2. **Depth-camera safety stop:** depth camera detects a hand near a machine and cuts power.

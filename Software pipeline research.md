@@ -200,8 +200,8 @@ The servo's specs:
 - Its rated no-load speed is 45 RPM at 12 V and 52 RPM at 7.4 V ([Waveshare](https://www.waveshare.com/product/robotics/st3215-servo.htm)). The team measured about 1.5 rev/s; confirm that this holds with the loaded platform and that position readings stay clean at that speed.
 
 **Continuous operation:**
-1. **Speed mode.** Run closed-loop speed mode. If the speed register is in steps per second (check the SDK), 60°/s ≈ 683 steps/s (4096 steps per 360°). Do not assume constant speed; measure the angle.
-2. **Poll the position.** The Jetson reads the position at 100–200 Hz through the bus adapter (Feetech `scservo_sdk` or LeRobot's Feetech driver). Timestamp each reading at the midpoint of its request–reply round trip. Fit a smooth curve through the readings; the platform's inertia keeps the real motion smooth.
+1. **Speed mode.** Run closed-loop speed mode. The speed register is in steps per second (confirmed on the servo), so 60°/s ≈ 683 steps/s (4096 steps per 360°); `sts3215.py` takes deg/s directly. Do not assume constant speed; measure the angle.
+2. **Poll the position.** The Jetson reads the position through the bus adapter with the team's `software/servo/sts3215.py`. Measured: the servo refreshes its position register only every ~1 ms, so a single read is up to 1 ms stale. Midpoint stamps are also biased, because late replies are delayed after the servo has sampled. `sts3215.py`'s `track()` polls at ~1.8 kHz, locks onto the servo's own update clock and stamps each update to ~0.1 ms; `angle_at(t)` returns the angle at any instant (details in `software/servo/README.md`). Fit a smooth curve through the readings; the platform's inertia keeps the real motion smooth.
 3. **Sync clocks.** Map Pi timestamps onto Jetson time with chrony.
 4. **Reverse every turn.** Spin clockwise for one turn, then anticlockwise. Any leftover timing offset δt biases the angle by ±Ω·δt depending on direction, so it cancels when both directions are accumulated. It also calibrates δt: a phone playing noise at a fixed spot appears 2·Ω·δt apart between the two directions.
 5. **Once-per-turn marker.** Fix a bright LED or a printed ArUco marker in the room. The spinning camera timestamps it on the Pi's clock once per turn, which anchors the angle to the audio's timeline and gives a backup if servo readings get jittery.
@@ -340,7 +340,7 @@ The Orin Nano Super's 8 GB of memory is shared by the CPU and GPU, so pick two o
   - `numpy`/`scipy.signal`, and CuPy for Step B;
   - `opencv-python` (lens calibration, ArUco, panorama);
   - `pyqtgraph` or a small web UI;
-  - `scservo_sdk` for the servo;
+  - `software/servo/sts3215.py` for the servo (replaces `scservo_sdk`);
   - Picamera2 on the Pi 4B.
 - **ML:** Ultralytics YOLO with TensorRT export, PANNs or YAMNet, faster-whisper or whisper.cpp, and optionally Depth Anything V2 and CLAP.
 
