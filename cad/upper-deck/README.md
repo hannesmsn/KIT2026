@@ -63,7 +63,8 @@ picture, where the 120° lens distorts least.
 
 ## Interface to the lower level
 
-The lower level (power bank level) is not designed yet. The upper deck fixes only this:
+The lower level (power bank level) is not designed yet; its design brief is [../lower-level/](../lower-level/).
+The upper deck fixes only this:
 
 - **4 legs** at (±46.75, ±46.75) mm, each with a **Ø5 peg up to 3.5 mm tall** into the deck's Ø5.3 holes.
   The deck rests on the leg tops (Ø12 pads).
