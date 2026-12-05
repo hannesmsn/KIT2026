@@ -663,12 +663,20 @@ class SpatialFilter:
       3. Base signal, then masked: base="sum" delay-and-sums the three mics toward the
          sector direction that fits the whole spectrum best (smoothed over ~50 ms; this
          also finds the height); base="mic" takes mic `ch` alone.
+    Two talkers (`other`: the bearing of a second source next to the target, from the
+    camera receiver's sound map): each bin is then also weighed between the two: a soft
+    step, 1/(1 + exp(-pair_sharp * (fit in the target's sector - fit in the other's
+    sector))), with the other's sector as wide as the target's. "Fits the sector about as
+    well as anything" passes nearly every bin when the other talker is 20-40 deg away, as
+    their directions fit almost equally; asking "which of the two fits better" doesn't
+    (simulated close pairs, software/whisper/separation_bench.py --sim: +0.3 dB SI-SDR for
+    the sector alone, about +2 dB with both).
     With no target the output is mic `ch` alone through the same transform (same delay:
     output sample i is input sample i, ready nfft samples = 21 ms later), so switching on
     and off doesn't glitch."""
 
     def __init__(self, fs, adc_rate, radius, mic_deg, nfft=1024, fmax=8000.0, range_m=1.5,
-                 floor_db=-20.0, tol=0.6, ch=0, base="sum"):
+                 floor_db=-20.0, tol=0.6, ch=0, base="sum", pair_sharp=4.0):
         self.N, self.H, self.ch, self.base = nfft, nfft // 2, ch, base
         self.win = np.sqrt(np.hanning(nfft + 1)[:-1]).astype(np.float32)   # periodic
         f = np.fft.rfftfreq(nfft, 1 / fs)
@@ -682,6 +690,7 @@ class SpatialFilter:
         self.az_f, self.tau_f, self.steer_f = self._grid(np.arange(0, 360, 1.5), np.arange(0, 41, 10.0))
         self.floor = 10 ** (floor_db / 20)
         self.tol = tol
+        self.pair_sharp = pair_sharp
         self.reset()
         self.last_mask = None
 
@@ -704,11 +713,16 @@ class SpatialFilter:
         self.mprev = None
         self.beam_score = None
         self.sector = None
+        self.osector = None
 
-    def process(self, x, target=None, ch=None):
+    def _sector(self, deg, half):
+        return np.flatnonzero(np.abs((self.az_f - deg + 180) % 360 - 180) <= half)
+
+    def process(self, x, target=None, ch=None, other=None):
         """x: (3, n) samples, centred. target: None or (bearing deg, half width deg).
         ch: the mic to pass through (and, with base="mic", to mask), default self.ch;
         changing it switches between frames, so it crossfades over one frame.
+        other: bearing (deg) of a second talker to weigh each bin against, or None.
         Returns the filtered mono samples that are ready (a multiple of nfft/2)."""
         if ch is not None:
             self.ch = ch
@@ -725,15 +739,22 @@ class SpatialFilter:
             self.mprev = self.last_mask = self.beam_score = None
         else:
             deg, half = target
-            sel = np.flatnonzero(np.abs((self.az_f - deg + 180) % 360 - 180) <= half)
+            sel = self._sector(deg, half)
             if self.sector is None or len(self.sector) != len(sel) or (self.sector != sel).any():
                 self.sector, self.steer_s, self.beam_score = sel, self.steer_f[:, :, sel], None
+            osel = self._sector(other, half) if other is not None else None
+            if osel is not None and len(osel) and (self.osector is None or len(self.osector) != len(osel)
+                                                   or (self.osector != osel).any()):
+                self.osector, self.steer_o = osel, self.steer_f[:, :, osel]
             W = np.stack([X[:, i] * np.conj(X[:, j]) for i, j in PAIRS], 2)       # (F, B, P)
             W /= np.abs(W) + 1e-12
             Wt = W.transpose(1, 0, 2)                                             # (B, F, P)
             best = np.matmul(Wt, self.steer_c).real.max(2).T                      # (F, B) anywhere
             ins = np.matmul(Wt, self.steer_s).real                                # (B, F, S) sector
             m = np.clip(1 - (best - ins.max(2).T) / self.tol, 0, 1)
+            if osel is not None and len(osel):
+                oth = np.matmul(Wt, self.steer_o).real.max(2).T                   # (F, B) other's sector
+                m = m / (1 + np.exp(-self.pair_sharp * (ins.max(2).T - oth)))
             m = np.concatenate([m[:, :1], m, m[:, -1:]], 1)
             m = (m[:, :-2] + m[:, 1:-1] + m[:, 2:]) / 3                           # over frequency
             bs = ins.sum(0)                                                       # (F, S) whole spectrum
@@ -762,8 +783,10 @@ class SpatialFilter:
 class FilterControl(threading.Thread):
     """--speech-filter PORT: the camera receiver (software/comms/jetson/sound_overlay.py)
     sends the speaking person's bearing here as UDP JSON, about 5 times a second:
-    {"enabled": true, "deg": 268.0, "half": 21.0} (deck frame). target() returns
-    (deg, half) while the latest message is under 2 s old, enabled and has a bearing.
+    {"enabled": true, "deg": 268.0, "half": 21.0, "other": 297.0} (deck frame). target()
+    returns (deg, half) while the latest message is under 2 s old, enabled and has a
+    bearing; other() the bearing of a second talker next to the target (or None), for
+    SpatialFilter's two-talker mode.
     Optional fields set the speech path's values from the camera page's settings:
     "tol" and "floor_db" (SpatialFilter), "switch_deg" (closest-mic hysteresis)."""
 
@@ -786,6 +809,12 @@ class FilterControl(threading.Thread):
         if not m or time.monotonic() - self.t > 2.0 or not m.get("enabled") or m.get("deg") is None:
             return None
         return float(m["deg"]), float(m.get("half", 20.0))
+
+    def other(self):
+        m = self.msg
+        if self.target() is None or not isinstance(m.get("other"), (int, float)):
+            return None
+        return float(m["other"])
 
     def params(self):
         m = self.msg
@@ -898,8 +927,9 @@ class SpeechSender(threading.Thread):
                                 print("speech: direction filter "
                                       + (f"on, {target[0]:.0f} +- {target[1]:.0f} deg"
                                          if target else "off (plain mic)"), flush=True)
+                            other = self.control.other() if self.control else None
                             c0 = time.thread_time()
-                            v = self.filt.process(x, target, self.ch) * 16          # 12 -> 16 bit
+                            v = self.filt.process(x, target, self.ch, other) * 16   # 12 -> 16 bit
                             self.cpu_s += time.thread_time() - c0
                             s.sendall(np.clip(v, -32768, 32767).astype("<i2").tobytes())
                     time.sleep(0.01)

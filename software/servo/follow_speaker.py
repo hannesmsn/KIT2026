@@ -66,6 +66,7 @@ import json
 import logging
 import math
 import os
+import signal
 import sys
 import threading
 import time
@@ -231,6 +232,7 @@ class Follower:
         self.sound_ok = self.speech_ok = False
         self.rings = self.utts = 0
         self.page_enabled, self.page_t = False, None   # the page's switch, from /sound
+        self.session = 0               # counts attach(): the tracker's angle restarts at 0
         self.theta_last = 0.0
         self.error = None              # type: str | None
         self.turn_from = None          # servo angle where the current turn started
@@ -248,7 +250,11 @@ class Follower:
         return self.page_enabled and self.page_t is not None and now - self.page_t < 3e9
 
     def attach(self, servo, tracker):
+        # Start from a known state: a process killed mid-turn can leave the servo spinning
+        # in wheel mode, and drive() only sends a stop when it thinks it is turning.
+        servo.stop(acc=self.a.acc)
         with self.lock:
+            self.session += 1
             self.servo, self.tracker = servo, tracker
             self.moving, self.cmd, self.error = False, 0.0, None
             self.last_report = None
@@ -280,7 +286,16 @@ class Follower:
         tracker = self.tracker
         if tracker is None:
             return self.theta_last
-        a = tracker.angle_at(self.clock() if t_ns is None else t_ns)
+        t = self.clock() if t_ns is None else t_ns
+        # The tracker stores a sample only when the position changes, and angle_at()
+        # extrapolates the last two samples without limit. Once the servo stops, that
+        # would keep "turning" the deck in our books. Past the newest sample (the servo
+        # updates every ~1 ms while it moves), take the newest angle as it is.
+        latest = tracker.latest() if hasattr(tracker, "latest") else None
+        if latest is not None and t > latest.t_ns + 5_000_000:
+            a = latest.angle_deg
+        else:
+            a = tracker.angle_at(t)
         if a is None:
             return self.theta_last
         if t_ns is None:
@@ -625,6 +640,9 @@ def build_parser():
     ap.add_argument("--web", action="store_true",
                     help="follow only while the camera page's \"Turn to the speaker\" switch is on; "
                          "the servo is released (port free) while it is off (the service uses this)")
+    ap.add_argument("--angle-to", default="127.0.0.1:5902",
+                    help="send the deck's turn to the sound overlay here (udp), so the heatmap "
+                         "turns with the deck; 'off' = don't (never sent with --dry-run)")
     ap.add_argument("--status-url", default=None,
                     help="where to POST the follower's state for the page (default: next to "
                          "--sound-url, /follow/status; 'off' = don't)")
@@ -661,6 +679,10 @@ def main():
         return servo, tracker
 
     f = Follower(None, None, args)
+
+    def on_term(signum, frame):        # systemd stops with SIGTERM: stop the servo too
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)
     stop = threading.Event()
     try:
         if args.check:
@@ -672,6 +694,8 @@ def main():
         if args.mode == "speech":
             threading.Thread(target=sse_reader, args=(args.speech_url, f.on_speech, "speech", stop),
                              daemon=True).start()
+        if args.angle_to != "off" and not args.dry_run:
+            threading.Thread(target=angle_sender, args=(f, args.angle_to, stop), daemon=True).start()
         status_url = args.status_url or args.sound_url.rsplit("/", 1)[0] + "/follow/status"
         if status_url != "off":
             threading.Thread(target=status_poster, args=(f, status_url, stop), daemon=True).start()
@@ -717,6 +741,27 @@ def main():
         stop.set()
         f.detach()
         log.info("stopped")
+
+
+def angle_sender(f, addr, stop, period=0.02):
+    """Tells the sound overlay (camera receiver, udp :5902) how far the deck has turned, 50
+    times a second, so it turns the heat it has already gathered with the deck:
+    {"session": str, "t_ns": Jetson monotonic ns, "deck_deg": deck turn counterclockwise
+    from above, unwrapped}. Only differences within one session mean anything: the
+    tracker's angle starts again at 0 each time the servo is taken."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    host, port = addr.rsplit(":", 1)
+    tag = "%d-" % os.getpid()
+    while not stop.wait(period):
+        if f.tracker is None:
+            continue
+        t = f.clock()
+        msg = {"session": tag + str(f.session), "t_ns": t, "deck_deg": round(f.sign * f.theta(t), 3)}
+        try:
+            sock.sendto(json.dumps(msg).encode(), (host, int(port)))
+        except OSError:
+            pass
 
 
 def status_poster(f, url, stop):

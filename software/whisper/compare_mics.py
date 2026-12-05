@@ -115,10 +115,11 @@ def band_energy(x, rate, lo=300.0, hi=4000.0):
     return (np.abs(X[..., (f >= lo) & (f <= hi)]) ** 2).sum(-1)
 
 
-def run_filter(x, rate, meta, mics, radius, target, base, floor_db, ch, tol=0.6):
+def run_filter(x, rate, meta, mics, radius, target, base, floor_db, ch, tol=0.6, other=None):
     f = D.SpatialFilter(rate, meta.get("adc_rate"), radius, mics, floor_db=floor_db, base=base, ch=ch,
                         tol=tol)
-    y = np.concatenate([f.process(x[:, k:k + 480], target, ch) for k in range(0, x.shape[1], 480)])
+    y = np.concatenate([f.process(x[:, k:k + 480], target, ch, other)
+                        for k in range(0, x.shape[1], 480)])
     return np.r_[y, np.zeros(x.shape[1] - len(y), np.float32)]
 
 
