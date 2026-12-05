@@ -101,7 +101,7 @@ Turns the deck so the camera faces whoever is talking. With several people takin
 **From the camera page:** the card **Camera turn** at <http://192.168.55.1:8080/> has a **Turn to the speaker** switch.
 - **Behind it:** the service `kit2026-follow-speaker` runs `follow_speaker.py --web --mode loudest` on the Jetson. It takes the servo only while the switch is on. Switched off, it stops the servo and frees the port for `sts3215.py` and the other tools.
 - **Safe after a restart:** the switch is off whenever the camera receiver restarts, so the deck never starts turning by itself.
-- **On the page:** the card says what it does ("Facing the middle of 2 speakers", "Turning to the speaker (+25°)", servo errors), and the **Servo** light in the header turns green while it follows. Green marks on the 360° bar and the compass show the speakers, and a triangle shows where the camera is heading.
+- **On the page:** the "Turn to the speaker" section says what it does ("Facing the middle of 2 speakers", "Turning to the speaker (+25°)", servo errors), and the **Servo** status in the header turns green while it follows. Green marks on the 360° strip show the speakers, and a triangle shows where the camera is heading.
 - **Install or update:** `bash software/servo/deploy.sh`. It copies this folder to `~/kit2026/servo` and installs the service. The switch itself comes with the camera receiver: `bash software/comms/deploy.sh jetson`.
 - **Direction:** if `--check` turns the camera right, add `--invert` to `ExecStart` in `systemd/kit2026-follow-speaker.service` and deploy again.
 - **Log:** `ssh jetson journalctl -u kit2026-follow-speaker -f`.
@@ -125,7 +125,7 @@ Run by hand without `--web`, it follows whatever the switch says and still shows
 
 **How it decides:**
 - **Room frame:** the overlay's ring is in the deck's frame. The script turns each ring into the room's frame with the servo tracker's angle, so the speakers stay put while the deck turns.
-- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° bar, while it stands out.
+- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° strip, while it stands out.
   - **Why:** in the hall, the speaker map of `--mode speech` put the speakers in places that made no sense.
   - **When it turns:** a ring counts when its level is at least 1.5× the median of the last 10 s (`--gate-rel`) and at least `--gate`. The direction is kept for 2 s (`--hold`).
   - **Frames:** this target needs only the ring's bearing relative to the camera, not the room-frame map.
