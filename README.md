@@ -11,11 +11,12 @@
 
 **Mic geometry (default since 2026-12-05):** from `cad/upper-deck/upper_deck.scad`.
 - The three SEN0487 mics sit on **r = 150.2 mm**, measured to the centre of the MEMS element. The MEMS is centred across each board, 9.73 mm from the pin edge (DFRobot's drawing), and the boards rest against the outer wall of their seats.
-- They're at **90°, 210° and 330°**, all at the same height.
+- They're at **90°, 210° and 330°**, all at the same height. The printed deck (`cad/gcode/upper_deck_0.4n_0.15mm_PLA_COREONEL_3h13m.bgcode`) has the holders exactly there (scale 1, holder centres on r = 147.43 mm).
 - Angles are counterclockwise seen from above:
   - **90° = the mic straight behind the camera**;
   - the camera looks out at **270°**, between the 210° and 330° mics.
 - Bearings printed by the script use the same angles.
+- **Wiring (team, 2026-12-05):** seen from above, A0, A1, A2 run clockwise and the camera looks between A0 and A1: **A0 = 330°, A1 = 210°, A2 = 90°** (the default).
 
 **1. Plug the Feather into your laptop.** It's normally on the Pi, which streams it to the Jetson, and only one computer can use it at a time. Unplug it from the Pi, or stop the Pi's forwarder first: `ssh pi sudo systemctl stop kit2026-mic-forwarder`. Start it again afterwards with `start`.
 
@@ -27,13 +28,16 @@
 python3 tools/doa_live.py --check      # all 3 mics alive? sample rate, USB latency
 python3 tools/doa_live.py              # live polar plot + a bearing per clap/snap
 python3 tools/doa_live.py --record     # same, and saves recordings/doa_<time>.wav (+ .json)
+python3 tools/sound_map.py             # sound map: where sounds come from, camera = 0°
 ```
 
 **4. First test: check the wiring.**
-- The CAD doesn't say which mic goes to which Feather input. The script assumes **A0 = 90°, A1 = 210°, A2 = 330°**.
-- Clap about 1 m out, straight in line with each mic in turn.
-- **If 210° and 330° come out swapped:** the order is mirrored. Use `--mics 90,330,210` and tell the team, so it can become the default.
-- **If every bearing is off by the same 120°:** use the rotation that fits, e.g. `--mics 210,330,90`.
+- The defaults follow the wiring above: **A0 = 330°, A1 = 210°, A2 = 90°**. Not yet confirmed with claps.
+- Clap about 1 m out, straight in line with each mic in turn. In `sound_map.py`, a clap at A0 should land at −60°, at A1 at +60°, at A2 at 180°.
+- **If 210° and 330° come out swapped:** the order is mirrored. Use `--mics 210,330,90` and tell the team, so it can become the default.
+- **If every bearing is off by the same 120°:** use the rotation that fits, e.g. `--mics 90,330,210`.
+
+**Sound map (`tools/sound_map.py`):** the same direction finding, shown from above with the **camera's direction as 0°** and angles **clockwise** (+ = to the camera's right, −60° = ahead left, 180° = behind). Dots are single sounds (claps, knocks, words; newest on the rim, bigger = louder above the noise floor); blue bars add up all sound by direction, so steady sources (speech, a fan) show too. `--save` writes `recordings/soundmap_<time>.png` + `.json` at the end, `--replay FILE.wav` maps a recording. In a loud room add `--gate 12`. The map turns with the deck: it is in the deck's frame, not the room's.
 
 Accuracy in simulation with this geometry: about **1–2° from 0.5 to 3 m**. Sound sources closer than about 0.5 m are only a hand's width outside the mics, which gives large errors.
 
@@ -107,7 +111,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 | `software/mics/` | Feather mics (on the Pi's USB) → Jetson: the Pi forwards the stream, the Jetson runs `tools/doa_live.py` (direction finding on all 3 mics) and sends mic A0 to Whisper. See `software/mics/README.md`. |
 | `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The stream runs the ADC at up to 500 kS/s (432 kS/s for 3 × 48 kHz), so the channels are sampled 2.3 µs apart, averages 3 conversions per sample, and sends ~0.8 ms chunks with sample-exact timestamps. The only firmware the tools below use. |
-| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py` and `doa_compare.py` (direction finding), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
+| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py`, `doa_compare.py` and `sound_map.py` (direction finding; `sound_map.py` shows where sounds come from, camera = 0°), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
 | `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |
 | `cad/` | 3D models of the rig, see `cad/README.md` |
 

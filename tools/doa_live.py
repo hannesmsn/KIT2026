@@ -21,13 +21,16 @@ MIC_ANGLES = 90, 210, 330, all at the same height), radius 150.2 mm to the centr
 of the MEMS element: on DFRobot's SEN0487 drawing it sits centred across the board,
 9.73 mm from the pin edge; the holders put the pin edge toward the axis with their
 centre on r = 146.55 mm, and the boards rest against the outer wall of the pocket
-(0.2 mm clearance), which puts the MEMS on r = 150.23 mm. Bearings are in the
-deck's frame: 0 deg = +x, 90 deg = the mic at
-90 deg, and the camera looks along -y = 270 deg. The CAD doesn't say which mic is
-wired to which input; the default assumes A0 = 90, A1 = 210, A2 = 330 deg. If a
-clap at the 210 deg mic shows up at 330 deg, the order is mirrored: use
---mics 90,330,210. Old test rig (recordings/doa_claps_quiet_7cm.wav and other
-recordings before the upper deck): --radius 0.07 --mics 0,120,240.
+(0.2 mm clearance), which puts the MEMS on r = 150.23 mm. The printed deck
+(cad/gcode/upper_deck_0.4n_0.15mm_PLA_COREONEL_3h13m.bgcode) has the holders
+exactly there: scale 1, centres on r = 147.43 mm at 90/210/330 deg. Bearings are
+in the deck's frame: 0 deg = +x, 90 deg = the mic at 90 deg, and the camera looks
+along -y = 270 deg. Wiring (team, 2026-12-05): seen from above, A0, A1, A2 run
+clockwise and the camera looks between A0 and A1, so A0 = 330, A1 = 210,
+A2 = 90 deg. If a clap at the 210 deg mic shows up at 330 deg, the order is
+mirrored: use --mics 210,330,90. Old test rig (recordings/doa_claps_quiet_7cm.wav
+and other recordings before the upper deck): --radius 0.07 --mics 0,120,240.
+tools/sound_map.py shows the same bearings relative to the camera.
 
 Method: the direction comes from the arrival-time differences between the mic
 pairs (TDOA), via SRP-PHAT: the cross-spectrum of each pair is compared with
@@ -76,6 +79,9 @@ NCH = 3
 MAGIC = 0xA55A                     # chunk header of the mic_test audio stream
 MAGIC_ERR = 0xA5EE                 # firmware: ADC FIFO overflow, stream stopped
 PAIRS = [(0, 1), (0, 2), (1, 2)]
+MIC_RADIUS = 0.1502                # upper deck, m to the MEMS (see the module doc)
+MIC_DEG = (330.0, 210.0, 90.0)     # upper deck, deck frame (CCW from +x), order A0, A1, A2
+CAMERA_DEG = 270.0                 # the camera looks along -y
 FEATHER_VID = 0x239A               # Adafruit
 ADC_MAX = 4095
 RECORDINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "recordings")
@@ -875,22 +881,19 @@ def cmd_selftest(args):
           " radius, below the timing noise of real claps, so the range is assumed, not measured)")
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def add_common_args(p):
+    """Stream and direction-finding options, shared with tools/sound_map.py."""
     p.add_argument("--port", help="serial port (default: auto)")
     p.add_argument("--source", metavar="tcp:PORT",
                    help="take the stream from the network instead (software/mics/pi_forwarder.py)")
-    p.add_argument("--speech-to", metavar="HOST:PORT",
-                   help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
-    p.add_argument("--speech-mic", type=int, default=0, help="channel for --speech-to (default 0 = A0)")
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
     p.add_argument("--oversample", type=int, default=0,
                    help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")
-    p.add_argument("--radius", type=float, default=0.1502,
-                   help="mic radius in m (default: upper deck, 0.1502; old test rig: 0.07)")
-    p.add_argument("--mics", type=parse_mics, default=[90.0, 210.0, 330.0],
+    p.add_argument("--radius", type=float, default=MIC_RADIUS,
+                   help=f"mic radius in m (default: upper deck, {MIC_RADIUS}; old test rig: 0.07)")
+    p.add_argument("--mics", type=parse_mics, default=list(MIC_DEG),
                    help="mic angles in deg, CCW, order A0,A1,A2 (default: upper deck, "
-                        "90,210,330; old test rig: 0,120,240)")
+                        "330,210,90; old test rig: 0,120,240)")
     p.add_argument("--range", type=float, default=1.0,
                    help="assumed source distance in m for the near-field model (0 = far field)")
     p.add_argument("--cal", metavar="CAL.json", help="per-channel delays (tools/doa_compare.py --save-cal)")
@@ -903,6 +906,14 @@ def main():
     p.add_argument("--fmax", type=float, default=7000.0)
     p.add_argument("--gate", type=float, default=8.0, help="dB above noise floor")
     p.add_argument("--rise", type=float, default=6.0, help="dB rise within 50 ms that counts as an onset")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    add_common_args(p)
+    p.add_argument("--speech-to", metavar="HOST:PORT",
+                   help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
+    p.add_argument("--speech-mic", type=int, default=0, help="channel for --speech-to (default 0 = A0)")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--verbose", action="store_true", help="print how long after the onset each hit came")
     p.add_argument("--seconds", type=float, default=0, help="stop after N s (0 = Ctrl+C)")

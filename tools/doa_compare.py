@@ -168,11 +168,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("recording", help="3-channel WAV")
     p.add_argument("--labels", required=True)
-    p.add_argument("--radius", type=float, default=0.1502,
-                   help="mic radius in m (default: upper deck, 0.1502; old test rig: 0.07)")
-    p.add_argument("--mics", type=d.parse_mics, default=[90.0, 210.0, 330.0],
+    p.add_argument("--radius", type=float, default=d.MIC_RADIUS,
+                   help=f"mic radius in m (default: upper deck, {d.MIC_RADIUS}; old test rig: 0.07)")
+    p.add_argument("--mics", type=d.parse_mics, default=list(d.MIC_DEG),
                    help="mic angles in deg, CCW, order A0,A1,A2 (default: upper deck, "
-                        "90,210,330; old test rig: 0,120,240)")
+                        "330,210,90; old test rig: 0,120,240)")
     p.add_argument("--range", type=float, default=1.0,
                    help="assumed source distance (m) for the SRP methods, 0 = far field")
     p.add_argument("--onset-k", type=float, default=30.0,
