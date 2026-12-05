@@ -66,7 +66,8 @@ class FrameInfo(NamedTuple):
 # ---------------------------------------------------------------------------------------
 class Decoder:
     def __init__(self, width: int, height: int, jpeg_width: int, jpeg_quality: int,
-                 decode_bgr: bool, on_bgr, on_jpeg, det_size: int = 0, on_det=None):
+                 decode_bgr: bool, on_bgr, on_jpeg, det_size: int = 0, on_det=None,
+                 max_backlog: int = 4):
         jw = min(jpeg_width, width) // 2 * 2
         jh = max(2, round(height * jw / width) // 2 * 2)
         branches = [
@@ -107,11 +108,31 @@ class Decoder:
         if det_size:
             self.pipeline.get_by_name("det").connect("new-sample", self._det_sample)
         self._base_pts = None
+        # The decoder (avdec_h264, on the CPU) takes frames from appsrc's queue. When the
+        # Jetson's CPU is short, it falls behind and the queue, unbounded, grows: the picture
+        # lagged a whole second once. With more than max_backlog frames waiting, new frames
+        # are dropped until a keyframe (every 0.5 s from the Pi) arrives with the queue short
+        # again: the decoder only ever sees a valid stream (dropping single frames would smear
+        # the picture until the next keyframe), and the lag can't build up.
+        self.max_backlog = max_backlog
+        self._skipping = False
+        self.dropped = 0
         self._stop = threading.Event()
         self.pipeline.set_state(Gst.State.PLAYING)
         threading.Thread(target=self._watch_bus, daemon=True).start()
 
-    def push(self, au: bytes, info: FrameInfo) -> None:
+    def push(self, au: bytes, info: FrameInfo) -> bool:
+        """Hand one access unit to the decoder; False if it was dropped (see max_backlog)."""
+        if self.max_backlog > 0:
+            backlog = self.src.get_property("current-level-buffers")
+            if backlog > self.max_backlog or (self._skipping and not info.keyframe):
+                if not self._skipping:
+                    log.warning("decoder %d frames behind (CPU busy?): skipping to the next "
+                                "keyframe", backlog)
+                self._skipping = True
+                self.dropped += 1
+                return False
+            self._skipping = False
         if self._base_pts is None:
             self._base_pts = info.pi_ns
         pts = max(0, info.pi_ns - self._base_pts)
@@ -122,6 +143,7 @@ class Decoder:
         buf = Gst.Buffer.new_wrapped(au)
         buf.pts = buf.dts = pts
         self.src.emit("push-buffer", buf)
+        return True
 
     def _info(self, buf) -> Optional[FrameInfo]:
         return self._infos.get(buf.pts)
@@ -248,8 +270,10 @@ class H264Relay:
 # ---------------------------------------------------------------------------------------
 class CameraReceiver:
     def __init__(self, port: int = P.DEFAULT_PORT, decode_bgr: bool = True,
-                 jpeg_width: int = 1280, jpeg_quality: int = 80, relay: Optional[H264Relay] = None):
+                 jpeg_width: int = 1280, jpeg_quality: int = 80, relay: Optional[H264Relay] = None,
+                 max_backlog: int = 4):
         self.port = port
+        self.max_backlog = max_backlog
         self.decode_bgr = decode_bgr and np is not None
         self.jpeg_width = jpeg_width
         self.jpeg_quality = jpeg_quality
@@ -261,6 +285,7 @@ class CameraReceiver:
         self.pi_status = {}
         self.frames_received = 0
         self.frames_lost = 0
+        self.frames_skipped = 0       # dropped before the decoder because it fell behind
         self.connected_since = None
         self.pi_addr = None
         self._conn = None
@@ -359,6 +384,7 @@ class CameraReceiver:
             "receive_fps": round(fps, 1), "receive_mbps": round(mbps, 2),
             "decode_fps": round(self.decode_rate.fps, 1),
             "frames_received": self.frames_received, "frames_lost_in_transit": self.frames_lost,
+            "frames_skipped_decoder_behind": self.frames_skipped,
             "rtt_ms": round(rtt / 1e6, 1) if rtt is not None else None,
             "clock_offset_ms": round(best[1] / 1e6, 3) if best else None,
             "capture_to_jetson_ms": self._latency_ms,
@@ -416,7 +442,8 @@ class CameraReceiver:
             decoder = Decoder(frame_w, frame_h, self.jpeg_width, self.jpeg_quality,
                               self.decode_bgr, self._on_bgr, self._on_jpeg,
                               det_size=self.det_size if det else 0,
-                              on_det=det.submit if det else None)
+                              on_det=det.submit if det else None,
+                              max_backlog=self.max_backlog)
             threading.Thread(target=self._pinger, args=(conn, session), daemon=True).start()
             expected_seq = None
             while True:
@@ -434,7 +461,8 @@ class CameraReceiver:
                     finfo = FrameInfo(msg.seq, msg.timestamp_ns, local, t_rx, msg.keyframe)
                     if self.relay:
                         self.relay.push(msg.payload, msg.keyframe)
-                    decoder.push(msg.payload, finfo)
+                    if not decoder.push(msg.payload, finfo):
+                        self.frames_skipped += 1
                 elif msg.type == P.MsgType.PONG:
                     self.clock.add(msg.json()["t1"], msg.timestamp_ns, t_rx)
                 elif msg.type == P.MsgType.STATUS:
@@ -1415,6 +1443,9 @@ def main() -> None:
     ap.add_argument("--relay-port", type=int, default=8554, help="raw H.264 relay (0 = off)")
     ap.add_argument("--jpeg-width", type=int, default=1280)
     ap.add_argument("--jpeg-quality", type=int, default=80)
+    ap.add_argument("--decode-backlog", type=int, default=4,
+                    help="frames waiting for the H.264 decoder before new ones are skipped to "
+                         "the next keyframe, so the picture can't lag behind (0 = never skip)")
     ap.add_argument("--no-bgr", action="store_true",
                     help="skip BGR conversion (nothing on the Jetson consumes frames yet)")
     ap.add_argument("--model", default=os.path.join(
@@ -1455,7 +1486,8 @@ def main() -> None:
         relay = H264Relay(args.relay_port)
         relay.start()
     rx = CameraReceiver(args.port, decode_bgr=not args.no_bgr, jpeg_width=args.jpeg_width,
-                        jpeg_quality=args.jpeg_quality, relay=relay)
+                        jpeg_quality=args.jpeg_quality, relay=relay,
+                        max_backlog=args.decode_backlog)
     if args.model and os.path.exists(args.model):
         def load_detector():  # the first run builds the TensorRT engine, which takes minutes
             try:
