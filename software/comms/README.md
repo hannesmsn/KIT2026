@@ -56,12 +56,23 @@ The browser view draws where sounds come from on top of the video:
   - The speaker is the person box that was last marked as the sound source. The page keeps following that box from frame to frame while they talk, since the heat dips between words. It drops them 6 s after their box was last hot, or as soon as their box is out of view for 1 s.
   - **Direction filter for Whisper** (switch: "Only the speaker's direction" in the bench; default on, `--speech-filter on|off`).
     - While a speaking person is in view, the receiver sends their bearing 5 times a second to `doa_live --speech-filter 5901`. The sector is their box width plus 10° on each side, at least ±15°, at any height up to 40°.
+    - **A second source next to them** (another peak in the scope): if it lies inside the sector, the sector shrinks to half the way to it, at least ±5° (setting `min_cap`). If it is within 90°, its bearing goes along too, and each frequency band is then also weighed between the two: the speaker's sector has to fit it better than the other's. Simulated close pairs (20–40° apart, `software/whisper/separation_bench.py --sim`): the sector alone gains +0.3 dB SI-SDR, the narrower sector +0.5 dB, and weighing against the other talker +1.6 dB; pairs 45–120° apart go from +3.6 to +4.9 dB.
     - `doa_live` then steers the three mics at them and turns down every frequency band whose timing clearly comes from elsewhere, by 20 dB (`SpatialFilter` in `tools/doa_live.py`). Bands whose direction can't be told apart pass, so nothing of the speaker is cut.
     - Without a speaker in view, or switched off, Whisper gets the mic closest to the sound, unfiltered.
     - In the bench, the scope shades the sector being listened to.
     - **Simulated:** the talker's direct sound keeps 0 to −1 dB, and a second source elsewhere drops about 7–8 dB. Three mics 26 cm apart can't separate directions much better above about 660 Hz. Echoes of the other source that arrive from the speaker's direction pass.
     - **Cost:** about 20 % of one Jetson core while on.
   - The receiver relays the transcriber's events (`http://127.0.0.1:8081/events`) as `/speech` on its own port, because some browsers block a page from reading another port (`--speech-url`, `--speech-source`).
+
+**Turning with the deck:** while `software/servo/follow_speaker.py` turns the deck, the heat gathered so far turns with it, so sounds stay where they are in the room instead of being dragged along by the camera.
+- **The angle:** the follower sends how far the deck has turned, 50 times a second, to udp :5902 (`--deck-angle-port`; `follow_speaker.py --angle-to`).
+- **The shift:** before each new frame, `sound_overlay.py` moves what it already has by the turn since the last frame:
+  - the 360° ring exactly;
+  - the picture row by row, by each cell's bearing;
+  - the onset marks too.
+- **Leaving and entering the picture:** heat that turns out of the picture is dropped. Sounds that turn into view start empty and fill within about 0.6 s.
+- **New session:** each time the follower takes the servo, its angle starts again at 0, so the overlay starts a new reference and never shifts on that reset.
+- **Turning by hand:** a turn the follower didn't make (the `sts3215.py` console, by hand) isn't seen.
 
 **Where the data comes from:**
 - `tools/doa_live.py --map-to HOST:5900` sends each mic pair's correlation over UDP, 25 times a second, plus one message per sound onset.
@@ -72,13 +83,18 @@ The browser view draws where sounds come from on top of the video:
 **Method** (`jetson/sound_overlay.py`, SRP-PHAT):
 - For each cell of an 80 × 60 grid over the picture, it puts a source 1.5 m (`--sound-range`) along the cell's ray out of the camera.
 - It computes when that sound would reach each mic and looks up the three pair correlations at those time differences.
-- The mean is the cell's power. Each update's median over all directions is subtracted (it isn't a source). The rest is sharpened (cubed), smoothed over 0.6 s and scaled to the loudest point all around.
-- **Weighting against reflections.** In a 6-minute room recording, a sound's direction holds for about 10 ms after its onset. After that, the room's reflections pull 20–35% of the later frames more than 30° away, and the array's own blur is far smaller than that. So each 5 ms frame counts by:
-  - how far it is above the noise floor (silence adds nothing);
-  - whether the level rose in the last 50 ms (the direct sound comes first; decaying tails are mostly reflections);
-  - how clearly it has one direction (SRP-PHAT peak 0.3–0.5).
+- The mean is the cell's power. Each update's median over all directions is subtracted (it isn't a source).
+- **Spots, not lobes.** Each 40 ms update adds one spot at its strongest bearing, 4° wide (setting `spot`; 0 = the whole lobe, as before), as strong as the cubed peak was. The spot gets the height profile described above. Spots are smoothed over 0.6 s and scaled to the loudest point all around. One frequency's fit spans tens of degrees at 1 kHz with 26 cm between the mics. So the whole lobes of two people 20–40° apart added up to one blob between them or on the louder one. Two people talking take turns syllable by syllable, and each 40 ms mostly points at whoever dominates it, so the spots pile up at both.
+- **Weighting against reflections.** In a 6-minute room recording, a sound's direction holds for about 10 ms after its onset. After that, the room's reflections pull 20–35% of the later frames more than 30° away, and the array's own blur is far smaller than that. So each frequency band of each 5 ms frame counts by:
+  - how far the band is above its own noise floor (silence adds nothing);
+  - whether the band's level rose in the last 50 ms (the direct sound comes first; decaying tails are mostly reflections).
 
-  On 430 clean onsets this raised the heat within ±20° of the direct sound from 55% to 70%.
+  This used to be judged on the whole frame's level and coherence. On 430 clean onsets that raised the heat within ±20° of the direct sound from 55% to 70%. But while one voice keeps the level up, the other's onsets hardly count as a rise, and a frame with both is less coherent. So the quieter talker got about a fifteenth of the weight. Two voices mostly fill different bands at different moments, so per band each keeps its own onsets. `doa_live --map-weighting frame` brings back the old rule.
+- **Onsets** (the dashed lines) add a spot too, at 0.1 of a full update (setting `hit_gain`, was 0.3). Onsets are found from the total level, so a loud talker's onsets drown out a quieter one's.
+- **Two sources:** `/sound` lists the separate peaks of the 360° ring as `sources` (at least 0.35 of the strongest, 8° apart, with a dip between them). The page names each direction.
+  - **Simulated** (`tools/multi_source_bench.py`): rooms with 0.4 s reverberation and two sources at equal level 20–40° apart. The sources were speech-like, babble, music and clicks; no real voices. Each 0.1 s, the bench checks whether the ring shows a separate peak at each source. Old map: 16 / 29 / 45% of the time at 20° / 30° / 40°. New: 48 / 68 / 80%. With one source, there were 0.18 false peaks per snapshot before and none now.
+  - Per-band weighting alone gives 29% on average and spots alone 21% (an earlier run of the simulator): it takes both. A 3° spot or 1 s smoothing (`tau`) gains a few points more in simulation (1 s: 53 / 72 / 88%). The defaults allow for real bearings scattering more.
+  - **Not yet checked with two real people.**
 - The geometry comes with every message, so `doa_live --mics` / `--radius` need no change here.
 
 **Geometry** (from `cad/upper-deck/upper_deck.scad`):

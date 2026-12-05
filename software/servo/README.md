@@ -101,9 +101,9 @@ Turns the deck so the camera faces whoever is talking. With several people takin
 **From the camera page:** the card **Camera turn** at <http://192.168.55.1:8080/> has a **Turn to the speaker** switch.
 - **Behind it:** the service `kit2026-follow-speaker` runs `follow_speaker.py --web --mode loudest` on the Jetson. It takes the servo only while the switch is on. Switched off, it stops the servo and frees the port for `sts3215.py` and the other tools.
 - **Safe after a restart:** the switch is off whenever the camera receiver restarts, so the deck never starts turning by itself.
-- **On the page:** the "Turn to the speaker" section says what it does ("Facing the middle of 2 speakers", "Turning to the speaker (+25°)", servo errors), and the **Servo** status in the header turns green while it follows. Green marks on the 360° strip show the speakers, and a triangle shows where the camera is heading.
+- **On the page:** the **Follow speaker** switch and the bench's servo state say what it does ("Facing the middle of 2 speakers", "Turning to the speaker (+25°)", servo errors), and the **servo** lamp in the header turns green while it follows. In the scope, a triangle shows where the camera is heading.
 - **Install or update:** `bash software/servo/deploy.sh`. It copies this folder to `~/kit2026/servo` and installs the service. The switch itself comes with the camera receiver: `bash software/comms/deploy.sh jetson`.
-- **Direction:** if `--check` turns the camera right, add `--invert` to `ExecStart` in `systemd/kit2026-follow-speaker.service` and deploy again.
+- **Direction:** on this rig the motor turns the other way, so the service runs with `--invert` (confirmed 2026-12-05).
 - **Log:** `ssh jetson journalctl -u kit2026-follow-speaker -f`.
 
 **By hand** (stop the service first, `sudo systemctl stop kit2026-follow-speaker`, or leave its switch off):
@@ -121,11 +121,11 @@ Run by hand without `--web`, it follows whatever the switch says and still shows
 
 **Needs:** the camera receiver (`/sound`, the 360° sound ring) and `kit2026-doa` + the transcriber (`/speech`) running on the Jetson. Like every servo program, it must be the only one using the servo.
 
-**Direction:** it assumes a growing servo angle turns the deck counterclockwise seen from above. Run `--check` once. If the camera turns **right** first, add `--invert` to every run.
+**Direction:** it assumes a growing servo angle turns the deck counterclockwise seen from above. Run `--check` once. If the camera turns **right** first, add `--invert` to every run. **On this rig it does: use `--invert`** (confirmed 2026-12-05).
 
 **How it decides:**
 - **Room frame:** the overlay's ring is in the deck's frame. The script turns each ring into the room's frame with the servo tracker's angle, so the speakers stay put while the deck turns.
-- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° strip, while it stands out.
+- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° sound ring (the scope's curve), while it stands out.
   - **Why:** in the hall, the speaker map of `--mode speech` put the speakers in places that made no sense.
   - **When it turns:** a ring counts when its level is at least 1.5× the median of the last 10 s (`--gate-rel`) and at least `--gate`. The direction is kept for 2 s (`--hold`).
   - **Frames:** this target needs only the ring's bearing relative to the camera, not the room-frame map.
@@ -138,9 +138,11 @@ Run by hand without `--web`, it follows whatever the switch says and still shows
   - **One speaker:** the camera aims at them. If the camera sees that person talking (the page's speaking-person box), it aims at the box's centre instead (`--no-visual` turns this off).
   - **Several speakers:** it aims at their centre. With `--max-spread 90`, a group wider than 90° falls back to the strongest speaker, so that at least one person stays in the picture (the view is about 97° wide).
 - **Moving:** wheel mode with a speed controller, always the short way round. It starts when the target is more than 10° off (`--deadband`) and stops within 1.5° (`--arrive`), at up to 120 °/s (`--max-speed`). New sound is ignored while the deck turns and for 0.8 s after (`--settle`), because the overlay smooths over 0.6 s in the deck's frame.
+- **Heatmap:** while it holds the servo, it sends the deck's turn to the camera page's sound overlay (udp :5902, `--angle-to`, never with `--dry-run`), which turns the heatmap with the deck (see `software/comms/README.md`).
+- **Stopping:** it stops the servo on Ctrl-C and on SIGTERM (`systemctl stop`, a deploy), and every time it takes the servo. A follower killed mid-turn once left the deck spinning.
 
 **Tested (2026-12-05):** the self-test passes, including a simulated closed loop in both servo directions. A `--dry-run` from the laptop on the live Jetson streams, in the busy hackathon hall, found speakers from the room's conversation and switched between one speaker and the centre of 2–3. It also picked up people behind the deck there; in a crowd, raise `--rel` or set `--max-spread`. It now runs on the real servo from the page, in `--mode loudest`. In the hall the loudest direction changes every 2–5 s.
-- **Not yet confirmed:** whether the deck turns the right way (`--check`).
+- **Direction:** reversed on this rig, so the service runs with `--invert` (confirmed 2026-12-05).
 
 ## Console commands
 

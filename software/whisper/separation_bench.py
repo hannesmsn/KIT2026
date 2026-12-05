@@ -19,6 +19,8 @@ Methods (each gets the bearing of both speakers, as the live system would from t
   filter_cap    filter_mic with the sector narrowed to half the way to the other speaker
                 (at least +-5 deg), as the camera receiver now does when the map shows a
                 second source inside the sector (sound_overlay.speaker_target)
+  filter_pair   filter_cap that also weighs each bin between the two talkers (the live
+                filter when the camera receiver reports a second source next to the speaker)
   filter_strict the same as filter_mic, tol 0.3 and -30 dB
   pair_mask     two-speaker mask: each time-frequency bin goes to whichever of the two
                 bearings its phase differences fit better (soft, smoothed); base = the
@@ -66,7 +68,8 @@ import doa_live as D              # noqa: E402
 import sim_room as SR             # noqa: E402
 import transcriber as T           # noqa: E402
 
-METHODS = ["closest", "filter_mic", "filter_cap", "filter_strict", "pair_mask", "oracle_irm"]
+METHODS = ["closest", "filter_mic", "filter_cap", "filter_pair", "filter_strict", "pair_mask",
+           "oracle_irm"]
 
 
 def wrap(a):
@@ -144,6 +147,10 @@ def separate(method, mix, s_t, s_o, fs, meta, mics, radius, deg_t, deg_o):
     if method == "filter_cap":
         half = min(20.0, max(5.0, abs(wrap(deg_t - deg_o)) / 2))
         return M.run_filter(mix, fs, meta, mics, radius, (deg_t, half), "mic", -20.0, ch), ch
+    if method == "filter_pair":
+        half = min(20.0, max(5.0, abs(wrap(deg_t - deg_o)) / 2))
+        return M.run_filter(mix, fs, meta, mics, radius, (deg_t, half), "mic", -20.0, ch,
+                            other=deg_o), ch
     if method == "filter_strict":
         return M.run_filter(mix, fs, meta, mics, radius, (deg_t, 20.0), "mic", -30.0, ch, 0.3), ch
     if method == "pair_mask":
@@ -200,10 +207,10 @@ def utterances_sim(n, kinds, seconds, seed=0):
     return out, float(SR.FS), meta
 
 
-def pairs_of(utts, min_sep, n_max, seed=1):
+def pairs_of(utts, min_sep, n_max, seed=1, max_sep=180.0):
     rng = np.random.default_rng(seed)
     cand = [(a, b) for a, b in itertools.combinations(range(len(utts)), 2)
-            if abs(wrap(utts[a]["deg"] - utts[b]["deg"])) >= min_sep
+            if min_sep <= abs(wrap(utts[a]["deg"] - utts[b]["deg"])) <= max_sep
             and (utts[a]["t0"] is None or abs(utts[a]["t0"] - utts[b]["t0"]) > 1.0)]
     rng.shuffle(cand)
     return cand[:n_max]
@@ -220,6 +227,7 @@ def main():
                     help=f"kinds for --sim, from {','.join(SR.KINDS)}")
     ap.add_argument("--pairs", type=int, default=30)
     ap.add_argument("--min-sep", type=float, default=45.0, help="bearing difference, deg")
+    ap.add_argument("--max-sep", type=float, default=180.0, help="at most this far apart, deg")
     ap.add_argument("--sir", type=float, default=0.0,
                     help="target-to-other level in the mix, dB (at the array)")
     ap.add_argument("--seconds", type=float, default=8.0, help="mix length cap")
@@ -239,8 +247,8 @@ def main():
         ap.error("give --sim, --sessions or --room and --rows")
     mics, radius = meta["mics"], meta.get("radius", D.MIC_RADIUS)
     methods = args.methods.split(",")
-    pairs = pairs_of(utts, args.min_sep, args.pairs)
-    print(f"{len(utts)} utterances, {len(pairs)} pairs at least {args.min_sep:.0f} deg apart, "
+    pairs = pairs_of(utts, args.min_sep, args.pairs, max_sep=args.max_sep)
+    print(f"{len(utts)} utterances, {len(pairs)} pairs {args.min_sep:.0f}-{args.max_sep:.0f} deg apart, "
           f"SIR {args.sir:+.0f} dB, methods {methods}", flush=True)
     client = T.WhisperClient(args.asr, timeout=120) if args.asr else None
 

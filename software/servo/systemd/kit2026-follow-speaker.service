@@ -7,11 +7,13 @@ Wants=network-online.target
 # --web: follows only while the page's switch is on; with it off the servo is stopped and its
 # port is free for sts3215.py and other tools. Add --invert if `follow_speaker.py --check`
 # turned the camera right instead of left.
+# --invert: confirmed on the rig 2026-12-05: a growing servo angle turns the deck clockwise
+# seen from above.
 # --mode loudest: for now it turns to the loudest direction (the speaker map of the default
 # --mode speech put speakers in places that made no sense in the hall, 2026-12-05).
 User=tim
 WorkingDirectory=/home/tim/kit2026/servo
-ExecStart=/usr/bin/python3 -u /home/tim/kit2026/servo/follow_speaker.py --web --mode loudest
+ExecStart=/usr/bin/python3 -u /home/tim/kit2026/servo/follow_speaker.py --web --mode loudest --invert
 LimitRTPRIO=90
 Restart=always
 RestartSec=3

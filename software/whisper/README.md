@@ -162,6 +162,20 @@ First run, on 30 pairs of utterances from the 6-minute room recording, at least 
 - **A good mask could get most of the way:** the ideal mask more than halves the word distance.
 - **Caveat:** the room recording isn't clean single-speaker audio (others talk in the background), so the references are noisy and the word distances are high even for the ceiling.
 
+**Simulated pairs** (`--sim N`, no recordings needed): `tools/sim_room.py` puts the deck in a room with 0.4 s reverberation. Each take is one source at a random bearing: speech-like by default; `--sim-kinds` adds music, babble, clicks or noise, since the live sound need not be speech. Scores compare methods; they don't predict the deck. Close pairs, 20–40° apart (`--sim 30 --min-sep 20 --max-sep 40`, 20 pairs, SI-SDR improvement):
+
+| Method | 20–40° apart | 45–120° apart |
+|---|---|---|
+| Direction filter (`filter_mic`) | +0.3 dB | +3.6 dB |
+| Sector narrowed to half the way to the other talker (`filter_cap`) | +0.5 dB | (same) |
+| Weighing each band between the two talkers too (`filter_pair`, now live) | +1.6 dB | +4.9 dB |
+| Two-speaker mask (`pair_mask`) | +2.1 dB | +4.6 dB |
+| Ideal mask | +11.3 dB | |
+
+The live filter now does `filter_pair` whenever the sound map shows a second source within 90° of the speaker (see `software/comms/README.md`, direction filter). Simulation is easier than the room: its ideal mask gains more, and no one else talks in the background.
+
+**Done (2026-12-05):** the sound map shows two sources 20–40° apart as two spots much more often: 48–80% of the time against 16–45% in simulation, and never a false second spot with one source (`tools/multi_source_bench.py`, see `software/comms/README.md`). `/sound` lists the separate sources. That is the trigger step 3 needs.
+
 **Plan:**
 1. **Clean data:** two people record with `record_prompts.py`, each alone, from their seats (two sessions). `--sessions A B` then gives mixes with clean references and exact bearings.
 2. **Neural separation on the GPU:** a 2-speaker model on the closest mic, then assign its two outputs to the two bearings by their direction (the spatial cue is good enough to say which is which, just not to separate). Candidates to try in the bench: SepFormer or Conv-TasNet (Libri2Mix, 8 kHz/16 kHz, from SpeechBrain/Asteroid), MossFormer2. Real time on the Orin Nano next to Whisper and YOLO is the open question; the bench measures speed too, once a model is in.

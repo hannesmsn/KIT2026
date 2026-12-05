@@ -824,7 +824,8 @@ sfBox.onchange=()=>fetch('/speech_filter',{method:'POST',body:JSON.stringify({en
 function sfShow(){const f=snd&&snd.speech_filter, el=$('sfState'); if(!f){el.textContent='-'; return;}
   if(!sfInit){sfBox.checked=f.enabled; sfInit=true;}
   el.textContent=!f.enabled?'off: Whisper hears the mic closest to the sound'
-    :f.deg==null?'on, no speaker in view: closest mic':`on: Whisper hears ${dirText(f.deg)} ± ${f.half.toFixed(0)}° (light sector in the scope)`;}
+    :f.deg==null?'on, no speaker in view: closest mic':`on: Whisper hears ${dirText(f.deg)} ± ${f.half.toFixed(0)}° (light sector in the scope)`+
+     (f.other!=null?`, each sound weighed against the other one at ${dirText(f.other)}`:'');}
 // ---- follow the speaker (POST /follow; software/servo/follow_speaker.py reports via /sound)
 const folBtn=$('follow'); let folClick=-1e9;
 folBtn.onclick=()=>{const on=folBtn.getAttribute('aria-checked')!=='true'; folBtn.setAttribute('aria-checked',on); folClick=performance.now();
@@ -1291,6 +1292,9 @@ def main() -> None:
                     help="udp port for tools/doa_live.py --map-to (0 = no sound overlay)")
     ap.add_argument("--sound-range", type=float, default=1.5,
                     help="assumed distance of sounds in m, for the parallax between mics and camera")
+    ap.add_argument("--deck-angle-port", type=int, default=5902,
+                    help="udp port for the deck's turn from software/servo/follow_speaker.py, so "
+                         "the heatmap turns with the deck (0 = off)")
     ap.add_argument("--speech-filter", choices=("on", "off"), default="on",
                     help="start with the speech direction filter on or off (the page switches it); "
                          "needs doa_live --speech-filter 5901")
@@ -1344,7 +1348,8 @@ def main() -> None:
             return h["width"] / h["height"] if h.get("width") and h.get("height") else 4 / 3
         sound = SoundOverlay(args.sound_port, range_m=args.sound_range, camera=cam,
                              rotation_fn=lambda: (rx.pi_hello or {}).get("rotation", 0),
-                             aspect_fn=aspect)
+                             aspect_fn=aspect, angle_port=args.deck_angle_port,
+                             video_t_fn=lambda: getattr(rx._jpeg[1], "jetson_ns", None))
         sound.start()
         from sound_overlay import SpeechFilterLink
 

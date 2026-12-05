@@ -172,10 +172,15 @@ def clicks(n, rng, rate=6.0):
 
 
 def signal(kind, n, rng):
-    """A dry source signal of n samples, unit RMS."""
+    """A dry source signal of n samples, unit RMS, nothing below 80 Hz (the glottal
+    pulses' integrator would otherwise put most of the energy near DC, which no mouth or
+    mic delivers)."""
     x = {"voice": lambda: voice(n, rng), "voice_hi": lambda: voice(n, rng, (180, 260)),
          "babble": lambda: pink(n, rng) * bursts(n, rng), "noise": lambda: pink(n, rng),
          "music": lambda: music(n, rng), "clicks": lambda: clicks(n, rng)}[kind]()
+    X = np.fft.rfft(x)
+    X[np.fft.rfftfreq(n, 1 / FS) < 80.0] = 0
+    x = np.fft.irfft(X, n)
     return x / (x.std() + 1e-12)
 
 
