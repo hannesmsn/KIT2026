@@ -1,6 +1,6 @@
 # Handoff: speech bubbles on the camera page (who said it)
 
-Status 2026-12-05, evening. For the next agent working on the speech bubbles and on who is taken as the speaker.
+Status 2026-12-06. For the next agent working on the speech bubbles and on who is taken as the speaker.
 
 ## Goal
 
@@ -38,6 +38,18 @@ The camera page puts Whisper's text in a bubble next to the person who said it. 
      - then the rest, shifted by the median move of the matched ones (the camera pan): IoU ≥ 0.2, or a short centre jump.
    - Boxes must be of about the same height (ratio 0.5–2 for the first pass, 0.6–1.67 for the second).
    - Unseen tracks move with the pan. A track is forgotten after 4 s.
+
+## 2026-12-06: guided test and two changes
+
+- **Guided test** (A left, B right, scripted turns, logged in the page):
+  - The first stream was mostly right.
+  - About half of the second stream's sentences were copies of the other person's speech, shown on the wrong person. Whisper wrote them with different words, so `PairJudge` didn't catch them.
+- **Fix:** each sentence now carries `doa`, where the sound came from while it was said (`SoundOverlay.heard`). The page uses it when nobody talked where the stream was steered (`sayDeg`), and hides cross-stream copies (`markCopies`). Details are in the comms README under "Where it really came from". The user tested it: "It works well".
+- **Latency:**
+  - Partials run with a smaller Whisper window (`fast_partials`, `audio_ctx`) every 1 s; finals still use the full window.
+  - First text now shows about 1.6–2.8 s after speech starts (before: 3–5 s).
+  - Numbers are in software/whisper/README.md, "Latency".
+- **Still possible:** the second stream doubles the GPU work for little gain (most of its sentences were copies). Turning off `two_talkers`, or running its finals only, would cut the queueing tail further.
 
 ## Findings from the recording (old page → new)
 

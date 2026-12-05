@@ -59,6 +59,7 @@ import difflib
 import io
 import itertools
 import json
+import math
 import os
 import queue
 import re
@@ -308,11 +309,15 @@ class WhisperClient:
         except (OSError, urllib.error.URLError):
             return False
 
-    def transcribe(self, audio, language="en", prompt="", vad=False):
+    def transcribe(self, audio, language="en", prompt="", vad=False, fast=False):
+        """fast: for partials, about 3x quicker on short audio, a little less accurate.
+        Whisper's encoder always works on a 30 s window (about 0.9 s on the Jetson with
+        large-v3-turbo, however short the audio); fast gives it only the audio plus 2.5 s
+        (audio_ctx) and skips the retries at higher temperature."""
         fields = {
             "response_format": "verbose_json",
             "temperature": "0.0",
-            "temperature_inc": "0.2",
+            "temperature_inc": "0.0" if fast else "0.2",
             "language": language,
             "no_language_probabilities": "true",
             "suppress_nst": "true",
@@ -320,6 +325,8 @@ class WhisperClient:
         }
         if prompt:
             fields["prompt"] = prompt
+        if fast:                                  # encoder frames: 50 per second, 1500 = 30 s
+            fields["audio_ctx"] = str(min(1500, math.ceil(len(audio) / RATE * 50) + 128))
         boundary = uuid.uuid4().hex
         parts = []
         for k, v in fields.items():
@@ -498,6 +505,7 @@ class Transcriber:
         self.hallucinations = hallucinations
         self.lang_lock = {}            # "de+en": utterance id -> the language chosen for it
         self.on_raw = on_raw           # callback for "raw" events (see the module docs)
+        self.fast_partials = 1         # partials with WhisperClient.transcribe(fast=True); finals never
         self.seg = segmenter or Segmenter(partial_s=1.0 if partials else 0)
         self.lock = threading.RLock()
         self.rate = None
@@ -648,7 +656,7 @@ class Transcriber:
             ev.update(type="raw", source=self.source, wall_time=time.time())
             self.on_raw(ev)
 
-    def _transcribe(self, uid, audio):
+    def _transcribe(self, uid, audio, fast=False):
         """One Whisper run. Returns (result, language code asked for).
 
         language "de+en" (any codes joined by +): the first run of an utterance lets
@@ -660,16 +668,16 @@ class Transcriber:
         allowed = self.language.split("+") if "+" in self.language else None
         if not allowed:
             return self.client.transcribe(audio, self.language, self.prompt,
-                                          self.server_vad), self.language
+                                          self.server_vad, fast), self.language
         if uid in self.lang_lock:
             lang = self.lang_lock[uid]
-            return self.client.transcribe(audio, lang, self.prompt, self.server_vad), lang
-        res = self.client.transcribe(audio, "auto", self.prompt, self.server_vad)
+            return self.client.transcribe(audio, lang, self.prompt, self.server_vad, fast), lang
+        res = self.client.transcribe(audio, "auto", self.prompt, self.server_vad, fast)
         lang = LANG_NAMES.get(res.get("language"), res.get("language"))
         if lang not in allowed:
             probs = self.client.language_probs(audio)
             lang = max(allowed, key=lambda c: probs.get(c, 0.0))
-            res = self.client.transcribe(audio, lang, self.prompt, self.server_vad)
+            res = self.client.transcribe(audio, lang, self.prompt, self.server_vad, fast)
         self.lang_lock[uid] = lang
         while len(self.lang_lock) > 50:                    # utterances that never got a final
             self.lang_lock.pop(next(iter(self.lang_lock)))
@@ -685,7 +693,7 @@ class Transcriber:
                 "gain_db": round(20 * np.log10(gain), 1), "language_set": self.language}
         t = time.perf_counter()
         try:
-            res, lang = self._transcribe(uid, audio)
+            res, lang = self._transcribe(uid, audio, kind == "partial" and self.fast_partials)
         except Exception as e:                              # server down, timeout, ...
             self.stats["errors"] += 1
             self.stats["last_error"] = f"{type(e).__name__}: {e}"
@@ -744,7 +752,7 @@ class Transcriber:
         "language": str, "prompt": str, "snr_db": float, "min_db": float,
         "start_ms": int, "hang_ms": int, "min_voiced_ms": int, "preroll_ms": int,
         "max_utterance_s": float, "partial_s": float, "min_logprob": float,
-        "max_no_speech": float, "hallucinations": str,
+        "max_no_speech": float, "hallucinations": str, "fast_partials": int,
     }
 
     def config(self):
@@ -754,7 +762,7 @@ class Transcriber:
                 "min_voiced_ms": g.min_voiced_n * 20, "preroll_ms": g.pre_n * 20,
                 "max_utterance_s": g.max_n / 50, "partial_s": g.partial_n / 50,
                 "min_logprob": self.min_logprob, "max_no_speech": self.max_no_speech,
-                "hallucinations": self.hallucinations}
+                "hallucinations": self.hallucinations, "fast_partials": self.fast_partials}
 
     def apply(self, cmd):
         """Change settings (names as in config()); unknown names raise ValueError."""
@@ -769,7 +777,8 @@ class Transcriber:
         with self.lock:
             g = self.seg
             for k, v in new.items():
-                if k in ("language", "prompt", "min_logprob", "max_no_speech", "hallucinations"):
+                if k in ("language", "prompt", "min_logprob", "max_no_speech", "hallucinations",
+                         "fast_partials"):
                     setattr(self, k, v)
                 elif k in ("snr_db", "min_db"):
                     setattr(g, k, v)
