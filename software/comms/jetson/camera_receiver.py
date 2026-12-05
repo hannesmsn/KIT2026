@@ -528,6 +528,21 @@ PAGE = r"""<!doctype html>
  #sub{margin:10px 0 0;font-size:16px;line-height:1.35}
  #sub small{display:block;font:12px var(--mono);color:var(--mut)}
  #sub[hidden]{display:none}
+ #tx{border-top:1px solid var(--line);padding-top:12px}
+ #tx[hidden]{display:none}
+ #txList{list-style:none;margin:0;padding:0;max-height:38vh;overflow:auto}
+ #txList li{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;padding:4px 0;font-size:15px;line-height:1.35}
+ #txList time{font:11.5px/1.9 var(--mono);color:var(--mut)}
+ #txList .o{display:block;color:var(--mut);font-size:12.5px}
+ #txList .p{color:var(--mut);font-style:italic}
+ #txList .none{display:block;color:var(--mut);font-size:13px}
+ .pick{display:inline-flex;border:1px solid var(--line);margin:0 0 8px}
+ .pick button{background:none;border:0;color:var(--mut);padding:0 12px;height:30px;cursor:pointer;font-size:13px}
+ .pick button.on{background:var(--ink);color:var(--bg)}
+ .rng{display:grid;grid-template-columns:120px minmax(0,1fr) 40px;gap:10px;align-items:center;margin:4px 0;font-size:13px}
+ .rng input[type=range]{accent-color:var(--or);margin:0}
+ .rng output{font:12px var(--mono);color:var(--mut);text-align:right}
+ .rng select{grid-column:2/4;font-size:13px;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:4px}
  .act{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px}
  .sw{display:inline-flex;align-items:center;gap:10px;height:40px;padding:0 14px 0 10px;background:none;border:1px solid var(--line);font-weight:500;cursor:pointer}
  .sw:hover{border-color:var(--mut)}
@@ -548,6 +563,7 @@ PAGE = r"""<!doctype html>
  body.bench #inst{display:grid;grid-template-columns:240px minmax(0,1fr);align-items:start}
  body.bench #scope{grid-row:1/3}
  body.bench .rd,body.bench .act{border:0;padding:0}
+ body.bench #tx{grid-column:1/-1}
  #panel section{padding:14px 0;border-bottom:1px solid var(--line)}
  #panel section:first-child{padding-top:0}
  h2{margin:0 0 8px;font-size:13px;font-weight:600;display:flex;align-items:baseline;gap:10px}
@@ -590,7 +606,7 @@ PAGE = r"""<!doctype html>
  @media (max-width:900px){
   main{grid-template-columns:minmax(0,1fr);grid-template-areas:"video" "inst"}
   #inst,body.bench #inst{display:grid;grid-template-columns:minmax(0,42%) minmax(0,1fr);align-items:start;gap:12px 16px}
-  #scope{grid-row:1/3} .rd,.act{border:0;padding:0}
+  #scope{grid-row:1/3} .rd,.act{border:0;padding:0} #tx{grid-column:1/-1}
   body.bench main{grid-template-columns:minmax(0,1fr);grid-template-areas:"video" "inst" "panel"}
   body.bench #panel{max-height:none;border:0;padding:0}
   .leds{margin-left:0;order:3;width:100%}
@@ -617,13 +633,23 @@ PAGE = r"""<!doctype html>
    <span id="folState"></span>
    <span class="lang" title="Language Whisper listens for"><button data-lang="de">DE</button><button data-lang="en">EN</button></span>
   </div>
+  <section id="tx" hidden><ul id="txList"><li class="none">Nothing said yet</li></ul></section>
  </div>
  <div id="panel">
-  <section><h2>View</h2><div class="chips opts">
+  <section><h2>View<small>stays when Bench is closed</small></h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
    <label><input type="checkbox" id="peopleOnly">People only</label>
-   <label><input type="checkbox" id="showSpeech" checked>Speech</label>
-   <label><input type="checkbox" id="showHeat">Heatmap</label></div></section>
+   <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
+   <label><input type="checkbox" id="showTx">Transcript</label></div></section>
+  <section><h2>Sound in the picture</h2>
+   <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="off">Off</button></div>
+   <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" class="keep" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
+   <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" class="keep" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
+   <div class="chips opts"><label><input type="checkbox" id="peakLine" checked>Peak line</label>
+    <label><input type="checkbox" id="showOnsets" checked>Onset pulses</label></div></section>
+  <section><h2>Translation<small id="trState"></small></h2>
+   <div class="rng"><label for="trLang">Translate speech to</label><select id="trLang" class="keep"><option value="off">off</option><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="es">Español</option><option value="it">Italiano</option><option value="tr">Türkçe</option><option value="uk">Українська</option><option value="ar">العربية</option><option value="zh">中文</option></select></div>
+   <p class="state">Bubbles and transcript show the translation. The browser translates (Chrome 138+); the first use of a language downloads it.</p></section>
   <section><h2>Onsets<small>+ = right of the camera</small></h2><ul id="onsets"><li>none yet</li></ul></section>
   <section><h2>Servo<small id="folTag"></small></h2><p class="state" id="folDetail">-</p></section>
   <section><h2>Speech filter</h2><div class="chips"><label><input type="checkbox" id="speechFilter">Only the speaker's direction</label></div>
@@ -701,13 +727,22 @@ const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 new EventSource('/sound').onmessage=e=>{snd=JSON.parse(e.data);
   if(snd.map){sndMap=b64(snd.map); sndRing=b64(snd.ring);
     if(hc.width!=snd.w||hc.height!=snd.h){hc.width=snd.w; hc.height=snd.h; bc.width=snd.w;}
-    const im=hctx.createImageData(snd.w,snd.h), bm=bctx.createImageData(snd.w,1); colMax=0; colAt=-1;
-    for(let i=0;i<sndMap.length;i++){im.data.set(LUT[sndMap[i]],i*4);}
-    for(let x=0;x<snd.w;x++){let m=0; for(let y=0;y<snd.h;y++) m=Math.max(m,sndMap[y*snd.w+x]);
-      if(m>colMax){colMax=m; colAt=x;} const a=m<140?0:(m-140)/115;
-      bm.data.set([255,122,26,Math.round(a*a*120)],x*4);}
-    hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
+    buildSound();}
   sndPanel();};
+// the picture's sound layer from the display settings (Bench: Sound in the picture)
+const sndOp=()=>+$('sndOp').value, sndThr=()=>+$('sndThr').value*255;
+function buildSound(){if(!sndMap) return;
+  const o=sndOp(), th=sndThr(), im=hctx.createImageData(snd.w,snd.h), bm=bctx.createImageData(snd.w,1), d=im.data; colMax=0; colAt=-1;
+  for(let i=0;i<sndMap.length;i++){const v=sndMap[i], c=LUT[v]; d[i*4]=c[0]; d[i*4+1]=c[1]; d[i*4+2]=c[2];
+    d[i*4+3]=v<=th?0:Math.min(1,(v-th)/115)*200*o;}
+  for(let x=0;x<snd.w;x++){let m=0; for(let y=0;y<snd.h;y++) m=Math.max(m,sndMap[y*snd.w+x]);
+    if(m>colMax){colMax=m; colAt=x;} const a=m<=th?0:(m-th)/(255-th);
+    bm.data.set([255,122,26,Math.round(a*a*150*o)],x*4);}
+  hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
+let sndStyle=localStorage.getItem('kit2026.sndStyle')||'band';
+function styleShow(){for(const b of document.querySelectorAll('#sndStyle button')) b.classList.toggle('on',b.dataset.v===sndStyle);}
+for(const b of document.querySelectorAll('#sndStyle button')) b.onclick=()=>{sndStyle=b.dataset.v; localStorage.setItem('kit2026.sndStyle',sndStyle); styleShow();};
+styleShow();
 const wrapDeg=a=>((a%360)+540)%360-180;
 const live=()=>snd&&snd.connected&&snd.map;
 const rel=az=>snd&&snd.flipped?wrapDeg(az-(snd.yaw??270)):wrapDeg((snd&&snd.yaw!=null?snd.yaw:270)-az);  // + = right
@@ -724,11 +759,11 @@ function fit(c,w,h){const dpr=window.devicePixelRatio||1;
 function drawSound(w,h){
   if(!live()) return;
   ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
-  if(bench()&&$('showHeat').checked) ctx.drawImage(hc,0,0,w,h);
-  else{ctx.drawImage(bc,0,0,w,h);                                   // the bearing band, opacity = energy
-    if(colAt>=0&&colMax>170){const x=Math.round((colAt+.5)/snd.w*w)+.5;
-      ctx.strokeStyle=OR; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}}
-  for(const t of snd.hits){if(t.u==null||t.age>0.8) continue;        // an onset: a short white pulse
+  if(sndStyle==='heat') ctx.drawImage(hc,0,0,w,h);                 // the full heatmap
+  else if(sndStyle==='band') ctx.drawImage(bc,0,0,w,h);             // the bearing band, opacity = energy
+  if(sndStyle!=='off'&&$('peakLine').checked&&colAt>=0&&colMax>Math.max(170,sndThr())){   // the line at the loudest column
+    const x=Math.round((colAt+.5)/snd.w*w)+.5; ctx.strokeStyle=OR; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}
+  if($('showOnsets').checked) for(const t of snd.hits){if(t.u==null||t.age>0.8) continue;        // an onset: a short white pulse
     const k=1-t.age/0.8, x=Math.round(t.u*w)+.5; ctx.strokeStyle=`rgba(255,255,255,${k})`; ctx.lineWidth=1+3*k;
     ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}
 }
@@ -748,7 +783,7 @@ function drawScope(){
   for(const [r,t] of [[0,'0°'],[90,'90°R'],[180,'180°'],[-90,'90°L']]){const [x,y]=P(r,R+(small?13:18));
     g.textAlign=r==90?'left':r==-90?'right':'center'; g.fillText(t,x+(r==90?-4:r==-90?4:0),y);} g.textAlign='center';
   const on=live(), fo=folOn();
-  if(on&&bench()){const sf=snd.speech_filter; if(sf&&sf.enabled&&sf.deg!=null){const r=rel(sf.deg);   // what Whisper listens to
+  if(on){const sf=snd.speech_filter; if(sf&&sf.enabled&&sf.deg!=null){const r=rel(sf.deg);   // what Whisper listens to
     g.fillStyle='rgba(255,255,255,.07)'; g.beginPath(); g.moveTo(cx,cy); g.arc(cx,cy,R,A(r-sf.half),A(r+sf.half)); g.closePath(); g.fill();}}
   if(on){const pts=[]; for(let i=0;i<360;i++){const r=rel(i); pts.push([r,R0+(R-R0)*sndRing[i]/255]);}
     pts.sort((a,b)=>a[0]-b[0]); g.beginPath(); pts.forEach(([r,rad],i)=>{const [x,y]=P(r,rad); i?g.lineTo(x,y):g.moveTo(x,y);}); g.closePath();
@@ -819,7 +854,7 @@ function draw(){
     for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
     trackSpeaker(best,now); if(best) srcName=best.name;
     const fs=w<700?11:12, th=Math.round(fs*1.5), b=bench();
-    if(!b||$('showBoxes').checked) for(const d of dets){
+    if($('showBoxes').checked) for(const d of dets){
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
       const txt=b?`${d.name} ${(d.conf*100).toFixed(0)}%`:d.name;
       if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.strokeRect(X,Y,W,H); tag(ctx,txt,X-1.25,Y>=th+2?Y-th-1:Y+1,OR,'#111',fs);}
@@ -846,15 +881,15 @@ function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur=''
   for(const wd of words){const t=cur?cur+' '+wd:wd; if(ctx.measureText(t).width>maxW&&cur){lines.push(cur); cur=wd;} else cur=t;}
   if(cur) lines.push(cur); return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;}
 function drawBubble(w,h,now){
-  const want=speech&&speech.text&&(!bench()||$('showSpeech').checked)&&now-speech.t<FINAL_MS;
+  const want=speech&&speech.text&&$('showSpeech').checked&&now-speech.t<FINAL_MS, said=speech&&(speech.tr||speech.text);
   const inView=want&&speaker&&now-speaker.seenT<=1000;
   const sub=$('sub'), showSub=!!(want&&!inView);
   if(sub.hidden===showSub){sub.hidden=!showSub;}
-  if(showSub&&$('subTxt').textContent!==speech.text){$('subTxt').textContent=speech.text;
+  if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
     $('subDir').textContent=snd&&snd.peak_deg!=null?'from '+dirText(snd.peak_deg):'';}
   if(!inView) return;
   const fs=Math.max(14,Math.round(w/52)); ctx.font=`${speech.final?'':'italic '}${fs}px ${FONT}`;
-  const lines=wrapText(speech.text,Math.min(w*0.42,460)), lh=fs*1.3, pad=fs*0.6;
+  const lines=wrapText(said,Math.min(w*0.42,460)), lh=fs*1.3, pad=fs*0.6;
   const bw=Math.max(...lines.map(l=>ctx.measureText(l).width))+2*pad, bh=lines.length*lh+2*pad-(lh-fs);
   const [x1,y1,x2]=speaker.box, cx=(x1+x2)/2*w, top=y1*h, tail=fs*0.6;
   let bx=Math.min(Math.max(cx-bw/2,6),w-bw-6), by=top-tail-bh-fs*1.7, below=false;
@@ -874,7 +909,41 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
   lastAsr=performance.now();
   if(r.type==='final'&&!r.text){if(speech&&speech.utt===r.utt&&!speech.final) speech=null; return;}
   if(r.type==='partial'&&speech&&speech.final&&speech.utt===r.utt) return;
-  speech={utt:r.utt, text:r.text, final:r.type==='final', t:performance.now()};};
+  speech={utt:r.utt, text:r.text, final:r.type==='final', t:performance.now()};
+  if(speech.final){const item={text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=speech;
+    heard.unshift(item); heard.length=Math.min(heard.length,30);
+    translate(r.text).then(tr=>{if(tr){item.tr=tr; sp.tr=tr; showTx();}});}
+  showTx();};
+// ---- transcript in the main window (Bench: View > Transcript)
+const heard=[];
+function showTx(){const box=$('tx'); box.hidden=!$('showTx').checked; if(box.hidden) return;
+  const p=speech&&!speech.final?`<li><time>now</time><span class="p">${esc(speech.text)}</span></li>`:'';
+  $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
+    ||'<li class="none">Nothing said yet</li>';}
+// ---- translation with the browser's on-device Translator API (Chrome 138+), finals only
+let trObj=null, trKey='';
+const trState=t=>{$('trState').textContent=t;};
+async function translator(){
+  const src=setDef&&setDef.values.language||'en', tgt=$('trLang').value;
+  if(tgt==='off'||tgt===src){trState(tgt==='off'?'':'same language'); return null;}
+  if(!('Translator' in self)){trState('not supported in this browser'); return null;}
+  const key=src+'>'+tgt; if(trKey===key&&trObj) return trObj;
+  try{const av=await Translator.availability({sourceLanguage:src,targetLanguage:tgt});
+    if(av==='unavailable'){trState(`${src} → ${tgt} not available`); return null;}
+    trState(av==='available'?'':'downloading');
+    trObj=await Translator.create({sourceLanguage:src,targetLanguage:tgt,
+      monitor(m){m.addEventListener('downloadprogress',e=>trState(`downloading ${Math.round(e.loaded*100)}%`));}});
+    trKey=key; trState(`${src} → ${tgt}`); return trObj;}
+  catch(e){trState('could not start: '+e.message); trObj=null; trKey=''; return null;}}
+async function translate(text){const t=await translator(); if(!t) return null; try{return await t.translate(text);}catch(e){return null;}}
+$('trLang').addEventListener('change',()=>{trObj=null; trKey=''; translator();});   // a click: may download the language
+async function trCheck(){   // the state without starting anything (no download without a click)
+  const src=setDef&&setDef.values.language||'en', tgt=$('trLang').value;
+  if(tgt==='off'||tgt===src){trState(tgt==='off'?'':'same language'); return;}
+  if(!('Translator' in self)){trState('not supported in this browser'); return;}
+  try{const av=await Translator.availability({sourceLanguage:src,targetLanguage:tgt});
+    trState(av==='available'?`${src} → ${tgt}`:av==='unavailable'?`${src} → ${tgt} not available in this browser`:'pick the language again to download it');}
+  catch(e){trState('');}}
 const rawEl=$('raw'), rawAll=[], rawSeen=new Set();
 const srcLabel=s=>s==='tcp:5701'?'deck':s==='tcp:5700'?'laptop':s;
 const fmtT=w=>new Date(w*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -926,7 +995,8 @@ let setDef=null;
 function langShow(l){for(const b of document.querySelectorAll('.lang button')) b.classList.toggle('on',b.dataset.lang===l);}
 for(const b of document.querySelectorAll('.lang button')) b.onclick=()=>{langShow(b.dataset.lang); setSend({language:b.dataset.lang});};
 function setRender(d){
-  setDef=d; HOT=+d.values.hot; langShow(d.values.language);
+  const langWas=setDef&&setDef.values.language; setDef=d; HOT=+d.values.hot; langShow(d.values.language);
+  if(langWas!==d.values.language){trObj=null; trKey=''; trCheck();}
   $('setTag').textContent=d.changed.length?`${d.changed.length} changed`:'defaults';
   $('setNote').textContent=d.whisper_error||'';
   const groups={}; for(const f of d.schema)(groups[f.group]=groups[f.group]||[]).push(f);
@@ -950,11 +1020,16 @@ fetch('/settings').then(r=>r.json()).then(setRender).catch(()=>{$('sets').innerH
 setInterval(()=>{if(!document.querySelector('#sets :focus')) fetch('/settings').then(r=>r.json()).then(d=>{
   if(JSON.stringify(d.values)!==JSON.stringify(setDef&&setDef.values)||d.whisper_error!==(setDef&&setDef.whisper_error)) setRender(d);}).catch(()=>{});},5000);
 // ---- detections: "People only" keeps just the person boxes (and the sound source among them)
-const peopleOnly=()=>bench()&&$('peopleOnly').checked||Q.has('people');
+const peopleOnly=()=>$('peopleOnly').checked;
 const shown=r=>peopleOnly()?r.detections.filter(d=>d.name==='person'):r.detections;
 for(const el of document.querySelectorAll('.opts input, .rawbar input')){
   const v=localStorage.getItem('kit2026.'+el.id); if(v!=null) el.checked=v==='1';
-  el.addEventListener('change',()=>localStorage.setItem('kit2026.'+el.id,el.checked?'1':'0'));}
+  el.addEventListener('change',()=>{localStorage.setItem('kit2026.'+el.id,el.checked?'1':'0'); showTx();});}
+for(const el of document.querySelectorAll('.keep')){
+  const v=localStorage.getItem('kit2026.'+el.id); if(v!=null) el.value=v;
+  el.addEventListener('input',()=>{localStorage.setItem('kit2026.'+el.id,el.value); rngShow(); buildSound();});}
+function rngShow(){$('sndOpV').textContent=Math.round(sndOp()*100)+'%'; $('sndThrV').textContent=$('sndThr').value;}
+rngShow(); showTx();
 if(Q.has('people')) $('peopleOnly').checked=true;
 new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();};
 requestAnimationFrame(draw);
