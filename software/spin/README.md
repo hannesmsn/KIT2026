@@ -6,7 +6,9 @@
 - **The camera takes the whole room:** each frame's central strip is placed into a **360° panorama** at the deck's angle when the frame was taken.
 - **Page:** <http://192.168.55.1:8082/> shows the panorama, the sound over it, a heat strip, the sources with their bearings, the camera's current view and Spin / Stop.
 
-**Status (2026-12-05): tested locally only, in simulation and against stand-ins for the Jetson's feeds. Not deployed, not run on the real deck yet.**
+**Status (2026-12-05): copied to the Jetson (`~/kit2026/spin`, no service).**
+- **On the Jetson:** the self-test passes. A `--dry-run --speed 0` against the running services got the mics (784 maps in 30 s, a talker in front of the camera at −1.4°) and the camera (13 fps), and put the still view into the panorama.
+- **Not run on the real servo yet.**
 
 ## Start here
 
@@ -21,11 +23,15 @@ On the Jetson, once copied (`bash software/spin/deploy.sh`, which installs no se
 ssh jetson
 cd ~/kit2026/spin
 python3 spin_panorama.py --dry-run      # real mics and camera, simulated servo: nothing moves
-python3 spin_panorama.py --invert       # spins the deck; Ctrl-C stops the servo
+python3 spin_panorama.py --invert       # spins the deck; Ctrl-C stops the servo (ssh -t!)
 python3 spin_panorama.py --invert --save   # also saves recordings/spin_<time>.jpg + .json on exit
 ```
 
-- **Before spinning:** the camera page's **Follow speaker** switch must be off. The program checks at start. If the switch goes on while the deck spins, it stops the servo and exits, because only one program may use the servo port.
+- **Run it with `ssh -t`:** `ssh -t jetson 'cd ~/kit2026/spin && python3 spin_panorama.py --invert'`. Without `-t`, Ctrl-C only ends ssh, and the program keeps the deck spinning on the Jetson. If the connection drops, the program stops the servo (SIGHUP).
+- **The follower:** only one program may use the servo port.
+  - If `follow_speaker.py` holds the servo (its service running and the camera page's **Follow speaker** switch on), the program refuses to start.
+  - If the switch is on but no follower runs, the program turns the switch off itself.
+  - If the switch goes on while the deck spins, the program stops the servo and exits.
 - **`--invert`:** this rig's servo turns the deck the other way, as for `follow_speaker.py` (confirmed 2026-12-05).
 - **Stopping:** Ctrl-C, SIGTERM or the page's Stop stop the servo.
 

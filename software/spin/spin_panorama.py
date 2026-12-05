@@ -93,6 +93,7 @@ log = logging.getLogger("spin_panorama")
 
 CAMERA_DECK_DEG = 270.0          # the camera looks along -y of the deck
 RING_REF = 0.006                 # sound_overlay's level 1, per 40 ms period
+MAX_SPEED = 600.0                # deg/s: sts3215's limit (rated no-load ~638 deg/s at 7.4 V)
 
 
 def wrap180(d):
@@ -178,13 +179,15 @@ class Spinner:
         """What the deck was doing at t_ns, for the timing checks: (key, rate deg/s).
         key 0: standing still from still_s before to still_s after t_ns (as far as known
         yet: past now the angle is held, so a deck that has started moving since counts
-        as moving); +1 / -1: turning counterclockwise / clockwise at close to full speed;
+        as moving); +1 / -1: turning counterclockwise / clockwise at a steady speed;
         None: speeding up or slowing down."""
         dt = int(still_s * 1e9)
         if abs(self.deck_turn(t_ns + dt) - self.deck_turn(t_ns - dt)) < 0.2:
             return 0, 0.0
         r = self.rate(t_ns)
-        if self.speed > 0 and abs(r) > 0.6 * self.speed:
+        r0 = self.rate(t_ns - int(0.3e9))
+        # turning steadily, whatever speed it was told (a loaded servo may not reach it)
+        if abs(r) > 10.0 and abs(r - r0) < 0.1 * abs(r) + 3.0:
             return (1 if r > 0 else -1), r
         return None, r
 
@@ -214,7 +217,7 @@ class Spinner:
             if enabled is not None:
                 self.enabled = bool(enabled)
             if speed is not None:
-                self.speed = float(min(max(speed, 0.0), 360.0))
+                self.speed = float(min(max(speed, 0.0), MAX_SPEED))
 
 
 # ----------------------------------------------------------------------------- the room map
@@ -749,7 +752,8 @@ input{width:56px;background:#222;color:#eee;border:1px solid #555}
 #src{padding:4px 14px;color:#fc6} .sim{color:#f80;font-weight:bold}
 </style></head><body>
 <header><b>Spinning deck: 360&deg; sound map</b><span id="st">connecting...</span>
-<label>speed <input id="spd" type="number" min="0" max="360" step="5"> &deg;/s</label>
+<label>speed <input id="spdr" type="range" min="0" max="600" step="15" style="width:160px;vertical-align:middle">
+<input id="spd" type="number" min="0" max="600" step="5"> &deg;/s</label>
 <button id="go">Spin</button><button id="halt">Stop</button></header>
 <div id="wrap"><canvas id="cv"></canvas></div><div id="src"></div>
 <script>
@@ -761,6 +765,10 @@ setInterval(pull,700); pull();
 async function poll(){ try{ S=await (await fetch('/state.json')).json(); }catch(e){ S=null; } draw(); }
 setInterval(poll,120);
 async function post(o){ await fetch('/spin',{method:'POST',body:JSON.stringify(o)}); }
+let edited=0;                                   // the box and slider aren't overwritten while in use
+function setSpeed(v){ v=Math.max(0,Math.min(600,parseFloat(v)||0)); $('spd').value=v; $('spdr').value=v; edited=Date.now(); post({speed:v}); }
+$('spd').onchange=()=>setSpeed($('spd').value); $('spd').oninput=()=>{edited=Date.now();};
+$('spdr').oninput=()=>{$('spd').value=$('spdr').value; edited=Date.now();}; $('spdr').onchange=()=>setSpeed($('spdr').value);
 $('go').onclick=()=>post({enabled:true,speed:parseFloat($('spd').value)||undefined});
 $('halt').onclick=()=>post({enabled:false});
 const heatCol=v=>{v=Math.max(0,Math.min(1,v)); const r=Math.min(255,v*3*255), g=Math.max(0,Math.min(255,(v*3-1)*255)),
@@ -772,7 +780,7 @@ function draw(){
   const X=b=>((b+180)%360+360)%360/360*W, dx=W/360;
   if(imgOk) ctx.drawImage(img,0,top,W,ph);
   if(!S){ $('st').textContent='no data'; return; }
-  if(document.activeElement!==$('spd')) $('spd').value=S.speed;
+  if(Date.now()-edited>3000 && document.activeElement!==$('spd')){ $('spd').value=S.speed; $('spdr').value=S.speed; }
   for(let i=0;i<360;i++){ const a=S.age[i];                          // fade what is old
     const t=a<0?0.0:Math.min(0.55,a/Math.max(20,720/Math.max(S.speed,1))*0.55);
     if(t>0){ctx.fillStyle=`rgba(0,0,0,${t})`; ctx.fillRect(i*dx,top,dx+1,ph);} }
@@ -1078,8 +1086,20 @@ def follower_busy(url):
             st = json.loads(r.read())
     except Exception:                                  # noqa: BLE001  (receiver not running)
         return None
-    if st.get("active") or st.get("enabled"):
-        return "the camera page's 'Follow speaker' switch is on: switch it off first"
+    if st.get("running") and st.get("active"):
+        return ("follow_speaker.py holds the servo (the camera page's 'Follow speaker' switch "
+                "is on): switch it off first")
+    if st.get("enabled"):
+        # The switch is on, but no follower holds the servo (its service is stopped). Turn
+        # the switch off, so a follower that starts later doesn't take the servo from us.
+        try:
+            req = urllib.request.Request(url.rsplit("/", 1)[0] + "/follow",
+                                         json.dumps({"enabled": False}).encode(),
+                                         {"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=2).close()
+            log.info("turned the camera page's 'Follow speaker' switch off (no follower was running)")
+        except Exception as e:                         # noqa: BLE001
+            return "the 'Follow speaker' switch is on and couldn't be turned off (%s)" % e
     return None
 
 
@@ -1102,8 +1122,11 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     if args.selftest:
         sys.exit(0 if selftest() else 1)
+    if args.speed > MAX_SPEED:
+        sys.exit("--speed: at most %.0f deg/s (the servo's limit)" % MAX_SPEED)
     if args.speed > 120:
-        log.warning("%.0f deg/s: above 120 the frames blur and the servo gets loud", args.speed)
+        log.warning("%.0f deg/s: above 120 the frames blur, the sound map smears and the servo gets "
+                    "loud; above ~360 at 6.5 V the servo has tripped its overcurrent protection", args.speed)
     clock = time.monotonic_ns
     if not (args.sim or args.dry_run) and args.follow_url:
         busy = follower_busy(args.follow_url)
@@ -1120,8 +1143,9 @@ def main():
 
     def on_term(signum, frame):
         raise KeyboardInterrupt
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, on_term)
+    for name in ("SIGTERM", "SIGHUP"):       # systemctl stop / kill; the ssh session dropped
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), on_term)
 
     if args.sim:
         sim_threads(app, args, stop)
@@ -1139,7 +1163,7 @@ def main():
         if args.video != "none":
             MjpegVideo(args.video, app.on_frame, stop).start()
             app.inputs["video"] = {"source": args.video}
-        if args.angle_to:
+        if args.angle_to and not args.dry_run:     # a simulated turn would turn the real heatmap
             threading.Thread(target=FSP.angle_sender, args=(sp, args.angle_to, stop), daemon=True).start()
 
     srv = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_handler(app))
