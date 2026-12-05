@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turntable full assembly</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering model for the team, exact and quiet
+   IDEA a journal figure plate: one large model, captioned, with the parts list as its legend
+   PICTURE the full option 1 turntable in 3D, orbitable, with an exploded view
+   COLOUR white ground, ink, ultramarine for controls; the parts keep the CAD colours
+   TYPE Spectral 500 for the title, Inter for everything else
+   LAYOUT laptop: model 70% left, legend and controls right; phone: title, model, controls, notes */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#e9eaf2);--mute:light-dark(#5d6170,#a3a7ba);--line:light-dark(#dfe2ea,#262a3d);--fig:light-dark(#f3f4f8,#141626);--acc:light-dark(#1d2bd8,#8f99ff);--panel:light-dark(#fafbfd,#11131f)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1320px;margin:0 auto}
+h1{font:500 clamp(32px,4.4vw,48px)/1.05 Spectral,Georgia,serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font:600 17px/1.3 Inter,system-ui,sans-serif;margin:0 0 10px}
+.lede{max-width:68ch;margin:0;color:var(--mute)}
+.figs{display:flex;flex-wrap:wrap;gap:8px 28px;margin:18px 0 0;padding:0;list-style:none}
+.figs b{display:block;font-size:22px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.figs span{font-size:13px;color:var(--mute)}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}
+.fig{position:relative;height:min(74vh,700px);min-height:360px;background:var(--fig);border:1px solid var(--line);border-radius:6px;overflow:hidden;touch-action:none}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;text-align:center;padding:16px}
+#tag{position:absolute;left:12px;bottom:12px;padding:6px 10px;border-radius:4px;background:var(--bg);border:1px solid var(--line);font-size:14px;pointer-events:none;opacity:0;transition:opacity .12s}
+#tag.on{opacity:1}
+.views{position:absolute;top:10px;left:10px;display:flex;flex-wrap:wrap;gap:6px}
+button{font:500 14px Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;min-height:36px;padding:0 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.side{display:grid;gap:18px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px 14px 10px}
+label{display:flex;align-items:center;gap:10px;min-height:32px;font-size:14px;cursor:pointer}
+label.g{font-weight:600;margin-top:4px}
+label.p{padding-left:24px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);flex:none;margin:0}
+.sw{width:12px;height:12px;border-radius:2px;flex:none;border:1px solid rgba(0,0,0,.25)}
+.hl{color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px;margin:0}
+.val{font-variant-numeric:tabular-nums;color:var(--mute);font-size:14px;white-space:nowrap}
+.notes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;border-top:1px solid var(--line)}
+.notes p,.notes li{font-size:15px;max-width:66ch}
+.notes ul{padding-left:18px;margin:0}
+.notes li{margin-bottom:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+code{font-size:13px;overflow-wrap:anywhere;background:var(--fig);padding:1px 4px;border-radius:3px}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}.side{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.notes{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.side{grid-template-columns:minmax(0,1fr)}.fig{height:62vh}.figs b{font-size:19px}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){#tag{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>Turntable full assembly</h1>
+  <p class="lede">Option 1 as it stands in the repo on 5 December: upper deck v2 glued onto the lower level, with the Pi 4, Feather, camera, three mics, power bank, lazy-Susan bearing and servo. Drag to orbit, scroll or pinch to zoom, right-drag or two-finger drag to pan. Click a part to name it.</p>
+  <ul class="figs">
+    <li><b>283 × 246 × 100 mm</b><span>overall, servo to mic tops</span></li>
+    <li><b>r = 150 mm</b><span>mics at 90°, 210°, 330°, 260 mm apart</span></li>
+    <li><b>26 mm, 8° up</b><span>camera lens over deck underside</span></li>
+    <li><b>2 printed parts</b><span>upper deck 44 cm³, lower level 32 cm³</span></li>
+  </ul>
+</div></header>
+
+<main class="band" style="padding-top:0"><div class="wrap main">
+  <div class="fig" id="fig">
+    <div id="load">Loading model…</div>
+    <div class="views" id="views">
+      <button data-v="iso" class="on">Iso</button><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="top">Top</button>
+    </div>
+    <div id="tag"></div>
+  </div>
+  <div class="side">
+    <div class="box">
+      <h2>Exploded view</h2>
+      <input type="range" id="exp" min="0" max="80" step="1" value="0" aria-label="Explode distance in millimetres">
+      <div class="val" id="expv">0 mm apart</div>
+      <div class="row"><button id="all">Show all</button><button id="printed">Printed only</button></div>
+    </div>
+    <div class="box" id="legend"><h2>Parts</h2></div>
+  </div>
+</div></main>
+
+<section class="band notes"><div>
+  <h2>What is exact and what is a stand-in</h2>
+  <ul>
+    <li><b>Printed parts</b> are the committed STLs, exactly what goes to the printer: <code>cad/upper-deck/out/stl/upper_deck.stl</code> and <code>cad/lower-level/out/stl/lower_level.stl</code>.</li>
+    <li><b>Boards, mics and bank</b> are the simple blocks the SCAD files use for previews and clash checks, at their real positions and sizes, read from the SCAD constants.</li>
+    <li><b>Bearing and servo</b> are placeholders from <code>lower_level.scad</code>. The servo's orientation is still open, and the bearing is drawn as one square plate with its opening, without the two races and balls.</li>
+    <li><b>Not drawn:</b> the base under the bearing (still an open question), cables, screws, and the Jetson and bus adapter on the fixed side.</li>
+  </ul>
+</div><div>
+  <h2>Heights on option 1's base</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Level</th><th>Here (z)</th><th>Above base floor</th></tr></thead>
+    <tbody>
+      <tr><td>Servo horn top, bearing top</td><td>−24 mm</td><td>38.1 mm</td></tr>
+      <tr><td>Upper deck underside</td><td>0</td><td>62.1 mm</td></tr>
+      <tr><td>Camera lens</td><td>26 mm</td><td>about 88 mm</td></tr>
+      <tr><td>Mic boards</td><td>40 mm</td><td>about 102 mm</td></tr>
+    </tbody>
+  </table></div>
+  <p>Rebuild after changing a part: export its STL from the SCAD file, then run <code>.venv/Scripts/python cad/assembly/build_assembly.py</code>. It also writes <code>cad/assembly/out/full_assembly.glb</code> for Windows 3D Viewer or Blender.</p>
+</div></section>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const fig = document.getElementById('fig'), load = document.getElementById('load'), tag = document.getElementById('tag');
+const GROUP_SHIFT = {'Upper deck': 1, 'Lower level': 0, 'Drive': -0.7};
+const TARGET = new THREE.Vector3(0, 30, -10);
+const VIEWS = {iso: [0.55, -0.72, 0.42], front: [0, -1, 0.06], side: [1, 0, 0.06], top: [0, -0.01, 1]};
+
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+fig.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 5, 5000);
+camera.up.set(0, 0, 1);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.copy(TARGET);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f9c, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7);
+sun.position.set(220, -320, 420);
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.25);
+fill.position.set(-300, 260, 120);
+scene.add(fill);
+const grid = new THREE.GridHelper(400, 20);
+grid.rotation.x = Math.PI / 2;
+grid.position.set(0, 30, -61);
+grid.material.transparent = true;
+grid.material.opacity = 0.35;
+scene.add(grid);
+
+function themeColours() {
+  const cs = getComputedStyle(fig);
+  const bg = cs.backgroundColor;
+  scene.background = new THREE.Color(!bg || /rgba\(0, 0, 0, 0\)|transparent/.test(bg) ? '#f3f4f8' : bg);
+  const line = new THREE.Color(getComputedStyle(document.body).color);
+  grid.material.color = line;
+  if (grid.material.vertexColors) { grid.material.vertexColors = false; grid.material.needsUpdate = true; }
+  edgeMat.color = line.clone().lerp(scene.background, 0.55);
+}
+const edgeMat = new THREE.LineBasicMaterial({transparent: true, opacity: 0.55});
+themeColours();
+
+const parts = [], groups = {};
+let explode = 0, viewDir = VIEWS.iso;
+
+function size() {
+  const w = fig.clientWidth, h = fig.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+function frame(dir) {
+  viewDir = dir;
+  const r = 190 + explode * 0.9;
+  const fov = camera.fov * Math.PI / 180;
+  const fit = Math.max(r / Math.tan(fov / 2), r / (Math.tan(fov / 2) * camera.aspect));
+  const d = new THREE.Vector3(...dir).normalize();
+  controls.target.copy(TARGET);
+  camera.position.copy(TARGET).addScaledVector(d, fit * 1.05);
+  controls.update();
+}
+const sizer = new ResizeObserver(() => { size(); });
+sizer.observe(fig);
+size();
+frame(VIEWS.iso);
+
+function b64(s, Type) {
+  const bin = atob(s), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Type(u8.buffer);
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])); }
+function hex(c) { return '#' + c.map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join(''); }
+
+function build(data) {
+  for (const p of data.parts) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(b64(p.pos, Float32Array), 3));
+    g.setIndex(new THREE.BufferAttribute(b64(p.idx, Uint32Array), 1));
+    const mat = new THREE.MeshStandardMaterial({color: new THREE.Color(...p.color), metalness: p.metal ? 0.55 : 0.05,
+      roughness: p.metal ? 0.4 : 0.72, flatShading: true, side: THREE.DoubleSide});
+    const mesh = new THREE.Mesh(g, mat);
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    if (g.index.count / 3 > 200 || /printed/.test(p.name)) holder.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 28), edgeMat));
+    scene.add(holder);
+    const part = {name: p.name, group: p.group, color: p.color, holder, mesh, base: mat.color.clone(), printed: /printed/.test(p.name)};
+    mesh.userData.part = part;
+    parts.push(part);
+    (groups[p.group] = groups[p.group] || []).push(part);
+  }
+  const legend = document.getElementById('legend');
+  legend.insertAdjacentHTML('beforeend', Object.keys(groups).map((gname, gi) =>
+    `<label class="g"><input type="checkbox" id="g${gi}" checked data-g="${esc(gname)}">${esc(gname)}</label>` +
+    groups[gname].map(pt => { const i = parts.indexOf(pt);
+      return `<label class="p" id="row${i}"><input type="checkbox" id="p${i}" checked data-i="${i}"><span class="sw" style="background:${hex(pt.color)}"></span>${esc(pt.name)}</label>`; }).join('')
+  ).join(''));
+  legend.addEventListener('change', e => {
+    const t = e.target;
+    if (t.dataset.g !== undefined) { for (const pt of groups[t.dataset.g]) setVis(pt, t.checked); }
+    else if (t.dataset.i !== undefined) setVis(parts[+t.dataset.i], t.checked);
+    syncGroups();
+  });
+  themeColours();
+  load.remove();
+}
+function setVis(pt, on) {
+  pt.holder.visible = on;
+  document.getElementById('p' + parts.indexOf(pt)).checked = on;
+}
+function syncGroups() {
+  Object.keys(groups).forEach((gname, gi) => {
+    const vis = groups[gname].filter(pt => pt.holder.visible).length;
+    const box = document.getElementById('g' + gi);
+    box.checked = vis > 0;
+    box.indeterminate = vis > 0 && vis < groups[gname].length;
+  });
+}
+
+document.getElementById('all').addEventListener('click', () => { parts.forEach(pt => setVis(pt, true)); syncGroups(); });
+document.getElementById('printed').addEventListener('click', () => { parts.forEach(pt => setVis(pt, pt.printed)); syncGroups(); });
+const exp = document.getElementById('exp'), expv = document.getElementById('expv');
+exp.addEventListener('input', () => {
+  explode = +exp.value;
+  expv.textContent = explode + ' mm apart';
+  for (const pt of parts) pt.holder.position.z = (GROUP_SHIFT[pt.group] || 0) * explode;
+});
+document.getElementById('views').addEventListener('click', e => {
+  const v = e.target.dataset && e.target.dataset.v;
+  if (!v) return;
+  for (const b of document.querySelectorAll('#views button')) b.classList.toggle('on', b === e.target);
+  frame(VIEWS[v]);
+});
+
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let picked = null, down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(parts.filter(pt => pt.holder.visible).map(pt => pt.mesh), false)[0];
+  pick(hit ? hit.object.userData.part : null);
+});
+function pick(pt) {
+  if (picked) { picked.mesh.material.color.copy(picked.base); picked.mesh.material.emissive.setHex(0); document.getElementById('row' + parts.indexOf(picked)).classList.remove('hl'); }
+  picked = pt === picked ? null : pt;
+  if (picked) {
+    picked.mesh.material.emissive.setHex(0x1d2bd8);
+    picked.mesh.material.emissiveIntensity = 0.35;
+    document.getElementById('row' + parts.indexOf(picked)).classList.add('hl');
+    tag.textContent = picked.name + ' · ' + picked.group;
+    tag.classList.add('on');
+  } else tag.classList.remove('on');
+}
+
+const themeWatch = new MutationObserver(() => { themeColours(); });
+themeWatch.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+const mq = window.matchMedia('(prefers-color-scheme: dark)');
+if (mq.addEventListener) mq.addEventListener('change', () => { themeColours(); });
+
+(function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+
+(async () => {
+  try {
+    const res = await fetch('full_assembly.json');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const reader = res.body.getReader(), chunks = [];
+    let got = 0;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      load.textContent = 'Loading model… ' + Math.round(got / 1024) + ' KB';
+    }
+    const all = new Uint8Array(got);
+    let o = 0;
+    for (const c of chunks) { all.set(c, o); o += c.length; }
+    build(JSON.parse(new TextDecoder().decode(all)));
+  } catch (err) {
+    load.textContent = 'Could not load full_assembly.json (' + err.message + '). Opened from disk? Serve the folder: python -m http.server';
+  }
+})();
+}
+</script>
+</body>
+</html>
