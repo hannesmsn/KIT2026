@@ -22,6 +22,7 @@ Needs only what JetPack ships: python3-gi + GStreamer (h264parse, avdec_h264, jp
 import argparse
 import json
 import logging
+import math
 import os
 import queue
 import socket
@@ -580,6 +581,7 @@ PAGE = r"""<!doctype html>
  .sw[aria-checked=true] .k{border-color:var(--or);background:var(--or)}
  .sw[aria-checked=true] .k:after{left:14px;background:var(--bg)}
  #folState{font:12px var(--mono);color:var(--mut)} #folState.bad{color:var(--red)}
+ #voiceState{font:12px var(--mono);color:var(--or)} #voiceState.bad{color:var(--red)}
  .lang{display:inline-flex;border:1px solid var(--line);margin-left:auto}
  .lang button{font:500 13px var(--mono);background:none;border:0;color:var(--mut);padding:0 12px;height:38px;cursor:pointer}
  .lang button.on{background:var(--ink);color:var(--bg)}
@@ -659,6 +661,7 @@ PAGE = r"""<!doctype html>
   <div class="act">
    <button class="sw" id="follow" role="switch" aria-checked="false"><span class="k"></span>Follow speaker</button>
    <span id="folState"></span>
+   <span id="voiceState" title="Last voice command (software/voice)"></span>
    <span class="lang" title="Language Whisper listens for"><button data-lang="de">DE</button><button data-lang="en">EN</button></span>
   </div>
   <section id="tx" hidden><ul id="txList"><li class="none">Nothing said yet</li></ul></section>
@@ -667,6 +670,7 @@ PAGE = r"""<!doctype html>
   <section><h2>View<small>stays when Bench is closed</small></h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
    <label><input type="checkbox" id="peopleOnly">People only</label>
+   <label><input type="checkbox" id="markSpk" checked>Mark speaker</label>
    <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
    <label><input type="checkbox" id="showTx">Transcript</label></div></section>
   <section><h2>Sound in the picture</h2>
@@ -877,7 +881,19 @@ function readout(){const s=snd||{};
 function sndPanel(){const s=snd||{};
   led('lMic',s.off?null:!!s.connected,s.off?'off':s.connected?'':'no data');
   const [a,b]=readout(); $('rdName').textContent=a; $('rdDir').textContent=b;
-  sfShow(); folShow(); onsetList();}
+  sfShow(); folShow(); modesShow(); onsetList();}
+// ---- voice commands (software/voice/voice_commands.py, POST /modes; /sound "modes")
+// Marking and meeting are applied when the voice changes them; the checkboxes work as before.
+let modesV=0;
+function modesShow(){const m=snd&&snd.modes; if(!m) return;
+  if(m.version!==modesV){modesV=m.version;
+    const set=(id,v)=>{const el=$(id); if(v==null||el.checked===v) return; el.checked=v; el.dispatchEvent(new Event('change'));};
+    if(m.marking!=null){set('markSpk',m.marking); set('showSpeech',m.marking);}
+    if(m.meeting!=null) set('showTx',m.meeting);}
+  const v=m.voice, el=$('voiceState');
+  if(!v||v.age>8){el.textContent=''; return;}
+  el.textContent=v.ok?'\u{1F3A4} '+v.command:'\u{1F3A4} ? "'+v.heard+'"'; el.className=v.ok?'':'bad';
+  el.title=`heard: "${v.heard}"`;}
 function onsetList(){if(!bench()) return; const h=(snd&&snd.hits||[]).filter(t=>t.age<60).slice(-8).reverse();
   $('onsets').innerHTML=h.length?h.map(t=>{const r=Math.round(rel(t.deg)); return `<li><b>${r>0?'+':''}${r}°</b> ${t.age.toFixed(1)} s</li>`;}).join(''):'<li>none yet</li>';}
 // ---- speech filter (POST /speech_filter; /sound reports it back)
@@ -920,7 +936,7 @@ function draw(){
     if($('showBoxes').checked) for(const d of dets){
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
       const txt=b?`${d.name} ${(d.conf*100).toFixed(0)}%`:d.name;
-      if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.strokeRect(X,Y,W,H); tag(ctx,txt,X-1.25,Y>=th+2?Y-th-1:Y+1,OR,'#111',fs);}
+      if(d===best&&$('markSpk').checked){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.strokeRect(X,Y,W,H); tag(ctx,txt,X-1.25,Y>=th+2?Y-th-1:Y+1,OR,'#111',fs);}
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.strokeRect(X+.5,Y+.5,W,H);
         tag(ctx,txt,X,Y>=th+1?Y-th:Y+1,'rgba(0,0,0,.55)','#fff',fs); ctx.globalAlpha=1;}}
   }
@@ -1255,7 +1271,16 @@ class FollowState:
         self.enabled = False
         self.status: dict = {}
         self.t_status = None
+        self.turn = None                # {"id", "deg", "t"}: the last turn request
+        self._turn_id = 0
         self._lock = threading.Lock()
+
+    def request_turn(self, deg):
+        """Turn the deck by deg (+ = right, clockwise seen from above); None cancels a turn
+        on the way. The follower takes it from /sound "follow" "turn" (shown for 10 s)."""
+        with self._lock:
+            self._turn_id += 1
+            self.turn = {"id": self._turn_id, "deg": deg, "t": time.monotonic()}
 
     def report(self, status):
         with self._lock:
@@ -1267,18 +1292,65 @@ class FollowState:
             out: dict = {"enabled": self.enabled, "running": age is not None and age < 3.0}
             if out["running"]:
                 out.update(self.status)
+            tr = self.turn
+            if tr is not None and time.monotonic() - tr["t"] < 10.0:
+                out["turn"] = {"id": tr["id"], "deg": tr["deg"],
+                               "age": round(time.monotonic() - tr["t"], 2)}
+            return out
+
+
+class ModeState:
+    """What the voice commands switched (software/voice/voice_commands.py, POST /modes), for
+    the page: "marking" (orange box and speech bubbles on whoever speaks), "meeting" (the
+    meeting transcript is being written; the page shows its transcript list), and the last
+    command heard ("voice"), which the page shows for a few seconds. "version" counts the
+    changes: the page applies marking/meeting only when it changes, so its own checkboxes
+    keep working in between. None = never set since the receiver started."""
+
+    def __init__(self):
+        self.marking = None
+        self.meeting = None
+        self.voice = None               # {"heard", "command", "ok", "t"}
+        self.version = 0
+        self._lock = threading.Lock()
+
+    def update(self, body):
+        with self._lock:
+            changed = False
+            for k in ("marking", "meeting"):
+                if k in body:
+                    v = None if body[k] is None else bool(body[k])
+                    changed |= v != getattr(self, k)
+                    setattr(self, k, v)
+            if changed:
+                self.version += 1
+            v = body.get("voice")
+            if isinstance(v, dict):
+                self.voice = {"heard": str(v.get("heard", ""))[:300],
+                              "command": str(v.get("command", ""))[:120],
+                              "ok": bool(v.get("ok", True)), "t": time.monotonic()}
+
+    def snapshot(self):
+        with self._lock:
+            out = {"marking": self.marking, "meeting": self.meeting, "version": self.version}
+            v = self.voice
+            if v is not None and time.monotonic() - v["t"] < 30.0:
+                out["voice"] = {"heard": v["heard"], "command": v["command"], "ok": v["ok"],
+                                "age": round(time.monotonic() - v["t"], 1)}
             return out
 
 
 def make_http_handler(rx: CameraReceiver, sound=None,
                       speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701",
-                      flink=None, settings=None, follow=None):
+                      flink=None, settings=None, follow=None, modes=None):
     whisper_base = speech_url.rsplit("/", 1)[0]
     follow = follow or FollowState()
+    modes = modes or ModeState()
 
     def sound_snapshot():
         snap: dict = sound.snapshot() if sound else {"connected": False, "off": True}
         snap["follow"] = follow.snapshot()
+        snap["modes"] = modes.snapshot()
         return snap
 
     def with_deg_now(line):
@@ -1335,6 +1407,8 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 self._send(200, "application/json", json.dumps(sound_snapshot()).encode())
             elif path == "/follow.json":
                 self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
+            elif path == "/modes.json":
+                self._send(200, "application/json", json.dumps(modes.snapshot()).encode())
             elif path == "/sound":
                 self._sound_sse()
             elif path == "/speech":
@@ -1383,10 +1457,30 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                     return self._send(400, "text/plain", ("%s\n" % e).encode())
                 if self.path == "/follow/status":       # from software/servo/follow_speaker.py
                     follow.report(body)
-                else:                                   # the page's switch
-                    follow.enabled = bool(body.get("enabled"))
-                    log.info("turn to the speaker %s", "on" if follow.enabled else "off")
+                else:              # the page's switch; voice commands: also {"turn": deg}
+                    if "turn" in body:
+                        try:
+                            deg = None if body["turn"] is None else float(body["turn"])
+                            if deg is not None and not math.isfinite(deg):
+                                raise ValueError
+                        except (TypeError, ValueError):
+                            return self._send(400, "text/plain", b"turn: degrees or null\n")
+                        follow.request_turn(deg)
+                        log.info("turn request %s", "cancelled" if deg is None else "%+.0f deg" % deg)
+                    if "enabled" in body or "turn" not in body:
+                        follow.enabled = bool(body.get("enabled"))
+                        log.info("turn to the speaker %s", "on" if follow.enabled else "off")
                 return self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
+            if self.path == "/modes":                   # software/voice/voice_commands.py
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a JSON object")
+                except ValueError as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                modes.update(body)
+                return self._send(200, "application/json", json.dumps(modes.snapshot()).encode())
             if self.path != "/control":
                 return self._send(404, "text/plain", b"not found\n")
             try:

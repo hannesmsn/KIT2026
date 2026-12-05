@@ -33,6 +33,10 @@ With the Jetson on USB-C:
     - **Off after every restart** of the receiver, so the deck never turns by itself.
     - **The switch:** the receiver keeps its state and puts it in every `/sound` event as `follow`. `POST /follow {"enabled": true}` sets it from a script.
     - **Status:** the follower POSTs its state to `/follow/status` twice a second. `GET /follow.json` shows it.
+    - **Turn by an angle:** `POST /follow {"turn": 30}` turns the deck 30° to the right (+ = clockwise seen from above, negative = left; the short way round); `{"turn": null}` cancels a turn on the way. The request goes out in `/sound` `follow.turn` (`{"id", "deg", "age"}`) for 10 s; the follower takes the servo for it even with the switch off and lets go once there. A body with only `turn` leaves the switch as it is.
+  - **Voice commands** (`software/voice/`, "Keksimperium, start meeting"): `POST /modes {"marking": bool, "meeting": bool, "voice": {"heard", "command", "ok"}}`, `GET /modes.json`, and `modes` in every `/sound` event.
+    - **Marking** sets the View switches **Mark speaker** (the orange box on whoever speaks; off = all boxes thin white) and **Speech bubbles**; **meeting** sets **Transcript**. The page applies them only when the voice changes them (`version`), so the checkboxes still work by hand.
+    - **The last command** shows for 8 s next to the follow switch (🎤 start meeting; red with the words heard when it wasn't understood).
   - **Bench view:**
     - **Whisper raw output** lists every Whisper run in order, from both inputs: the text, struck through when it was rejected (and why), with confidence and no-speech probability per segment, the language, and the peak level. It also lists the utterances the VAD dropped as too short. A meter shows the VAD's level against its threshold, so you can see whether speech triggered at all.
     - **DE / EN** (demo view) sets the language Whisper listens for. There is no detection: it costs about 1 s per run with large-v3-turbo, and speech in the other language comes out translated or garbled.
