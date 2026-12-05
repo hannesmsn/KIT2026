@@ -2,3 +2,6 @@ secrets/
 .venv/
 __pycache__/
 .DS_Store
+
+# raw mic recordings (large)
+software/doa/recordings/
