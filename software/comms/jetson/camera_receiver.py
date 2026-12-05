@@ -645,8 +645,16 @@ PAGE = r"""<!doctype html>
    <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="off">Off</button></div>
    <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
    <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
-   <div class="chips opts"><label><input type="checkbox" id="peakLine" checked>Peak line</label>
-    <label><input type="checkbox" id="showOnsets" checked>Onset pulses</label></div></section>
+   <div class="rng"><label for="sndPal">Colours</label><select id="sndPal" class="keep"><option value="inferno">Inferno</option><option value="turbo">Turbo</option><option value="viridis">Viridis</option><option value="ice">Ice</option><option value="orange">Orange</option><option value="white">White</option></select></div>
+   <div class="rng"><label for="sndGam">Contrast</label><input type="range" id="sndGam" class="keep" min="0.4" max="3" step="0.1" value="1"><output id="sndGamV"></output></div>
+   <div class="rng"><label for="sndGlow">Afterglow</label><input type="range" id="sndGlow" class="keep" min="0" max="3" step="0.1" value="0"><output id="sndGlowV"></output></div>
+   <div class="rng"><label for="sndBlend">Blend</label><select id="sndBlend" class="keep"><option value="source-over">Normal</option><option value="screen">Screen</option><option value="lighter">Add</option><option value="multiply">Multiply</option></select></div>
+   <div class="chips opts"><label><input type="checkbox" id="sndHeight" checked>Height</label>
+    <label><input type="checkbox" id="sndSmooth" checked>Smooth</label>
+    <label><input type="checkbox" id="sndInBoxes">Only in boxes</label>
+    <label><input type="checkbox" id="peakLine" checked>Peak line</label>
+    <label><input type="checkbox" id="showOnsets" checked>Onset pulses</label></div>
+   <div class="setbar"><button id="sndReset">Defaults</button><span>colours, contrast and height: heatmap only</span></div></section>
   <section><h2>Translation<small id="trState"></small></h2>
    <div class="rng"><label for="trLang">Translate speech to</label><select id="trLang" class="keep"><option value="off">off</option><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="es">Español</option><option value="it">Italiano</option><option value="tr">Türkçe</option><option value="uk">Українська</option><option value="ar">العربية</option><option value="zh">中文</option></select></div>
    <p class="state">Bubbles and transcript show the translation. The browser translates (Chrome 138+); the first use of a language downloads it.</p></section>
@@ -723,21 +731,35 @@ const LUT=[...Array(256)].map((_,i)=>{const t=i/255; let k=0; while(k<stops.leng
   const [t0,...a]=stops[k], [t1,...b]=stops[k+1], f=(t-t0)/(t1-t0), al=t<0.15?0:Math.min(1,(t-0.15)/0.45)*0.72;
   return [...a.map((v,j)=>Math.round(v+(b[j]-v)*f)), Math.round(al*255)];});
 let snd=null, sndMap=null, sndRing=null, colMax=0, colAt=-1;
+// colour scales for the heatmap (rgb; alpha comes from the level). Inferno is Tim's (33a5b8d).
+const mkLUT=st=>[...Array(256)].map((_,i)=>{const t=i/255; let k=0; while(k<st.length-2&&t>st[k+1][0])k++;
+  const [t0,...a]=st[k], [t1,...b]=st[k+1], f=Math.max(0,Math.min(1,(t-t0)/(t1-t0))); return a.map((v,j)=>Math.round(v+(b[j]-v)*f));});
+const LUTS={inferno:LUT, turbo:mkLUT([[0,48,18,59],[.2,65,129,237],[.4,40,215,187],[.6,166,252,60],[.8,250,163,34],[1,228,70,16]]),
+  viridis:mkLUT([[0,68,1,84],[.25,59,82,139],[.5,33,145,140],[.75,94,201,98],[1,253,231,37]]),
+  ice:mkLUT([[0,8,16,48],[.5,40,110,220],[1,230,245,255]]), orange:mkLUT([[0,60,20,0],[.6,255,122,26],[1,255,220,170]]),
+  white:mkLUT([[0,40,40,40],[1,255,255,255]])};
+let disp=null, dispT=0;   // the levels shown: the map, with afterglow
+function updateDisp(){const now=performance.now(), tau=+$('sndGlow').value;
+  if(!disp||disp.length!==sndMap.length){disp=new Float32Array(sndMap.length); dispT=now;}
+  const k=tau>0?Math.exp(-(now-dispT)/1000/tau):0; dispT=now;
+  for(let i=0;i<sndMap.length;i++) disp[i]=Math.max(sndMap[i],disp[i]*k);}
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 new EventSource('/sound').onmessage=e=>{snd=JSON.parse(e.data);
   if(snd.map){sndMap=b64(snd.map); sndRing=b64(snd.ring);
     if(hc.width!=snd.w||hc.height!=snd.h){hc.width=snd.w; hc.height=snd.h; bc.width=snd.w;}
-    buildSound();}
+    updateDisp(); buildSound();}
   sndPanel();};
 // the picture's sound layer from the display settings (Bench: Sound in the picture)
 const sndOp=()=>+$('sndOp').value, sndThr=()=>+$('sndThr').value*255;
-function buildSound(){if(!sndMap) return;
-  const o=sndOp(), th=sndThr(), im=hctx.createImageData(snd.w,snd.h), bm=bctx.createImageData(snd.w,1), d=im.data; colMax=0; colAt=-1;
-  for(let i=0;i<sndMap.length;i++){const v=sndMap[i], c=LUT[v]; d[i*4]=c[0]; d[i*4+1]=c[1]; d[i*4+2]=c[2];
-    d[i*4+3]=v<th?0:Math.min(1,(v-th)/114.75)*0.72*255*o;}
-  for(let x=0;x<snd.w;x++){let m=0; for(let y=0;y<snd.h;y++) m=Math.max(m,sndMap[y*snd.w+x]);
+function buildSound(){if(!sndMap||!disp) return;
+  const W=snd.w, Hn=snd.h, o=sndOp(), th=sndThr(), g=+$('sndGam').value, L=LUTS[$('sndPal').value]||LUT, hgt=$('sndHeight').checked;
+  const im=hctx.createImageData(W,Hn), bm=bctx.createImageData(W,1), d=im.data, cm=new Float32Array(W); colMax=0; colAt=-1;
+  for(let x=0;x<W;x++){let m=0; for(let y=0;y<Hn;y++) m=Math.max(m,disp[y*W+x]); cm[x]=m;
     if(m>colMax){colMax=m; colAt=x;} const a=m<=th?0:(m-th)/(255-th);
     bm.data.set([255,122,26,Math.round(a*a*150*o)],x*4);}
+  for(let i=0;i<disp.length;i++){let v=hgt?disp[i]:cm[i%W]; if(g!==1) v=255*Math.pow(v/255,g);
+    const c=L[Math.min(255,Math.round(v))]; d[i*4]=c[0]; d[i*4+1]=c[1]; d[i*4+2]=c[2];
+    d[i*4+3]=v<th?0:Math.min(1,(v-th)/114.75)*0.72*255*o;}
   hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
 let sndStyle=localStorage.getItem('kit2026.sndStyle')||'band';
 // opacity and threshold are kept per style; the heatmap starts as Tim drew it (33a5b8d)
@@ -765,9 +787,14 @@ function fit(c,w,h){const dpr=window.devicePixelRatio||1;
   const g=c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h); return g;}
 function drawSound(w,h){
   if(!live()) return;
-  ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+  ctx.save(); ctx.globalCompositeOperation=$('sndBlend').value;
+  ctx.imageSmoothingEnabled=$('sndSmooth').checked; ctx.imageSmoothingQuality='high';
+  if($('sndInBoxes').checked){ctx.beginPath();                    // only inside the (shown) detection boxes
+    if(last&&last.detections&&performance.now()-lastT<1500) for(const d of shown(last)){const [x1,y1,x2,y2]=d.box; ctx.rect(x1*w,y1*h,(x2-x1)*w,(y2-y1)*h);}
+    ctx.clip();}
   if(sndStyle==='heat') ctx.drawImage(hc,0,0,w,h);                 // the full heatmap
   else if(sndStyle==='band') ctx.drawImage(bc,0,0,w,h);             // the bearing band, opacity = energy
+  ctx.restore();
   if(sndStyle!=='off'&&$('peakLine').checked&&colAt>=0&&colMax>Math.max(170,sndThr())){   // the line at the loudest column
     const x=Math.round((colAt+.5)/snd.w*w)+.5; ctx.strokeStyle=OR; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}
   if($('showOnsets').checked) for(const t of snd.hits){if(t.u==null||t.age>0.8) continue;        // an onset: a short white pulse
@@ -1086,7 +1113,13 @@ for(const el of document.querySelectorAll('.opts input, .rawbar input')){
 for(const el of document.querySelectorAll('.keep')){
   const v=localStorage.getItem('kit2026.'+el.id); if(v!=null) el.value=v;
   el.addEventListener('input',()=>{localStorage.setItem('kit2026.'+el.id,el.value); rngShow(); buildSound();});}
-function rngShow(){$('sndOpV').textContent=Math.round(sndOp()*100)+'%'; $('sndThrV').textContent=$('sndThr').value;}
+function rngShow(){$('sndOpV').textContent=Math.round(sndOp()*100)+'%'; $('sndThrV').textContent=$('sndThr').value;
+  $('sndGamV').textContent=(+$('sndGam').value).toFixed(1); $('sndGlowV').textContent=+$('sndGlow').value?$('sndGlow').value+' s':'off';}
+$('sndReset').onclick=()=>{   // the sound display back to its defaults (the heatmap as Tim drew it)
+  for(const k of Object.keys(localStorage)) if(/^kit2026\.(snd|peakLine|showOnsets)/.test(k)&&k!=='kit2026.sndStyle') localStorage.removeItem(k);
+  for(const el of document.querySelectorAll('#sndPal,#sndGam,#sndGlow,#sndBlend')) el.tagName==='SELECT'?el.selectedIndex=0:el.value=el.defaultValue;
+  for(const id of ['sndHeight','sndSmooth','sndInBoxes','peakLine','showOnsets']) $(id).checked=$(id).defaultChecked;
+  sliders(); rngShow(); buildSound();};
 rngShow(); showTx();
 if(Q.has('people')) $('peopleOnly').checked=true;
 new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now(); updateTracks(last,lastT);};
