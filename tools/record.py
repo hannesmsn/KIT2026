@@ -8,10 +8,14 @@
     python3 tools/record.py -c 3 --split --names front,left,right
                                                 -> rec_<time>_A0_front.wav, _A1_left, _A2_right
 
-Samples are 12-bit from the board; the WAV is 16-bit with the DC offset removed.
+Samples are 12-bit from the board (averaged over the ADC oversampling, see
+firmware/mic_test); the WAV is 16-bit with the DC offset removed, scaled x8 so a
+full-range ADC swing still fits (only --gain > 1 can clip it). A .json next to
+each WAV holds the exact sample rate and ADC timing (used by the DOA tools).
 """
 import argparse
 import glob
+import json
 import os
 import struct
 import subprocess
@@ -24,10 +28,17 @@ import numpy as np
 import serial
 
 MAGIC = 0xA55A
+FEATHER_VID = 0x239A
 
 
-def open_board(nch, rate):
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+def find_port():
+    from serial.tools import list_ports
+    ports = [p.device for p in list_ports.comports() if p.vid == FEATHER_VID]
+    return ports or sorted(glob.glob("/dev/cu.usbmodem*"))
+
+
+def open_board(nch, rate, port=None):
+    ports = [port] if port else find_port()
     if not ports:
         sys.exit("No board found. Plug in the Feather (and allow the accessory if macOS asks).")
     s = serial.Serial(ports[0], 115200, timeout=2)
@@ -35,7 +46,8 @@ def open_board(nch, rate):
     time.sleep(0.3)
     s.reset_input_buffer()
     # Set a low rate first so any channel count is accepted, then the real rate.
-    for cmd in (b"r8000\n", f"c{nch}\n".encode(), f"r{rate}\n".encode()):
+    # d0: average as many ADC conversions per sample as the 500 kS/s ADC allows.
+    for cmd in (b"r8000\n", f"c{nch}\n".encode(), b"d0\n", f"r{rate}\n".encode()):
         s.write(cmd)
         time.sleep(0.1)
     time.sleep(0.2)
@@ -53,6 +65,11 @@ def record(s, nch, seconds):
     while not (h := s.readline().decode(errors="replace").strip()).startswith("A "):
         if not h and s.in_waiting == 0:
             sys.exit("No stream header from the board. Reflash: tools/flash.sh firmware/mic_test")
+    p = h.split()   # "A nch rate adc_rate oversample t_first_us" (older firmware: "A nch rate")
+    meta = {"rate": float(p[2]), "channels": nch, "firmware": "firmware/mic_test"}
+    meta.update({"adc_rate": float(p[3]), "oversample": int(p[4])} if len(p) >= 6
+                else {"adc_rate": float(p[2]) * nch, "oversample": 1})
+    meta["channel_spacing_us"] = 1e6 / meta["adc_rate"]
 
     out = np.zeros(want, dtype=np.uint16)
     got = 0          # samples placed so far
@@ -88,7 +105,7 @@ def record(s, nch, seconds):
     time.sleep(0.1)
     s.write(b"r48000\n")
     s.write(b"s")
-    return out.reshape(-1, nch), dropped
+    return out.reshape(-1, nch), dropped, meta
 
 
 def write_wav(path, pcm, rate):
@@ -118,6 +135,7 @@ def main():
                    help="write one mono WAV per mic instead of one multichannel WAV")
     p.add_argument("--names", help="labels per mic for --split file names, e.g. front,left,right")
     p.add_argument("--play", action="store_true", help="play the file(s) afterwards")
+    p.add_argument("--port", help="serial port (default: auto)")
     a = p.parse_args()
     names = [n.strip() for n in a.names.split(",")] if a.names else None
     if names and (not a.split or len(names) != a.channels):
@@ -128,15 +146,18 @@ def main():
         datetime.now().strftime("rec_%Y%m%d_%H%M%S.wav"))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 
-    s = open_board(a.channels, a.rate)
+    s = open_board(a.channels, a.rate, a.port)
     s.rate = a.rate
     print(f"Recording {a.seconds:g} s, {a.channels} ch at {a.rate} Hz...")
-    data, dropped = record(s, a.channels, a.seconds)
+    raw, dropped, meta = record(s, a.channels, a.seconds)
     s.close()
 
-    x = data.astype(np.float32)
+    data = raw.astype(np.float32) / meta["oversample"]   # 12-bit counts
+    x = data
     dc = x.mean(axis=0)
-    pcm = np.clip((x - dc) * 16 * a.gain, -32768, 32767).astype("<i2")
+    # x8 keeps any sample inside 16 bits with the DC removed (x16 clipped the
+    # top of loud sounds, since the mics rest below mid-scale); only --gain > 1 can clip
+    pcm = np.clip(np.round((x - dc) * 8 * a.gain), -32768, 32767).astype("<i2")
     if a.split:
         files = split_paths(out, a.channels, names)
         for ch, path in enumerate(files):
@@ -144,13 +165,16 @@ def main():
     else:
         files = [out]
         write_wav(out, pcm, a.rate)
+    for path in files:
+        with open(os.path.splitext(path)[0] + ".json", "w") as f:
+            json.dump(dict(meta, gain=a.gain), f, indent=1)
 
     print("Saved:" if a.split else f"Saved {os.path.relpath(out)}")
     for ch in range(a.channels):
         col = data[:, ch]
         label = os.path.relpath(files[ch]) if a.split else f"A{ch}"
         print(f"  {label}: rest {dc[ch] / 4095 * 3.3:.2f} V, "
-              f"peak-to-peak {int(col.max()) - int(col.min())} of 4095 counts"
+              f"peak-to-peak {col.max() - col.min():.0f} of 4095 counts"
               + ("  (clipping!)" if col.min() < 5 or col.max() > 4090 else ""))
     if dropped:
         print(f"  {dropped / a.channels / a.rate * 1000:.0f} ms dropped (USB too slow), filled with silence")

@@ -11,9 +11,10 @@ tools/record.py -c 3).
 of the claps in them. Claps are found automatically (impulsive onsets).
 
 Methods (all in the plane of the three mics, all with the round-robin offset
-of the ADC corrected):
+of the ADC corrected; adc rate from the recording's .json, see doa_live.py):
   srp-phat      SRP with full phase transform (beta 1)
-  srp-b0.7      SRP with partial phase transform (beta 0.7)
+  srp-b0.7      SRP with partial phase transform (beta 0.7), as doa_live.py
+  srp-b0.7-far  the same with the far-field model instead of a source at --range
   srp-xcorr     SRP without whitening (beta 0) = steered plain correlation
   gcc-ls        per pair: plain cross-correlation lag (sub-sample), then a
                 least-squares fit of the direction vector to the 3 lags
@@ -27,11 +28,19 @@ lengths are swept to show how much room echo each method tolerates.
 gcc-ls also yields |u|, the in-plane part of the direction vector: about 1 for
 a source in the mic plane, smaller for one above or below it.
 
-Geometry self-calibration: the 3 lags are linear in the mic offsets once the
-direction is known, so mic positions can be fitted from labelled claps.
-Reported as leave-one-group-out: calibrate on the other groups, test on one.
+The SRP methods assume a source --range m away (near field, default 1 m); the
+least-squares methods (gcc-ls, onset-ls) use the far-field model.
+
+Calibration, both reported as leave-one-group-out (calibrate on the other
+groups, test on one):
+  geometry  the 3 lags are linear in the mic offsets once the direction is
+            known, so mic positions can be fitted from labelled claps (4 numbers)
+  delays    a fixed extra delay per channel (mic / amplifier differences),
+            2 numbers. --save-cal CAL.json writes them (fitted on all claps) for
+            doa_live.py --cal; --cal applies a saved one here.
 """
 import argparse
+import json
 import sys
 
 import numpy as np
@@ -97,8 +106,11 @@ def fit_direction(tdoa, pos):
     return np.degrees(np.arctan2(u[1], u[0])) % 360, float(np.hypot(*u))
 
 
+DELAYS = np.zeros(3)  # per-channel extra delay (s), from --cal
+
+
 def pair_tdoas(seg, fs, phat=False):
-    rr = np.arange(3) / ADC_RATE
+    rr = np.arange(3) / ADC_RATE + DELAYS
     return np.array([xcorr_lag(seg[i], seg[j], fs, phat) / fs - (rr[i] - rr[j])
                      for i, j in d.PAIRS])
 
@@ -113,13 +125,29 @@ def onset_times(seg, fs, frac=0.3):
             a, b = env[k, idx - 1], env[k, idx]
             th = frac * env[k].max()
             idx = idx - 1 + (th - a) / (b - a + 1e-12)
-        t.append(idx / fs + k / ADC_RATE)
+        t.append(idx / fs + k / ADC_RATE + DELAYS[k])
     t = np.array(t)
     return np.array([t[i] - t[j] for i, j in d.PAIRS])
 
 
 def err(a, b):
     return abs((a - b + 180) % 360 - 180)
+
+
+PAIR_DELAY = np.array([[-1, 0], [0, -1], [1, -1]], float)   # (o0-o1, o0-o2, o1-o2), o0 = 0
+
+
+def far_tdoas(ang, pos):
+    u = np.array([np.cos(np.deg2rad(ang)), np.sin(np.deg2rad(ang))])
+    t = -(pos @ u) / d.C
+    return np.array([t[i] - t[j] for i, j in d.PAIRS])
+
+
+def calibrate_delays(tdoas, truths, pos):
+    """Extra delay of A1 and A2 relative to A0 (s) that best explains the lags."""
+    r = np.concatenate([t - far_tdoas(a, pos) for t, a in zip(tdoas, truths)])
+    o, *_ = np.linalg.lstsq(np.tile(PAIR_DELAY, (len(tdoas), 1)), r, rcond=None)
+    return o
 
 
 def calibrate(tdoas, truths):
@@ -142,14 +170,21 @@ def main():
     p.add_argument("--labels", required=True)
     p.add_argument("--radius", type=float, default=0.07)
     p.add_argument("--mics", type=d.parse_mics, default=[0.0, 120.0, 240.0])
+    p.add_argument("--range", type=float, default=1.0,
+                   help="assumed source distance (m) for the SRP methods, 0 = far field")
     p.add_argument("--onset-k", type=float, default=30.0,
                    help="clap threshold, multiples of the quiet envelope level")
+    p.add_argument("--cal", metavar="CAL.json", help="apply saved per-channel delays")
+    p.add_argument("--save-cal", metavar="CAL.json", help="save per-channel delays fitted on all claps")
     args = p.parse_args()
 
-    global ADC_RATE
+    global ADC_RATE, DELAYS
     x, fs = d.read_wav(args.recording)
     x = x.astype(float)
-    ADC_RATE = fs * 3
+    ADC_RATE = d.read_meta(args.recording, fs)["adc_rate"]
+    cal = d.load_cal(args.cal)
+    if cal is not None:
+        DELAYS = cal
     y = bandpass(x, fs)
     lo, hi = x.min(axis=1, keepdims=True), x.max(axis=1, keepdims=True)
     labels = []
@@ -186,14 +221,16 @@ def main():
         segs_y = [y[:, o - pre:o - pre + n] for o, _, _ in claps]
         segs_x = [x[:, o - pre:o - pre + n] for o, _, _ in claps]
         nfft = 1 << int(np.ceil(np.log2(n)))
-        for beta, name in ((1.0, "srp-phat"), (0.7, "srp-b0.7"), (0.0, "srp-xcorr")):
-            doa = d.Doa(args.radius, args.mics, fs=fs, nfft=nfft, beta=beta)
+        for beta, name, rng in ((1.0, "srp-phat", args.range), (0.7, "srp-b0.7", args.range),
+                                (0.7, "srp-b0.7-far", 0), (0.0, "srp-xcorr", args.range)):
+            # rectangular window: the clap sits at the start
+            doa = d.Doa(args.radius, args.mics, fs=fs, nfft=nfft, beta=beta, adc_rate=ADC_RATE,
+                        range_m=rng, delays=DELAYS, window="rect")
             est = []
             for s in segs_x:
                 fr = np.zeros((3, nfft))
                 fr[:, :s.shape[1]] = s - s.mean(1, keepdims=True)
-                doa.win = np.ones(nfft, np.float32)   # rectangular: the clap sits at the start
-                est.append(doa.grid[np.argmax(doa.analyze(fr)[1])])
+                est.append(doa.peak(doa.analyze(fr)[1])[0])
             record(f"{name} {wms}ms", est)
         record(f"gcc-ls {wms}ms", [fit_direction(pair_tdoas(s, fs), pos)[0] for s in segs_y])
         record(f"gccphat-ls {wms}ms", [fit_direction(pair_tdoas(s, fs, True), pos)[0] for s in segs_y])
@@ -241,6 +278,25 @@ def main():
     nominal = np.array([err(fit_direction(t, pos)[0], a) for t, a in zip(td, truths)])
     print(f"gcc-ls 10 ms, nominal geometry:        median {np.median(nominal):5.1f}  mean {nominal.mean():5.1f} deg")
     print(f"gcc-ls 10 ms, calibrated (leave-one-group-out): median {np.median(cv):5.1f}  mean {cv.mean():5.1f} deg")
+
+    # per-channel delay calibration (on top of --cal, if given)
+    o = calibrate_delays(td, truths, pos)
+    print(f"\nper-channel delay vs A0 (all claps): A1 {o[0] * 1e6:+.1f} us, A2 {o[1] * 1e6:+.1f} us "
+          f"({o[0] * fs:+.2f} / {o[1] * fs:+.2f} samples)")
+    cv = []
+    for g in np.unique(groups):
+        m = groups == g
+        og = calibrate_delays(td[~m], truths[~m], pos)
+        cv += [err(fit_direction(t - PAIR_DELAY @ og, pos)[0], a) for t, a in zip(td[m], truths[m])]
+    cv = np.array(cv)
+    print(f"gcc-ls 10 ms, delay-calibrated (leave-one-group-out): median {np.median(cv):5.1f}  mean {cv.mean():5.1f} deg")
+    if args.save_cal:
+        total = DELAYS + np.r_[0.0, o]
+        with open(args.save_cal, "w") as f:
+            json.dump({"delays_us": [round(v * 1e6, 2) for v in total],
+                       "from": args.recording, "claps": len(claps),
+                       "note": "extra delay per channel A0, A1, A2 (us), for doa_live.py --cal"}, f, indent=1)
+        print(f"saved {args.save_cal}")
 
 
 if __name__ == "__main__":

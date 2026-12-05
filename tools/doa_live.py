@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Direction-of-arrival test for the 3 Feather mics (firmware/mic_test).
 
-    python3 tools/doa_live.py --check                 all 3 channels alive? sample rate?
+    python3 tools/doa_live.py --check                 channels alive? rates, channel timing, USB latency
     python3 tools/doa_live.py                         live polar plot + detections
-    python3 tools/doa_live.py --record                same, saves recordings/doa_<time>.wav
+    python3 tools/doa_live.py --record                same, saves recordings/doa_<time>.wav (+ .json)
     python3 tools/doa_live.py --replay FILE.wav       run the detector on a 3-channel WAV
     python3 tools/doa_live.py --selftest              simulated sources, no hardware
 
 The port is found automatically (Feather USB ID on Windows/Linux/Mac, else the
 first /dev/cu.usbmodem*); pass --port to override. Recordings use the same WAV
 format as tools/record.py (-c 3), so its recordings can be replayed here too.
+Each recording gets a .json next to it with the exact sample and ADC rates.
 
 Geometry: mic angles are degrees counterclockwise in the plane of the mics, in
 channel order (A0, A1, A2). Default: 0, 120, 240 on a 7 cm radius; 0 deg =
@@ -17,14 +18,34 @@ towards A0. These are test-rig values: pass --radius / --mics for other rigs.
 If a clap at A1 shows up at A2, the order is mirrored: use --mics 0,240,120.
 
 Method: the direction comes from the arrival-time differences between the mic
-pairs (TDOA), via SRP-PHAT: per frame, the cross-spectrum of each pair is
-compared with the phase each candidate direction (1 deg grid) would produce;
-the best match over all 3 pairs wins. The ADC samples A0, A1, A2 one after
-another (round robin), so channel k lags channel 0 by k/(3*rate); the model
-includes that offset. See tools/doa_compare.py for other methods.
+pairs (TDOA), via SRP-PHAT: the cross-spectrum of each pair is compared with
+the phase each candidate direction (1 deg grid, refined between grid points)
+would produce; the best match over all 3 pairs wins.
+
+Timing model, per channel:
+  - The single ADC converts A0, A1, A2 one after another. The firmware runs it
+    at up to 500 kS/s (432 kS/s for 3 x 48 kHz), so channel k is sampled
+    k/adc_rate = 2.3 us after A0, and it averages 3 conversions per sample.
+    adc_rate comes from the stream header or the recording's .json (older
+    recordings without one: 3 x the sample rate, 6.9 us per channel).
+  - Optional extra delay per channel (mic and amplifier differences), measured
+    with tools/doa_compare.py --save-cal and loaded with --cal.
+  - Near field: the model assumes a source --range m from the array centre
+    (default 1 m; 0 = far field). With a 7 cm radius the far-field model is off
+    by up to 1 deg at 1 m and 2 deg at 0.5 m; range itself is not measurable
+    from the wavefront at this size (see --selftest).
+
+Detection: a sound counts when its level jumps (rise_db within 50 ms) above a
+tracked noise floor, so room echoes, which only decay, don't trigger it. The
+onset is located to about a millisecond and the direction is taken from the
+--window ms starting 1 ms before it: the direct sound, before most echoes.
+Times printed are stream times (sample index / rate), not PC clock times.
+See tools/doa_compare.py for other methods.
 """
 import argparse
+import collections
 import glob
+import json
 import os
 import struct
 import sys
@@ -39,28 +60,46 @@ C = 343.0                          # speed of sound, m/s (about 20 deg C)
 RATE = 48000                       # per channel, Hz
 NCH = 3
 MAGIC = 0xA55A                     # chunk header of the mic_test audio stream
+MAGIC_ERR = 0xA5EE                 # firmware: ADC FIFO overflow, stream stopped
 PAIRS = [(0, 1), (0, 2), (1, 2)]
 FEATHER_VID = 0x239A               # Adafruit
+ADC_MAX = 4095
 RECORDINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "recordings")
+
+
+def mic_positions(radius, mic_deg):
+    a = np.deg2rad(np.asarray(mic_deg, float))
+    return radius * np.stack([np.cos(a), np.sin(a)], 1)                 # (3, 2)
+
+
+def arrival_times(pos, u, range_m=None):
+    """Arrival time at each mic relative to the array centre, for sources in
+    directions u (G, 2): a plane wave if range_m is 0/None, else a point source
+    range_m from the centre (near field)."""
+    if not range_m:
+        return -(u @ pos.T) / C
+    src = range_m * u
+    return (np.linalg.norm(src[:, None, :] - pos[None], axis=2) - range_m) / C
 
 
 class Doa:
     def __init__(self, radius, mic_deg, fs=RATE, nfft=1024, fmin=300.0, fmax=7000.0,
-                 ngrid=360, rr_correct=True, beta=0.7, adc_rate=None):
+                 ngrid=360, rr_correct=True, beta=0.7, adc_rate=None, range_m=1.0,
+                 delays=None, window="hann"):
         self.nfft, self.beta = nfft, beta
-        self.win = np.hanning(nfft).astype(np.float32)
+        self.win = (np.hanning(nfft) if window == "hann" else np.ones(nfft)).astype(np.float32)
         f = np.fft.rfftfreq(nfft, 1 / fs)
         self.band = (f >= fmin) & (f <= fmax)
         w = 2 * np.pi * f[self.band]
-        a = np.deg2rad(np.asarray(mic_deg, float))
-        pos = radius * np.stack([np.cos(a), np.sin(a)], 1)               # (3, 2)
+        pos = mic_positions(radius, mic_deg)
         self.grid = np.arange(ngrid) * 360.0 / ngrid
         g = np.deg2rad(self.grid)
         u = np.stack([np.cos(g), np.sin(g)], 1)                          # (G, 2)
-        t_arr = -(u @ pos.T) / C            # arrival time vs array centre (G, 3)
+        t_arr = arrival_times(pos, u, range_m)                           # (G, 3)
         adc_rate = adc_rate or fs * NCH
         rr = np.arange(3) / adc_rate if rr_correct else np.zeros(3)
-        tau = rr[None, :] - t_arr           # x_m[n] = s(n/fs + tau_m)
+        extra = np.zeros(3) if delays is None else np.asarray(delays, float)
+        tau = rr[None, :] - t_arr - extra[None, :]   # x_m[n] = s(n/fs + tau_m)
         self.steer = np.stack([np.exp(-1j * np.outer(tau[:, i] - tau[:, j], w))
                                for i, j in PAIRS]).astype(np.complex64)  # (P, G, B)
 
@@ -77,56 +116,121 @@ class Doa:
         srp = np.einsum("pgb,pb->g", self.steer, W).real / len(PAIRS)
         return level, srp
 
+    def peak(self, srp):
+        """Best direction, refined between grid points (parabola), and its SRP value."""
+        n = len(srp)
+        k = int(np.argmax(srp))
+        a, b, c = srp[(k - 1) % n], srp[k], srp[(k + 1) % n]
+        den = a - 2 * b + c
+        off = 0.5 * (a - c) / den if den < 0 else 0.0
+        return float((self.grid[k] + off * 360.0 / n) % 360), float(b)
+
+
+def bandpass(x, fs, lo=300.0, hi=7000.0):
+    X = np.fft.rfft(x - x.mean(axis=-1, keepdims=True), axis=-1)
+    f = np.fft.rfftfreq(x.shape[-1], 1 / fs)
+    X[..., (f < lo) | (f > hi)] = 0
+    return np.fft.irfft(X, x.shape[-1], axis=-1)
+
+
+Hit = collections.namedtuple("Hit", "index angle conf snr clipped")
+
 
 class Detector:
-    """Gate frames on loudness above a tracked noise floor and group loud frames
-    into events. An event is reported once, from the best frame of its first
-    `look` seconds (direct sound, before the room's echoes take over); a sound
-    that goes on is reported again every `repeat` seconds."""
+    """Onset detector + direction from the direct sound (see the module doc).
 
-    def __init__(self, doa, hop_s, gate_db=8.0, look=0.06, repeat=0.3, quiet=0.1):
-        self.doa, self.gate = doa, gate_db
-        self.hop_s, self.look, self.repeat, self.quiet = hop_s, look, repeat, quiet
+    feed() takes consecutive blocks of samples; each block is analysed in hops.
+    rails: per-channel (lo, hi) sample values that mean clipping (live: ADC
+    0 and 4095; WAV replay: the file's extremes)."""
+
+    def __init__(self, fs, radius, mics, nfft=1024, hop=256, gate_db=8.0, rise_db=6.0,
+                 rise_s=0.05, dead=0.1, window=0.04, pre=0.001, rails=None, **doa_kw):
+        self.fs, self.nfft, self.hop = fs, nfft, hop
+        self.frame_doa = Doa(radius, mics, fs=fs, nfft=nfft, **doa_kw)
+        self.win_n = max(64, int(round(window * fs)))
+        self.win_doa = Doa(radius, mics, fs=fs, nfft=1 << int(np.ceil(np.log2(self.win_n))),
+                           window="rect", **doa_kw)
+        self.grid = self.frame_doa.grid
+        self.pre = int(round(pre * fs))
+        self.gate, self.rise = gate_db, rise_db
+        self.rise_hops = max(1, int(round(rise_s * fs / hop)))
+        self.dead = int(dead * fs)
+        self.ctx = nfft + 1024                      # samples before a hop kept for locating
+        self.keep = self.ctx + self.win_n + nfft + hop
+        self.rails = rails
+        self.heat = np.zeros_like(self.grid)
+        self.reset()
+
+    def reset(self, start=0):
+        """Start over (after a gap in the stream): start = index of the next sample."""
+        self.buf = np.zeros((NCH, 0), np.float32)
+        self.end = start                 # absolute index just after buf
+        self.done = start + self.nfft - self.hop   # end of the last analysed hop
         self.floor = None
-        self.heat = np.zeros_like(doa.grid)
-        self.age = None          # seconds since the current window opened
-        self.silent = 0.0
-        self.best = None
+        self.levels = collections.deque(maxlen=self.rise_hops + 1)
+        self.pending = []
+        self.last_onset = -10 ** 12
 
-    def step(self, frame):
-        level, srp = self.doa.analyze(frame)
-        if self.floor is None:
-            self.floor = level
-        loud = level > self.floor + self.gate
-        a = self.hop_s / 2.0     # floor time constants: 2 s when quiet, 60 s when loud
-        self.floor += (a / 30 if loud else a) * (level - self.floor)
-        self.heat *= 0.5 ** (self.hop_s / 3.0)
-        hit = None
-        if loud:
-            self.silent = 0.0
-            if self.age is None:
-                self.age, self.best = 0.0, None
-            if self.age <= self.look:
-                k = int(np.argmax(srp))
-                cand = (self.doa.grid[k], float(srp[k]), level - self.floor, srp)
-                if self.best is None or cand[1] > self.best[1]:
-                    self.best = cand
-            elif self.best is not None:
-                hit, self.best = self.best, None
-        elif self.age is not None:
-            self.silent += self.hop_s
-            if self.best is not None:
-                hit, self.best = self.best, None
-            if self.silent >= self.quiet:
-                self.age = None
-        if self.age is not None:
-            self.age += self.hop_s
-            if loud and self.age > self.repeat:
-                self.age, self.best = 0.0, None
-        if hit:
-            self.heat += np.clip(hit[3], 0, None)
-            hit = hit[:3]
-        return srp, hit
+    def feed(self, x):
+        """x: (3, n) next samples. Returns (srp of the last hop or None, [Hit, ...])."""
+        self.buf = np.concatenate([self.buf, np.asarray(x, np.float32)], axis=1)
+        self.end += x.shape[1]
+        srp, hits = None, []
+        while self.end - self.done >= self.hop:
+            self.done += self.hop
+            level, srp = self.frame_doa.analyze(self._get(self.done - self.nfft, self.done))
+            if self.floor is None:
+                self.floor = level
+            loud = level > self.floor + self.gate
+            rose = len(self.levels) and level - min(self.levels) >= self.rise
+            if loud and rose and self.done - self.last_onset >= self.dead:
+                self.pending.append((self.done, level - self.floor))
+                self.last_onset = self.done
+            self.levels.append(level)
+            a = self.hop / self.fs / 2.0  # floor time constants: 2 s when quiet, 60 s when loud
+            self.floor += (a / 30 if loud else a) * (level - self.floor)
+            self.heat *= 0.5 ** (self.hop / self.fs / 3.0)
+            while self.pending and self.end >= self.pending[0][0] + self.win_n:
+                hit = self._direction(*self.pending.pop(0))
+                if hit:
+                    hits.append(hit)
+        cut = self.buf.shape[1] - self.keep
+        if cut > 0:
+            self.buf = self.buf[:, cut:]
+        return srp, hits
+
+    def _get(self, a, b):
+        i0 = a - (self.end - self.buf.shape[1])
+        return self.buf[:, max(i0, 0):b - (self.end - self.buf.shape[1])]
+
+    def _direction(self, E, snr):
+        """E: end of the hop where the onset was seen. Locate the onset, then
+        estimate the direction from the direct sound."""
+        a = max(E - self.ctx, self.end - self.buf.shape[1])
+        seg = self._get(a, E + self.win_n)
+        y = bandpass(seg, self.fs)
+        env = np.convolve(np.abs(y).max(0), np.ones(48) / 48, "same")
+        q = E - self.nfft - a                       # where the triggering frame starts
+        if q < 48:
+            return None
+        noise = np.median(env[:q])
+        thr = max(5 * noise, 0.05 * env[q:].max())
+        rel = np.flatnonzero(env[q:E - a] > thr)
+        on = a + q + (int(rel[0]) if len(rel) else self.nfft - self.hop)
+        s = self._get(on - self.pre, on - self.pre + self.win_n)
+        if s.shape[1] < self.win_n:
+            return None
+        fr = np.zeros((NCH, self.win_doa.nfft), np.float32)
+        fr[:, :self.win_n] = s - s.mean(1, keepdims=True)
+        _, srp = self.win_doa.analyze(fr)
+        ang, conf = self.win_doa.peak(srp)
+        clipped = False
+        if self.rails is not None:
+            lo, hi = self.rails
+            near = (s <= np.asarray(lo).reshape(-1, 1) + 8) | (s >= np.asarray(hi).reshape(-1, 1) - 8)
+            clipped = bool((near.sum(axis=1) >= 3).any())
+        self.heat += np.clip(srp, 0, None)
+        return Hit(on, ang, conf, snr, clipped)
 
 
 def find_port(port=None):
@@ -140,14 +244,49 @@ def find_port(port=None):
     return ports[0]
 
 
+def parse_stream_header(line, rate):
+    """'A nch rate adc_rate oversample t_first_us' (older firmware: 'A nch rate').
+    Returns rate, adc_rate, oversample, t_first (device seconds or None)."""
+    p = line.split()
+    nch, r = int(p[1]), float(p[2])
+    if len(p) >= 6:
+        return r, float(p[3]), int(p[4]), float(p[5]) * 1e-6
+    return r, r * nch, 1, None
+
+
+def clock_sync(s, n=30):
+    """Ping the board ('t') n times; from the fastest round trip, return
+    (rtt s, device clock - host perf_counter s, host time of that ping), or None
+    if the firmware doesn't answer (older firmware)."""
+    best = None
+    for _ in range(n):
+        s.reset_input_buffer()
+        t0 = time.perf_counter()
+        s.write(b"t")
+        line = s.readline()
+        t1 = time.perf_counter()
+        if not line.startswith(b"T "):
+            return None
+        dev = int(line.split()[1]) * 1e-6
+        if best is None or t1 - t0 < best[0]:
+            best = (t1 - t0, dev - (t0 + t1) / 2, (t0 + t1) / 2)
+    return best
+
+
 class SerialStream(threading.Thread):
     """Reads the gapless audio stream of firmware/mic_test ('a' command) into a
-    ring buffer. Chunk: uint16 0xA55A, uint16 n, uint32 sample index, n samples
-    interleaved A0,A1,A2. A jump in the index = samples the board dropped."""
+    ring buffer, in ADC counts (0..4095, averaged over the oversampling). Chunk:
+    uint16 0xA55A, uint16 n, uint32 sample index, n samples interleaved A0,A1,A2.
+    A jump in the index = samples the board dropped.
 
-    def __init__(self, port, rate=RATE, ring=1 << 18, record=False):
+    Timestamps: frame k (all channels) was sampled at device time
+    t_first + k / rate (+ channel / adc_rate); host_time() maps that onto this
+    PC's time.perf_counter() using a clock sync done before streaming."""
+
+    def __init__(self, port, rate=RATE, ring=1 << 19, record=False, oversample=0):
         super().__init__(daemon=True)
-        self.port, self.rate = port, rate
+        self.port, self.nominal, self.rate = port, rate, float(rate)
+        self.oversample_req = oversample
         self.ring = np.zeros((NCH, ring), np.float32)
         self.total = 0               # frames received
         self.contig_from = 0         # first frame after the last gap
@@ -157,6 +296,9 @@ class SerialStream(threading.Thread):
         self.chunks = 0
         self.error = None
         self.recorded = [] if record else None
+        self.arrivals = collections.deque(maxlen=50000)  # (host perf_counter, frame after chunk)
+        self.adc_rate, self.oversample, self.t_first, self.sync = None, 1, None, None
+        self.sync_after = None
         self.lock = threading.Lock()
         self.stop = False
 
@@ -165,19 +307,24 @@ class SerialStream(threading.Thread):
         time.sleep(0.3)
         s.reset_input_buffer()
         # low rate first so any channel count is accepted (same as tools/record.py)
-        for cmd in (b"r8000\n", f"c{NCH}\n".encode(), f"r{self.rate}\n".encode()):
+        for cmd in (b"r8000\n", f"c{NCH}\n".encode(), f"d{self.oversample_req}\n".encode(),
+                    f"r{self.nominal}\n".encode()):
             s.write(cmd)
             time.sleep(0.1)
         time.sleep(0.2)
         reply = s.read(s.in_waiting).decode(errors="replace")
-        if f"# rate {self.rate} Hz x {NCH} ch" not in reply:
+        if f"# rate {self.nominal} Hz x {NCH} ch" not in reply:
             return ("board didn't accept the settings or runs other firmware: "
                     "flash firmware/mic_test")
+        self.sync = clock_sync(s)
         s.reset_input_buffer()
         s.write(b"a")
         t0 = time.time()
         while time.time() - t0 < 3:
-            if s.readline().decode(errors="replace").startswith("A "):
+            line = s.readline().decode(errors="replace")
+            if line.startswith("A "):
+                self.rate, self.adc_rate, self.oversample, self.t_first = \
+                    parse_stream_header(line, self.nominal)
                 return None
         return "no stream header from the board: flash firmware/mic_test"
 
@@ -189,8 +336,12 @@ class SerialStream(threading.Thread):
             buf = bytearray()
             while not self.error and not self.stop:
                 buf += s.read(max(1, s.in_waiting))
+                now = time.perf_counter()
                 while len(buf) >= 8:
                     magic, n, idx = struct.unpack_from("<HHI", buf)
+                    if magic == MAGIC_ERR:
+                        self.error = "ADC FIFO overflow on the board: channel order lost, stream stopped"
+                        break
                     if magic != MAGIC or n == 0 or n % NCH:
                         del buf[:1]          # lost sync: slide one byte
                         continue
@@ -198,11 +349,14 @@ class SerialStream(threading.Thread):
                         break
                     data = np.frombuffer(bytes(buf[8:8 + 2 * n]), "<u2").reshape(-1, NCH)
                     del buf[:8 + 2 * n]
-                    self._push(idx, n, data & 0x0FFF)
+                    self._push(idx, n, data.astype(np.float32) / self.oversample)
+                    self.arrivals.append((now, (idx + n) // NCH))
         finally:
             try:                             # back to stats mode for the other tools
                 s.write(b"q")
                 time.sleep(0.2)
+                s.reset_input_buffer()
+                self.sync_after = clock_sync(s, 15) if self.sync else None
                 s.write(b"s")
             except Exception:
                 pass
@@ -235,28 +389,73 @@ class SerialStream(threading.Thread):
         if self.chunks == 0:
             sys.exit("no audio from the board")
 
-    def latest(self, n, end=None):
+    def read(self, start, end):
+        """Frames [start, end) if they are still in the ring and contain no gap, else None."""
         with self.lock:
-            end = self.total if end is None else end
-            if end - self.contig_from < n or self.total - end > self.ring.shape[1] - n:
+            if start < self.contig_from or end > self.total or self.total - start > self.ring.shape[1]:
                 return None
-            idx = (end - n + np.arange(n)) % self.ring.shape[1]
+            idx = np.arange(start, end) % self.ring.shape[1]
             return self.ring[:, idx].copy()
+
+    def latest(self, n, end=None):
+        end = self.total if end is None else end
+        return self.read(end - n, end)
+
+    def device_time(self, frame, ch=0):
+        """Device clock (s) when frame `frame` of channel `ch` was sampled."""
+        if self.t_first is None:
+            return None
+        return self.t_first + frame / self.rate + ch / self.adc_rate
+
+    def host_time(self, frame, ch=0):
+        """Host time.perf_counter() (s) when frame `frame` was sampled, +- half the sync round trip."""
+        if self.t_first is None or not self.sync:
+            return None
+        return self.device_time(frame, ch) - self.sync[1]
+
+    def meta(self):
+        return {"rate": self.rate, "adc_rate": self.adc_rate, "oversample": self.oversample,
+                "channels": NCH, "channel_spacing_us": 1e6 / self.adc_rate,
+                "firmware": "firmware/mic_test"}
 
     def close(self):
         self.stop = True
-        self.join(timeout=2)
+        self.join(timeout=3)
 
 
 def write_wav(path, data, rate):
-    """data (N, 3) raw 12-bit counts -> 16-bit WAV, DC removed (as tools/record.py)."""
+    """data (N, 3) 12-bit counts -> 16-bit WAV, DC removed (as tools/record.py).
+    Scaled x8, not x16: with the DC removed a sample can be up to 4095 counts
+    from the mean (the mics rest near 1900, not mid-scale), and x8 keeps that
+    inside 16 bits, so only the ADC itself can clip."""
     x = data.astype(np.float32)
-    pcm = np.clip((x - x.mean(axis=0)) * 16, -32768, 32767).astype("<i2")
+    pcm = np.clip(np.round((x - x.mean(axis=0)) * 8), -32768, 32767).astype("<i2")
     with wave.open(path, "wb") as w:
         w.setnchannels(pcm.shape[1])
         w.setsampwidth(2)
         w.setframerate(int(round(rate)))
         w.writeframes(np.ascontiguousarray(pcm).tobytes())
+
+
+def meta_path(path):
+    return os.path.splitext(path)[0] + ".json"
+
+
+def write_meta(path, meta):
+    with open(meta_path(path), "w") as f:
+        json.dump(meta, f, indent=1)
+
+
+def read_meta(path, fs):
+    """The recording's .json if there is one, else what the older firmware
+    did: one ADC conversion per sample, so channels 1/(3*fs) apart."""
+    meta = {"rate": fs, "adc_rate": fs * NCH, "oversample": 1}
+    try:
+        with open(meta_path(path)) as f:
+            meta.update(json.load(f))
+    except FileNotFoundError:
+        pass
+    return meta
 
 
 def read_wav(path):
@@ -278,9 +477,19 @@ def save_recording(path, stream):
     data = np.concatenate(parts) if parts else np.zeros((0, NCH))
     data = np.where(np.isnan(data), np.nanmean(data, axis=0), data)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    write_wav(path, data, stream.rate)
-    print(f"saved {len(data) / stream.rate:.1f} s to {os.path.relpath(path)}"
+    write_wav(path, data, stream.nominal)
+    write_meta(path, stream.meta())
+    print(f"saved {len(data) / stream.rate:.1f} s to {os.path.relpath(path)} (+ .json)"
           + (f" ({stream.gaps} gaps filled with silence)" if stream.gaps else ""))
+
+
+def load_cal(path):
+    """Calibration JSON from tools/doa_compare.py --save-cal: per-channel delays."""
+    if not path:
+        return None
+    with open(path) as f:
+        cal = json.load(f)
+    return np.asarray(cal["delays_us"], float) * 1e-6
 
 
 def parse_mics(s):
@@ -290,40 +499,79 @@ def parse_mics(s):
     return v
 
 
-def fmt_hit(t, hit):
-    ang, conf, snr = hit
-    return f"{t:7.2f} s   {ang:5.0f} deg   conf {conf:4.2f}   +{snr:4.1f} dB"
+def doa_kwargs(args, adc_rate):
+    return dict(fmin=args.fmin, fmax=args.fmax, beta=args.beta, adc_rate=adc_rate,
+                range_m=args.range, delays=load_cal(args.cal))
+
+
+def make_detector(args, fs, adc_rate, rails):
+    return Detector(fs, args.radius, args.mics, nfft=args.nfft, hop=args.nfft // 4,
+                    gate_db=args.gate, rise_db=args.rise, window=args.window / 1000,
+                    rails=rails, **doa_kwargs(args, adc_rate))
+
+
+def fmt_hit(fs, hit, extra=""):
+    return (f"{hit.index / fs:8.3f} s   {hit.angle:6.1f} deg   conf {hit.conf:4.2f}   "
+            f"+{hit.snr:4.1f} dB" + ("   CLIPPED" if hit.clipped else "") + extra)
 
 
 def cmd_check(args):
-    st = SerialStream(find_port(args.port), args.rate)
+    st = SerialStream(find_port(args.port), args.rate, oversample=args.oversample)
     st.start()
     st.wait_ready()
-    time.sleep(0.3)
-    t0, n0 = time.time(), st.total
-    time.sleep(2.0)
-    rate = (st.total - n0) / (time.time() - t0)
-    x = st.latest(args.rate)
+    time.sleep(args.seconds or 5.0)
+    x = st.latest(int(st.rate))
     st.close()
+    print(f"firmware: {st.rate:.3f} Hz per channel, ADC {st.adc_rate / 1000:.1f} kS/s, "
+          f"{st.oversample} conversions averaged per sample")
+    print(f"channel timing: A1 {1e6 / st.adc_rate:.2f} us and A2 {2e6 / st.adc_rate:.2f} us "
+          f"after A0 (fixed, corrected in the model)")
     print(f"chunks {st.chunks}, gaps {st.gaps} ({st.dropped} frames dropped)")
-    print(f"sample rate {rate:.0f} Hz per channel (set {args.rate})")
+    arr = np.array(list(st.arrivals)[20:])     # skip the start-up burst
+    if len(arr) > 50:
+        k = np.polyfit(arr[:, 1], arr[:, 0], 1)
+        print(f"sample rate vs PC clock: {1 / k[0]:.2f} Hz "
+              f"({(1 / k[0] / st.rate - 1) * 1e6:+.0f} ppm vs the board's own figure)")
+    if st.sync and st.t_first is not None and len(arr) > 50:
+        rtt, off, th = st.sync
+        drift = 0.0
+        if st.sync_after:
+            drift = (st.sync_after[1] - off) / (st.sync_after[2] - th)
+        dev = st.t_first + (arr[:, 1] - 1) / st.rate         # last frame of each chunk
+        lat = arr[:, 0] - (dev - off - drift * (arr[:, 0] - th))
+        print(f"clock sync: round trip {rtt * 1000:.2f} ms (offset known to +-{rtt * 500:.2f} ms), "
+              f"clock drift {drift * 1e6:+.0f} ppm")
+        print("latency, newest sample of a chunk -> in this program: "
+              f"min {lat.min() * 1000:.2f}  median {np.median(lat) * 1000:.2f}  "
+              f"p99 {np.percentile(lat, 99) * 1000:.2f}  max {lat.max() * 1000:.2f} ms")
+    else:
+        print("no clock sync (older firmware): latency not measured; flash firmware/mic_test")
     if x is None:
         print("no 1 s of contiguous data")
         return
     for k in range(NCH):
         c = x[k]
-        print(f"A{k}: mean {c.mean():7.1f} ({c.mean() / 4095 * 3.3:.2f} V)  std {c.std():6.2f}  "
-              f"p2p {c.max() - c.min():5.0f}  min {c.min():5.0f}  max {c.max():5.0f}")
+        warn = ""
+        if c.std() < 1 or c.mean() < 50 or c.mean() > ADC_MAX - 50:
+            warn = "   <- stuck at a rail or silent: mic disconnected or miswired?"
+        print(f"A{k}: mean {c.mean():7.1f} ({c.mean() / ADC_MAX * 3.3:.2f} V)  std {c.std():6.2f}  "
+              f"p2p {c.max() - c.min():6.1f}  min {c.min():6.1f}  max {c.max():6.1f}{warn}")
 
 
 def cmd_live(args):
-    doa = Doa(args.radius, args.mics, fs=args.rate, nfft=args.nfft, fmin=args.fmin,
-              fmax=args.fmax, beta=args.beta)
-    hop = args.nfft // 4
-    det = Detector(doa, hop / args.rate, args.gate)
-    st = SerialStream(find_port(args.port), args.rate, record=args.record is not None)
-    done = 0
+    st = SerialStream(find_port(args.port), args.rate, record=args.record is not None,
+                      oversample=args.oversample)
+    st.start()
+    st.wait_ready()
+    rails = (np.zeros(NCH), np.full(NCH, float(ADC_MAX)))
+    det = make_detector(args, st.rate, st.adc_rate, rails)
+    hop = det.hop
+    done = st.total
+    det.reset(done)
     history = []
+    print(f"{st.rate:.2f} Hz, ADC {st.adc_rate / 1000:.0f} kS/s (channels "
+          f"{1e6 / st.adc_rate:.2f} us apart), x{st.oversample} averaged, "
+          f"range {args.range or 'far field'} m")
 
     plot = None
     if not args.no_plot:
@@ -334,7 +582,7 @@ def cmd_live(args):
         ax.set_theta_direction(1)            # counterclockwise
         ax.set_ylim(0, 1.15)
         ax.set_yticklabels([])
-        g = np.deg2rad(np.append(doa.grid, doa.grid[0]))
+        g = np.deg2rad(np.append(det.grid, det.grid[0]))
         line_now, = ax.plot(g, np.zeros_like(g), lw=1, color="0.6", label="this frame")
         line_heat, = ax.plot(g, np.zeros_like(g), lw=2, color="C0", label="recent sounds")
         dots = ax.scatter([], [], s=40, color="C3", zorder=3, label="detections")
@@ -346,24 +594,31 @@ def cmd_live(args):
         plt.show(block=False)
         plot = (plt, fig, ax, g, line_now, line_heat, dots)
 
-    st.start()
-    st.wait_ready()
     t_start = time.time()
     print("listening - clap, snap or talk around the mics (Ctrl+C to stop)")
     try:
         while not args.seconds or time.time() - t_start < args.seconds:
+            if st.error:
+                print(st.error)
+                break
             srp = None
+            if st.total - done > st.ring.shape[1] // 2:        # fell far behind: skip ahead
+                done = st.total - hop
+                det.reset(done)
             while st.total - done >= hop:
-                end = done + hop if st.total - done < 4 * hop else st.total
-                done = end
-                frame = st.latest(args.nfft, end)
-                if frame is None:
+                x = st.read(done, done + hop)
+                done += hop
+                if x is None:                                   # gap in the stream
+                    det.reset(done)
                     continue
-                srp, hit = det.step(frame)
-                if hit:
-                    t = time.time() - t_start
-                    history.append((t, hit[0]))
-                    print(fmt_hit(t, hit))
+                s, hits = det.feed(x)
+                srp = s if s is not None else srp
+                for hit in hits:
+                    ht = st.host_time(hit.index)
+                    lag = f"   (reported {(time.perf_counter() - ht) * 1000:.0f} ms after the onset)" \
+                        if ht is not None and args.verbose else ""
+                    history.append((hit.index / st.rate, hit.angle))
+                    print(fmt_hit(st.rate, hit, lag))
             if plot:
                 plt, fig, ax, g, line_now, line_heat, dots = plot
                 if not plt.fignum_exists(fig.number):
@@ -373,7 +628,7 @@ def cmd_live(args):
                     line_now.set_ydata(np.append(s, s[0]) / max(s.max(), 1e-6) * 0.5)
                     h = det.heat
                     line_heat.set_ydata(np.append(h, h[0]) / max(h.max(), 1e-6))
-                    now = time.time() - t_start
+                    now = done / st.rate
                     recent = [(t, a) for t, a in history if now - t < 5]
                     if recent:
                         dots.set_offsets([(np.deg2rad(a), 1.0) for _, a in recent])
@@ -382,7 +637,7 @@ def cmd_live(args):
                     ax.set_title(f"last: {history[-1][1]:.0f} deg" if history else "")
                 plt.pause(0.03)
             else:
-                time.sleep(0.01)
+                time.sleep(0.005)
     except KeyboardInterrupt:
         pass
     finally:
@@ -394,17 +649,23 @@ def cmd_live(args):
             save_recording(path, st)
 
 
+def replay_hits(args, path):
+    x, fs = read_wav(path)
+    meta = read_meta(path, fs)
+    rails = (x.min(axis=1), x.max(axis=1))
+    det = make_detector(args, fs, meta["adc_rate"], rails)
+    hits = []
+    for a in range(0, x.shape[1], det.hop):
+        hits += det.feed(x[:, a:a + det.hop])[1]
+    return hits, fs, meta
+
+
 def cmd_replay(args):
-    x, fs = read_wav(args.replay)
-    doa = Doa(args.radius, args.mics, fs=fs, nfft=args.nfft, fmin=args.fmin, fmax=args.fmax,
-              beta=args.beta)
-    hop = args.nfft // 4
-    det = Detector(doa, hop / fs, args.gate)
-    print(f"{x.shape[1] / fs:.1f} s at {fs:.0f} Hz, radius {args.radius} m, mics {args.mics}")
-    for end in range(args.nfft, x.shape[1] + 1, hop):
-        _, hit = det.step(x[:, end - args.nfft:end])
-        if hit:
-            print(fmt_hit(end / fs, hit))
+    hits, fs, meta = replay_hits(args, args.replay)
+    print(f"{args.replay}: {fs:.0f} Hz, channels {1e6 / meta['adc_rate']:.2f} us apart, "
+          f"radius {args.radius} m, mics {args.mics}, range {args.range or 'far field'} m")
+    for hit in hits:
+        print(fmt_hit(fs, hit))
 
 
 def cmd_selftest(args):
@@ -412,13 +673,11 @@ def cmd_selftest(args):
     fs, N = float(args.rate), 1 << 15
     f = np.fft.rfftfreq(N, 1 / fs)
     w = 2 * np.pi * f
-    a = np.deg2rad(args.mics)
-    pos = args.radius * np.stack([np.cos(a), np.sin(a)], 1)
-    rr = np.arange(3) / (fs * NCH)
-    dist = 1.5
-    for rr_correct in (True, False):
-        doa = Doa(args.radius, args.mics, fs=fs, nfft=args.nfft, fmin=args.fmin,
-                  fmax=args.fmax, rr_correct=rr_correct, beta=args.beta)
+    pos = mic_positions(args.radius, args.mics)
+    adc_rate = fs * NCH * 3                      # the oversampling firmware
+    rr = np.arange(3) / adc_rate
+
+    def errors(doa, dist):
         errs = []
         for true in range(0, 360, 15):
             src = dist * np.array([np.cos(np.deg2rad(true)), np.sin(np.deg2rad(true))])
@@ -429,30 +688,53 @@ def cmd_selftest(args):
                 t_m = (np.linalg.norm(src - pos[m]) - dist) / C   # true path, near field
                 x[m] = np.fft.irfft(S * np.exp(1j * w * (rr[m] - t_m)), N)
             x /= x.std()
-            x += 0.3 * rng.standard_normal(x.shape)             # mic + ADC noise
+            x += 0.05 * rng.standard_normal(x.shape)            # mic + ADC noise
             _, srp = doa.analyze(x[:, 8192:8192 + args.nfft])
-            est = doa.grid[np.argmax(srp)]
-            errs.append((est - true + 180) % 360 - 180)
-        errs = np.abs(errs)
-        label = "with" if rr_correct else "without"
-        print(f"{label:>7} round-robin correction: mean error {errs.mean():4.1f} deg, "
-              f"max {errs.max():4.1f} deg (source at {dist} m, 24 directions)")
+            est = doa.peak(srp)[0]
+            errs.append(abs((est - true + 180) % 360 - 180))
+        return np.array(errs)
+
+    kw = dict(fs=fs, nfft=args.nfft, fmin=args.fmin, fmax=args.fmax, beta=args.beta,
+              adc_rate=adc_rate)
+    print(f"simulated broadband sources, radius {args.radius} m, 24 directions, low noise;"
+          f" mean / max error in deg")
+    models = [("far field", Doa(args.radius, args.mics, range_m=0, **kw)),
+              (f"near field, {args.range or 1.0:g} m", Doa(args.radius, args.mics,
+                                                           range_m=args.range or 1.0, **kw)),
+              ("no channel-offset correction", Doa(args.radius, args.mics, range_m=args.range or 1.0,
+                                                   rr_correct=False, **kw))]
+    dists = (0.3, 0.5, 1.0, 2.0, 3.0)
+    print(f"{'model / source at':30s}" + "".join(f"{f'{d:g} m':>13s}" for d in dists))
+    for name, doa in models:
+        cells = "".join(f"{f'{e.mean():.1f} / {e.max():.1f}':>13s}" for e in (errors(doa, d) for d in dists))
+        print(f"{name:30s}{cells}")
+    print("(range from the wavefront: at 1 m vs 1.5 m the delays differ by ~0.1 sample at this\n"
+          " radius, below the timing noise of real claps, so the range is assumed, not measured)")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", help="serial port (default: auto)")
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
+    p.add_argument("--oversample", type=int, default=0,
+                   help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")
     p.add_argument("--radius", type=float, default=0.07, help="mic radius in m")
     p.add_argument("--mics", type=parse_mics, default=[0.0, 120.0, 240.0],
                    help="mic angles in deg, CCW, order A0,A1,A2")
-    p.add_argument("--nfft", type=int, default=1024, help="frame length (samples)")
+    p.add_argument("--range", type=float, default=1.0,
+                   help="assumed source distance in m for the near-field model (0 = far field)")
+    p.add_argument("--cal", metavar="CAL.json", help="per-channel delays (tools/doa_compare.py --save-cal)")
+    p.add_argument("--nfft", type=int, default=1024, help="frame length for the level/plot (samples)")
+    p.add_argument("--window", type=float, default=40.0,
+                   help="ms of sound after the onset used for the direction")
     p.add_argument("--beta", type=float, default=0.7,
                    help="PHAT weighting: 1 = full phase transform, 0 = plain correlation")
     p.add_argument("--fmin", type=float, default=300.0)
     p.add_argument("--fmax", type=float, default=7000.0)
     p.add_argument("--gate", type=float, default=8.0, help="dB above noise floor")
+    p.add_argument("--rise", type=float, default=6.0, help="dB rise within 50 ms that counts as an onset")
     p.add_argument("--no-plot", action="store_true")
+    p.add_argument("--verbose", action="store_true", help="print how long after the onset each hit came")
     p.add_argument("--seconds", type=float, default=0, help="stop after N s (0 = Ctrl+C)")
     p.add_argument("--record", nargs="?", const="", metavar="FILE.wav",
                    help="save the raw audio (default recordings/doa_<time>.wav)")
