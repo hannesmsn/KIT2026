@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run on the laptop with `ssh pi` and `ssh jetson` working. Installs:
 #   Pi:     pi_forwarder.py (+ tools/doa_live.py, pyserial) as kit2026-mic-forwarder
-#   Jetson: tools/doa_live.py as kit2026-doa (direction finding, mic A0 -> Whisper)
+#   Jetson: tools/doa_live.py as kit2026-doa (direction finding, mic A0 -> Whisper,
+#           sound map -> the camera overlay on udp :5900)
 # and updates the Whisper transcriber so it listens for the mics on :5701.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

@@ -9,7 +9,8 @@ Each H.264 access unit (one frame) is one VIDEO_H264 message stamped with the Pi
 monotonic clock at the moment the encoder handed it over. If the Wi-Fi can't keep up, the
 send queue is flushed and sending resumes at the next keyframe, so latency never builds up.
 The Jetson can change the stream settings at runtime with a CONTROL message
-{"cmd": "set", "width": ..., "height": ..., "fps": ..., "bitrate": ..., "intra": ...};
+{"cmd": "set", "width": ..., "height": ..., "fps": ..., "bitrate": ..., "intra": ...,
+"rotation": 0 | 180};
 the sender then reconnects with the new settings.
 """
 
@@ -119,17 +120,23 @@ class Settings:
         self.bitrate = args.bitrate
         self.intra = args.intra
         self.sensor_mode = args.sensor_mode
+        self.rotation = args.rotation
         self.extra = args.rpicam_args
 
     def as_dict(self):
         return {"width": self.width, "height": self.height, "fps": self.fps,
-                "bitrate": self.bitrate, "intra": self.intra, "sensor_mode": self.sensor_mode}
+                "bitrate": self.bitrate, "intra": self.intra, "sensor_mode": self.sensor_mode,
+                "rotation": self.rotation}
 
     def update(self, changes: dict) -> bool:
         changed = False
-        for key in ("width", "height", "fps", "bitrate", "intra"):
+        if changes.get("rotation") is not None and int(changes["rotation"]) % 360 not in (0, 180):
+            log.warning("ignoring rotation %s: rpicam-vid can only do 0 or 180", changes["rotation"])
+            changes = {k: v for k, v in changes.items() if k != "rotation"}
+        for key in ("width", "height", "fps", "bitrate", "intra", "rotation"):
             if key in changes and changes[key] is not None:
                 value = int(changes[key]) if key != "fps" else float(changes[key])
+                value = value % 360 if key == "rotation" else value
                 if value != getattr(self, key):
                     setattr(self, key, value)
                     changed = True
@@ -149,6 +156,8 @@ def rpicam_command(s: Settings):
            "--profile", "high", "--level", "4.1"]
     if s.sensor_mode:
         cmd += ["--mode", s.sensor_mode]
+    if s.rotation:  # done by the sensor (h + v flip), so it costs nothing
+        cmd += ["--rotation", str(s.rotation)]
     cmd += s.extra.split() if s.extra else []
     cmd += ["-o", "-"]
     return cmd
@@ -365,6 +374,9 @@ def main() -> None:
     ap.add_argument("--intra", type=int, default=15, help="keyframe interval in frames")
     ap.add_argument("--sensor-mode", default="1640:1232:10:P",
                     help="rpicam --mode (IMX219 full-field 2x2 binned); '' to let libcamera pick")
+    ap.add_argument("--rotation", type=int, choices=(0, 180), default=180,
+                    help="turn the picture (default 180: on the upper deck the camera is mounted "
+                         "upside down)")
     ap.add_argument("--rpicam-args", default="", help="extra arguments for rpicam-vid")
     ap.add_argument("--queue-frames", type=int, default=15,
                     help="max frames waiting for the network before flushing to the next keyframe")

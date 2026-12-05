@@ -31,11 +31,11 @@ python3 tools/doa_live.py --record     # same, and saves recordings/doa_<time>.w
 python3 tools/sound_map.py             # sound map: where sounds come from, camera = 0°
 ```
 
-**4. First test: check the wiring.**
-- The defaults follow the wiring above: **A0 = 330°, A1 = 210°, A2 = 90°**. Not yet confirmed with claps.
-- Clap about 1 m out, straight in line with each mic in turn. In `sound_map.py`, a clap at A0 should land at −60°, at A1 at +60°, at A2 at 180°.
-- **If 210° and 330° come out swapped:** the order is mirrored. Use `--mics 210,330,90` and tell the team, so it can become the default.
-- **If every bearing is off by the same 120°:** use the rotation that fits, e.g. `--mics 90,330,210`.
+**4. Wiring (confirmed on the deck, 2026-12-05):** **A0 = 330°, A1 = 210°, A2 = 90°**, the default.
+- A0 and A1 are the two mics either side of the camera, A0 on the picture's left. A2 is the mic behind the camera. In `sound_map.py`, a clap at A0 lands at −60°, at A1 at +60°, at A2 at 180°.
+- If the boards get rewired, clap about 1 m out, straight in line with each mic in turn, and pass the order that fits (mirrored: `--mics 210,330,90`).
+
+**5. Optional: heatmap over the camera.** Add `--map-to 192.168.55.1:5900` (Jetson on USB-C, Pi camera running) and open http://192.168.55.1:8080/. The sounds then show as a heatmap over the live picture, with a 360° bar.
 
 **Sound map (`tools/sound_map.py`):** the same direction finding, shown from above with the **camera's direction as 0°** and angles **clockwise** (+ = to the camera's right, −60° = ahead left, 180° = behind). Dots are single sounds (claps, knocks, words; newest on the rim, bigger = louder above the noise floor); blue bars add up all sound by direction, so steady sources (speech, a fan) show too. `--save` writes `recordings/soundmap_<time>.png` + `.json` at the end, `--replay FILE.wav` maps a recording. In a loud room add `--gate 12`. The map turns with the deck: it is in the deck's frame, not the room's.
 
@@ -109,7 +109,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 | Folder | What |
 |---|---|
 | `software/servo/` | **The servo code: use it for everything servo-related.** `sts3215.py` spins the STS3215 and reads its angle with precise (~0.1 ms) timestamps, on the Jetson's UART or over USB. `python3 sts3215.py` opens a live console. See `software/servo/README.md`. |
-| `software/comms/` | Pi → Jetson camera streaming and YOLO on the Jetson, with a browser view at http://192.168.55.1:8080/. See `software/comms/README.md`. |
+| `software/comms/` | Pi → Jetson camera streaming and YOLO on the Jetson, with a browser view at http://192.168.55.1:8080/ that also draws the sound heatmap (`jetson/sound_overlay.py`). See `software/comms/README.md`. |
 | `software/mics/` | Feather mics (on the Pi's USB) → Jetson: the Pi forwards the stream, the Jetson runs `tools/doa_live.py` (direction finding on all 3 mics) and sends mic A0 to Whisper. See `software/mics/README.md`. |
 | `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The stream runs the ADC at up to 500 kS/s (432 kS/s for 3 × 48 kHz), so the channels are sampled 2.3 µs apart, averages 3 conversions per sample, and sends ~0.8 ms chunks with sample-exact timestamps. The only firmware the tools below use. |
