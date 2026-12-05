@@ -1,5 +1,5 @@
 """Print plate: the lower level and the servo holder side by side on the bed, as one STL for one slice on the
-Core One L (300 x 300 mm). Each part keeps its own STL; this only places copies of both meshes (no boolean union,
+Core One (250 x 220 mm). Each part keeps its own STL; this only places copies of both meshes (no boolean union,
 so it cannot fail). PrusaSlicer's command line crashes when it arranges the two itself.
 
     python cad/servo-holder/make_plate.py          (export both parts first)
@@ -8,8 +8,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PARTS = [  # STL, offset (x, y): each part is also lifted so its lowest point sits on the bed
-    (HERE / "out/stl/servo_holder.stl", (0.0, -65.0)),                # 154 x 154, y -142 .. 12
-    (HERE / "../lower-level/out/stl/lower_level.stl", (0.0, 85.0)),   # 143 x 104, y 33 .. 137
+    (HERE / "out/stl/servo_holder.stl", (-12.5, -60.0)),               # 88 x 68, y -94 .. -26
+    (HERE / "../lower-level/out/stl/lower_level.stl", (0.0, 35.0)),   # 143 x 104, y -17 .. 87
 ]
 OUT = HERE / "out/plate.stl"
 

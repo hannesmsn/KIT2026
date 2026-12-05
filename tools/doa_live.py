@@ -6,9 +6,12 @@
     python3 tools/doa_live.py --record                same, saves recordings/doa_<time>.wav (+ .json)
     python3 tools/doa_live.py --replay FILE.wav       run the detector on a 3-channel WAV
     python3 tools/doa_live.py --selftest              simulated sources, no hardware
-    python3 tools/doa_live.py --source tcp:5800 --no-plot --speech-to 127.0.0.1:5701
-                                                      on the Jetson: mics forwarded by the Pi
-                                                      (software/mics), A0 also to Whisper
+    python3 tools/doa_live.py --source tcp:5800 --no-plot --speech-to 127.0.0.1:5701         --map-to 127.0.0.1:5900                       on the Jetson: mics forwarded by the Pi
+                                                      (software/mics), A0 also to Whisper, the
+                                                      sound map to the camera overlay
+    python3 tools/doa_live.py --map-to 192.168.55.1:5900
+                                                      laptop: Feather on USB, heatmap over the
+                                                      camera at http://192.168.55.1:8080/
 
 The port is found automatically (Feather USB ID on Windows/Linux/Mac, else the
 first /dev/cu.usbmodem*); pass --port to override. Recordings use the same WAV
@@ -25,7 +28,7 @@ centre on r = 146.55 mm, and the boards rest against the outer wall of the pocke
 (cad/gcode/upper_deck_0.4n_0.15mm_PLA_COREONEL_3h13m.bgcode) has the holders
 exactly there: scale 1, centres on r = 147.43 mm at 90/210/330 deg. Bearings are
 in the deck's frame: 0 deg = +x, 90 deg = the mic at 90 deg, and the camera looks
-along -y = 270 deg. Wiring (team, 2026-12-05): seen from above, A0, A1, A2 run
+along -y = 270 deg. Wiring (team, confirmed on the deck 2026-12-05): seen from above, A0, A1, A2 run
 clockwise and the camera looks between A0 and A1, so A0 = 330, A1 = 210,
 A2 = 90 deg. If a clap at the 210 deg mic shows up at 330 deg, the order is
 mirrored: use --mics 210,330,90. Old test rig (recordings/doa_claps_quiet_7cm.wav
@@ -59,6 +62,7 @@ Times printed are stream times (sample index / rate), not PC clock times.
 See tools/doa_compare.py for other methods.
 """
 import argparse
+import base64
 import collections
 import glob
 import json
@@ -122,9 +126,13 @@ class Doa:
         tau = rr[None, :] - t_arr - extra[None, :]   # x_m[n] = s(n/fs + tau_m)
         self.steer = np.stack([np.exp(-1j * np.outer(tau[:, i] - tau[:, j], w))
                                for i, j in PAIRS]).astype(np.complex64)  # (P, G, B)
+        self.fs, self.w, self.bins = fs, w, np.flatnonzero(self.band)
+        off = rr - extra                              # the part of tau that isn't geometry
+        self.pair_off = np.array([off[i] - off[j] for i, j in PAIRS])
 
-    def analyze(self, frame):
-        """frame: (3, nfft) samples. Returns (level_dB, srp over grid)."""
+    def weights(self, frame):
+        """frame: (3, nfft) samples. Returns (level_dB, W): the PHAT-weighted
+        cross-spectrum of each pair over the band, (P, B), each summing to 1 in |.|."""
         x = frame - frame.mean(axis=1, keepdims=True)
         X = np.fft.rfft(x * self.win, axis=1)[:, self.band]
         level = 10 * np.log10(np.mean(np.abs(X) ** 2) + 1e-12)
@@ -133,8 +141,29 @@ class Doa:
             cs = X[i] * np.conj(X[j])
             cs = cs / (np.abs(cs) ** self.beta + 1e-12)       # PHAT-beta weighting
             W[p] = cs / (np.abs(cs).sum() + 1e-12)
-        srp = np.einsum("pgb,pb->g", self.steer, W).real / len(PAIRS)
-        return level, srp
+        return level, W
+
+    def srp(self, W):
+        return np.einsum("pgb,pb->g", self.steer, W).real / len(PAIRS)
+
+    def analyze(self, frame):
+        """frame: (3, nfft) samples. Returns (level_dB, srp over grid)."""
+        level, W = self.weights(frame)
+        return level, self.srp(W)
+
+    def gcc(self, W, max_lag, up=4):
+        """Each pair's correlation as a function of the geometric arrival-time
+        difference d = t_j - t_i (pair (i, j), seconds), on the lags k / (fs * up)
+        for |d| <= max_lag: (P, 2K+1). The ADC channel offsets and --cal delays are
+        already taken out, so the SRP of any source position, in 2D or 3D, is the
+        mean over the pairs of gcc[p] at that position's d (interpolated). This is
+        what tools/doa_live.py --map-to sends to the camera overlay."""
+        N = self.nfft * up
+        K = int(np.ceil(max_lag * self.fs * up))
+        Y = np.zeros((len(PAIRS), N // 2 + 1), np.complex128)
+        Y[:, self.bins] = W * np.exp(-1j * np.outer(self.pair_off, self.w))
+        y = np.fft.irfft(Y, N, axis=1) * (N / 2)
+        return y[:, (-np.arange(-K, K + 1)) % N]
 
     def peak(self, srp):
         """Best direction, refined between grid points (parabola), and its SRP value."""
@@ -179,6 +208,7 @@ class Detector:
         self.keep = self.ctx + self.win_n + nfft + hop
         self.rails = rails
         self.heat = np.zeros_like(self.grid)
+        self.tap = None                  # SoundMapSender: gets every hop and hit (--map-to)
         self.reset()
 
     def reset(self, start=0):
@@ -198,9 +228,12 @@ class Detector:
         srp, hits = None, []
         while self.end - self.done >= self.hop:
             self.done += self.hop
-            level, srp = self.frame_doa.analyze(self._get(self.done - self.nfft, self.done))
+            level, W = self.frame_doa.weights(self._get(self.done - self.nfft, self.done))
+            srp = self.frame_doa.srp(W)
             if self.floor is None:
                 self.floor = level
+            if self.tap:
+                self.tap.hop(self.done, level - self.floor, W, self.frame_doa)
             loud = level > self.floor + self.gate
             rose = len(self.levels) and level - min(self.levels) >= self.rise
             if loud and rose and self.done - self.last_onset >= self.dead:
@@ -242,7 +275,8 @@ class Detector:
             return None
         fr = np.zeros((NCH, self.win_doa.nfft), np.float32)
         fr[:, :self.win_n] = s - s.mean(1, keepdims=True)
-        _, srp = self.win_doa.analyze(fr)
+        _, W = self.win_doa.weights(fr)
+        srp = self.win_doa.srp(W)
         ang, conf = self.win_doa.peak(srp)
         clipped = False
         if self.rails is not None:
@@ -250,7 +284,10 @@ class Detector:
             near = (s <= np.asarray(lo).reshape(-1, 1) + 8) | (s >= np.asarray(hi).reshape(-1, 1) - 8)
             clipped = bool((near.sum(axis=1) >= 3).any())
         self.heat += np.clip(srp, 0, None)
-        return Hit(on, ang, conf, snr, clipped)
+        hit = Hit(on, ang, conf, snr, clipped)
+        if self.tap:
+            self.tap.hit(hit, W, self.win_doa)
+        return hit
 
 
 def find_port(port=None):
@@ -510,13 +547,19 @@ class NetStream(SerialStream):
             self.frame_base = self.total
             self.arrivals.clear()
         buf = bytearray(rest)
+        last = time.monotonic()
         while not self.stop and not self.error:
             try:
                 d = conn.recv(65536)
             except socket.timeout:
+                # The stream never pauses. If the Pi loses power its connection never
+                # closes, and the Pi's reconnect would wait behind it: drop it.
+                if time.monotonic() - last > 3.0:
+                    raise OSError("no data for 3 s, dropping the connection")
                 continue
             if not d:
                 return
+            last = time.monotonic()
             buf += d
             self._parse(buf, time.perf_counter())
 
@@ -535,10 +578,15 @@ class NetStream(SerialStream):
     def host_time(self, frame, ch=0):
         if self.t_first is None or len(self.arrivals) < 20:
             return None
-        with self.lock:
-            arr = np.array(list(self.arrivals)[-30000:])   # (host time, board frame)
-        off = np.max(self.t_first + (arr[:, 1] - 1) / self.rate - arr[:, 0])
-        return self.device_time(frame, ch) - off
+        now = time.perf_counter()
+        cache = getattr(self, "_off_cache", None)
+        if cache is None or cache[0] != self.frame_base or now - cache[1] > 0.5:
+            # scanning ~25 s of arrivals is slow: --map-to asks 25 times a second
+            with self.lock:
+                arr = np.array(list(self.arrivals)[-30000:])   # (host time, board frame)
+            off = np.max(self.t_first + (arr[:, 1] - 1) / self.rate - arr[:, 0])
+            self._off_cache = cache = (self.frame_base, now, off)
+        return self.device_time(frame, ch) - cache[2]
 
 
 class SpeechSender(threading.Thread):
@@ -578,6 +626,63 @@ class SpeechSender(threading.Thread):
             finally:
                 self.connected = False
                 s.close()
+
+
+class SoundMapSender:
+    """--map-to: sends the pair correlations (Doa.gcc) to the camera overlay
+    (software/comms/jetson/sound_overlay.py), which turns them into a heatmap over the
+    picture. One UDP datagram of JSON about every `period` s ("map"), plus one per
+    detected sound onset ("hit"), carrying the correlations of its direct sound.
+
+    Each hop of a "map" is weighted by its level above the noise floor: 0 at +3 dB,
+    1 from +12 dB, so silence adds nothing and loud sounds count most. The mic
+    geometry rides along in every message, so --radius / --mics need no change on
+    the receiving side. "lag" is how long after the sound the message left, in s."""
+
+    def __init__(self, dest, args, host_time=None, period=0.04, up=4):
+        host, port = dest.rsplit(":", 1)
+        self.addr = (host, int(port))
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.host_time, self.period, self.up = host_time, period, up
+        self.max_lag = 2 * args.radius / C + 50e-6     # whole array + the channel offsets
+        self.geom = {"radius": args.radius, "mics": list(args.mics), "range": args.range}
+        self.sent = 0
+        self._reset(None)
+
+    def _reset(self, start):
+        self.start, self.acc, self.wsum, self.n, self.snr = start, None, 0.0, 0, -99.0
+
+    def _send(self, kind, index, fields, doa=None, W=None):
+        msg = {"v": 1, "type": kind, "idx": int(index), "geom": self.geom, **fields}
+        ht = self.host_time(index) if self.host_time else None
+        msg["lag"] = round(time.perf_counter() - ht, 4) if ht is not None else None
+        if W is not None:
+            g = doa.gcc(W, self.max_lag, self.up).astype("<f2")
+            msg.update(fs=float(doa.fs), up=self.up, k=(g.shape[1] - 1) // 2,
+                       gcc=base64.b64encode(g.tobytes()).decode())
+        try:
+            self.sock.sendto(json.dumps(msg, separators=(",", ":")).encode(), self.addr)
+            self.sent += 1
+        except OSError:
+            pass
+
+    def hop(self, index, snr, W, doa):
+        if self.start is None or index < self.start:
+            self._reset(index)
+        w = min(max((snr - 3.0) / 9.0, 0.0), 1.0)
+        self.acc = w * W if self.acc is None else self.acc + w * W
+        self.wsum += w
+        self.n += 1
+        self.snr = max(self.snr, snr)
+        if index - self.start >= self.period * doa.fs:
+            fields = {"act": round(float(self.wsum) / self.n, 3), "snr": round(float(self.snr), 1)}
+            self._send("map", index, fields, doa, self.acc / self.wsum if self.wsum > 0 else None)
+            self._reset(index)
+
+    def hit(self, hit, W, doa):
+        self._send("hit", hit.index, {"angle": round(float(hit.angle), 1), "conf": round(float(hit.conf), 3),
+                                      "snr": round(float(hit.snr), 1), "clipped": bool(hit.clipped)},
+                   doa, W)
 
 
 def write_wav(path, data, rate):
@@ -734,6 +839,9 @@ def cmd_live(args):
         SpeechSender(st, args.speech_to, args.speech_mic).start()
     rails = (np.zeros(NCH), np.full(NCH, float(ADC_MAX)))
     det = make_detector(args, st.rate, st.adc_rate, rails)
+    if args.map_to:
+        det.tap = SoundMapSender(args.map_to, args, st.host_time)
+        print(f"sound map: sending to {args.map_to} (camera overlay)")
     hop = det.hop
     done = st.total
     det.reset(done)
@@ -830,11 +938,34 @@ def replay_hits(args, path):
 
 
 def cmd_replay(args):
+    if args.map_to:
+        return replay_to_map(args)
     hits, fs, meta = replay_hits(args, args.replay)
     print(f"{args.replay}: {fs:.0f} Hz, channels {1e6 / meta['adc_rate']:.2f} us apart, "
           f"radius {args.radius} m, mics {args.mics}, range {args.range or 'far field'} m")
     for hit in hits:
         print(fmt_hit(fs, hit))
+
+
+def replay_to_map(args):
+    """--replay FILE --map-to HOST:PORT: play a recording to the camera overlay in real
+    time (to try the heatmap without the mics), printing the hits as they come."""
+    x, fs = read_wav(args.replay)
+    meta = read_meta(args.replay, fs)
+    det = make_detector(args, fs, meta["adc_rate"], (x.min(axis=1), x.max(axis=1)))
+    det.tap = SoundMapSender(args.map_to, args)
+    print(f"{args.replay}: playing to {args.map_to} in real time (Ctrl+C to stop)")
+    t0 = time.perf_counter()
+    try:
+        for a in range(0, x.shape[1], det.hop):
+            ahead = a / fs - (time.perf_counter() - t0)
+            if ahead > 0:
+                time.sleep(ahead)
+            for hit in det.feed(x[:, a:a + det.hop])[1]:
+                print(fmt_hit(fs, hit))
+    except KeyboardInterrupt:
+        pass
+    print(f"{det.tap.sent} messages sent")
 
 
 def cmd_selftest(args):
@@ -914,6 +1045,9 @@ def main():
     p.add_argument("--speech-to", metavar="HOST:PORT",
                    help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
     p.add_argument("--speech-mic", type=int, default=0, help="channel for --speech-to (default 0 = A0)")
+    p.add_argument("--map-to", metavar="HOST:PORT",
+                   help="send the sound map to the camera overlay (software/comms/jetson/"
+                        "sound_overlay.py), e.g. 127.0.0.1:5900; with --replay, plays the file to it")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--verbose", action="store_true", help="print how long after the onset each hit came")
     p.add_argument("--seconds", type=float, default=0, help="stop after N s (0 = Ctrl+C)")

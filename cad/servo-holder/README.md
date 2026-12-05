@@ -1,9 +1,9 @@
 # Servo holder (fixed base, option 1 turntable)
 
 The fixed part under the [lower level](../lower-level/). It holds the Feetech STS3215-C046 (7.4 V, 1:147) upright,
-with its output horn up on the rotation axis, so the lower level sits on the horn and turns with it. It is a bin with
-open walls round the servo case, on 4 flat feet that spread out on the table, and leaves room under the servo for the
-cable. It uses the same rib style as the lower level.
+with its output horn up on the rotation axis, so the lower level sits on the horn and turns with it. It is a short bin
+round the lower half of the servo case, with 4 short arms. Each arm ends in a screw hole, where stabilising arms
+made from other material (strips, profiles, whatever is to hand) are screwed on.
 
 ![Holder](out/preview_holder.png)
 
@@ -11,9 +11,10 @@ cable. It uses the same rib style as the lower level.
 |---|---|
 | `servo_holder.scad` | The part. Every dimension is a named constant at the top |
 | `out/stl/servo_holder.stl` | Printable part |
-| `make_plate.py` | Puts this part and `lower_level.stl` side by side in `out/plate.stl`, for one slice |
+| `ref/sts3215_case_rig.stl` | The real servo case and output horn, from Waveshare's STEP model, moved into the rig's frame. For previews and checks |
+| `make_plate.py` | Puts this part and `lower_level.stl` together in `out/plate.stl`, for one slice |
 | `out/preview_*.png` | The part, the servo in it, and the whole rig |
-| `../gcode/lower_level_servo_holder_0.4n_0.2mm_PLA_COREONEL_2h22m.bgcode` | Both parts on one Core One L plate |
+| `../gcode/lower_level_servo_holder_0.4n_0.2mm_PLA_COREONE_1h17m.bgcode` | Both parts on one Core One plate |
 
 ```
 openscad -o out/stl/servo_holder.stl cad/servo-holder/servo_holder.scad
@@ -21,26 +22,29 @@ openscad -o check.stl -D 'PART="check"' cad/servo-holder/servo_holder.scad    # 
 python cad/servo-holder/make_plate.py
 ```
 
-## The servo: STS3215-C046
+## The servo: STS3215-C046, measured on the STEP model
 
-The C046 is the 7.4 V, 1:147 version of the STS3215. It uses the same case as the rest of the family. The sizes come
-from Waveshare's ST3215 drawing ([dimension image](https://docs.waveshare.com/ST3215_Servo),
-[DXF/PDF](https://docs.waveshare.com/ST3215_Servo/Resources-And-Documents/), sheet "SCS215", 2022-06-08). Shops list
-the C046 at the same 45.2 × 24.7 × 35 mm
-([Seeed](https://files.seeedstudio.com/Bazaar/product_pdf/101090142.pdf),
-[OpenELAB](https://openelab.io/de/products/feetech-sts3215-c046-servo)).
+The C046 uses the same case as the rest of the STS3215 family. All sizes below were measured on Waveshare's
+`ST3215.step` ([downloads](https://docs.waveshare.com/ST3215_Servo/Resources-And-Documents/), dated 2022-06-08 like
+the drawing): sections and bounding boxes of the case shells, read with OpenCascade. They match every dimension on
+the drawing (45.22, 24.72, 10.11, Ø19.2, 37.25 over both horns, the M2 holes).
 
-| | mm | Source |
-|---|---|---|
-| Case | 45.22 × 24.72, 32 between top and bottom faces | drawing |
-| With the raised pads on top and bottom | 35 | drawing |
-| Horns | Ø19.2, 4 holes on a 10 mm square (14 mm circle). 37.25 over both horns, 29 between them | drawing |
-| Shaft | 10.11 from the horn end of the case, centred across | drawing |
-| Mounting holes | 4 × M2 on top (18.41 and 39.11 from the horn end) and on the bottom (18.41 and 42.86), 20.5 apart across. Not used here | drawing |
-| Connectors | 2 stacked 3-pin sockets on the underside, beside the axis, about 19.5 to 27.5 from the horn end. The plug goes in from below | read off the drawing |
-| Raised pads | top about 19.5 to 43.6, bottom about 27.5 to 41 from the horn end, 1.5 high | read off the drawing |
+Rig frame: x from the shaft along the case, y across, z measured down from the output horn's top face.
 
-Only the top (output) horn is fitted, so the bottom face has no horn.
+| | mm |
+|---|---|
+| Case in plan | 45.22 × 24.72 at the parting line, 0.13 less per side at the top and bottom faces (draft). Shaft 10.11 from the horn end, centred |
+| Corners | Horn end: cut at 45°, legs 2.7. Far end: r = 2.05 |
+| Output horn | Ø19.2 × 4.5, top face at 0 |
+| Case top face | 4.7 down (its raised pad reaches 2.1 down) |
+| Case bottom face | 33.7 down. The faces are 29.0 apart |
+| Bottom pad | 35.2 down (1.5 proud), x 6.0 to 34.5, full width less 0.36 per side |
+| Plug slot | Through the pad at x 11.2 to 16.5, \|y\| < 10. The 2 sockets face down, their mouth 5.1 inside the pad. The plug goes in from below |
+| Motor end cap | 37.1 down, x 18.3 to 29.6, \|y\| < 9.1 |
+| Bottom shaft boss | Ø6, 37.8 down: the lowest point of the case (no bottom horn fitted) |
+| M2 holes (Ø1.6) | Bottom pad: x 8.3 and 32.75, y ±10.25. Top: x 8.3 and 29.0. Not used here |
+
+`ref/sts3215_case_rig.stl` is that model (case shells and output horn, no internals) already placed in the rig.
 
 ## Layout
 
@@ -52,71 +56,89 @@ The servo's shaft is on the axis, and its case runs along +x from there (x −10
 | z (mm) | What |
 |---|---|
 | −24 | Output horn's top face = the lower level's underside |
-| −26.6 | Case top |
-| −30 | Bin top: 1.9 mm under the horn, which turns. Nothing of the holder reaches above −25.5 |
-| −58.6 | Case bottom, on 4 corner ledges |
-| −75.6 | Table (print bed). 17 mm under the case for the plug and the cable's bend |
+| −28.7 | Case top face |
+| −43 | Bin top: half way up the case |
+| −57.7 | Case bottom face, on 2 ledges at the horn end |
+| −59.2 | Bottom pad, on 2 rails |
+| −61.8 | Bottom shaft boss, the case's lowest point |
+| −65.2 | Table (print bed). 6 mm under the pad for the wire |
 
 | Part | What |
 |---|---|
-| Bin | 2 mm walls round the case, 0.3 mm clearance per side. Each wall has a pointed arch from the table up, so what is left are 4 corner posts and a band at the top; the 45° arch roofs print without supports |
-| Ledges | 4 small ledges in the bin's corners carry the case's bottom face. They keep clear of the middle (where a bottom horn would mount), of the connectors and of the bottom pad |
-| Cable | Plugs in from below, drops into the 17 mm under the case and leaves through any arch at table level. The +x end is the natural way out |
-| Ties | An X of 5 × 4 mm ribs between the bin's corners, on the table. The cable lies over them |
-| Feet | 4 flat bars, 10 mm wide and 4 mm tall (the same height as the ties), from the bin's corners to (±72, ±72) round the axis. 154 × 154 mm. They lie on the table along their whole length, so they need no height for stiffness, and a constant height prints much faster than a sloped top (every layer of a slope needs its own top infill) |
+| Bin | 2 mm walls round the case, 0.3 mm clearance per side, from the table to half way up the case. The pocket follows the case's chamfered and rounded corners, so the case can't turn in it. The case can't drop out sideways either: the lower level holds it down on the horn |
+| Rails | Under the pad's long edges (\|y\| 10.4 to the wall), clear of the plug slot. Cut at the wire windows. 45° underneath |
+| Ledges | At the horn end, under the case's bottom face (\|y\| 9 to the wall, 6 mm long). They carry the rig's weight, which presses down on the horn at x = 0, outside the pad. 45° underneath |
+| Wire | The plug goes into the underside from below. The wire (2–3 mm) bends out of it in the 6 mm under the pad and leaves through a 7.2 mm window at the bottom of either long wall (x 10.4 to 17.6) |
+| Arms | 4 flat bars, 10 wide and 5 tall, one from each corner of the bin along the diagonal. Each ends in a hole of Ø3.4, 20 mm out along the diagonal from the bin's corner: the same hole as [servo-horn-adapter](../servo-horn-adapter/) (M3; M2.5 also passes). One screw per arm lets the joint pivot, so tighten it well or clamp your arm next to it |
 
-The bin holds the case at its 4 corners, which stops the case turning when the servo drives the lower level. Gravity
-and the rig's weight on the horn hold it down; nothing is screwed. Drop the servo in from above, horn up, cable
-plugged in first.
+Screw-hole centres in the rig frame (the axis is at 0, 0):
+
+| Arm | Hole |
+|---|---|---|
+| +x, ±y | (51.6, ±28.8) |
+| −x, ±y | (−26.6, ±28.8) |
+
+Drop the servo in from above, horn up, with the cable plugged in first and led out through one of the windows.
 
 | | |
 |---|---|
-| Solid volume | 21 cm³ (30 with the first, tapered feet) |
-| Size | 154 × 154 × 45.6 mm |
-| Weight as sliced | 20 g |
+| Solid volume | 11.6 cm³ (was 21) |
+| Size | 88 × 68 × 22.2 mm (was 154 × 154 × 45.6) |
+| Weight as sliced | 11.3 g |
+
+## Loads
+
+The servo turns about 0.4 kg at up to 0.094 s/60° (106 rpm, no load at 7.4 V). Spinning at a steady speed needs
+almost no torque; starting and stopping do. Sellers list the C046 at 14.4 kg·cm stall (1.4 N·m). The bin's walls take
+that through the case's corners. That is a few tens of newtons on 2 mm PLA walls, well within what they can take.
+
+The base itself is the weak point: resting on the table, the whole rig (about 0.5 kg) resists only about 0.15 N·m
+before it slides. The stabilising arms must therefore be clamped, screwed or weighted down. The other fix is a gentle
+acceleration in `sts3215.py`: a ramp of about 0.3 s or longer to full speed stays under that limit.
 
 ## Print: both parts on one plate
 
-Both parts do not fit the Core One together (154 × 154 plus 143 × 104), so the plate is for the **Core One L**.
-`make_plate.py` lays them side by side and the slice uses the Core One L settings of `../trash/gcode/upper_deck_R15.bgcode`
-with 0.2 mm layers:
+Both parts now fit the **Core One** together (88 × 68 plus 143 × 104). `make_plate.py` places them one behind the
+other, and the slice uses the settings of `../gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode` (0.2 mm layers):
 
 | Slice | Time | Filament |
 |---|---|---|
-| Both parts, Core One L, 0.2 mm | **2 h 22 min** | 44 g |
-| Both parts, Core One L, 0.15 mm (the upper deck's setting) | 2 h 54 min | 42 g |
-| Holder alone, Core One L, 0.2 mm | 1 h 7 min (1 h 22 min with the tapered feet) | 20 g |
+| Both parts, Core One, 0.2 mm | **1 h 18 min** | 34 g |
+| Holder alone, Core One, 0.2 mm | 26 min (was 1 h 7 min) | 11.3 g |
 | Lower level alone, Core One, 0.2 mm | 59 min | 23 g |
 
-The upper deck's 1 h 26 min estimate took about 1.5 h, so expect the plate to take about 2.5 h. Most of the holder's time is now the bin: about 45 mm of thin walls,
-which print slowly per layer. `PLUG_ROOM` is the one knob for it: each mm less is about 5 layers fewer.
+Slicer estimates have run about 5 % short, so expect about 1 h 22 min.
 
-- Table face on the bed, no supports. The only overhangs are the 45° arch roofs and the ledges' 45° undersides.
+```
+"/Applications/Original Prusa Drivers/PrusaSlicer.app/Contents/MacOS/PrusaSlicer" --export-gcode --load cad/gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode --dont-arrange --center 125,110 --output cad/gcode/<name>.bgcode cad/servo-holder/out/plate.stl
+```
+
+- Table face on the bed, no supports. The only overhangs are the 45° undersides of the rails and ledges, and the
+  7.2 mm bridge over each wire window.
 - PLA is fine. 3 walls, 15 % infill: the 2 mm walls print solid.
-- PrusaSlicer's command line crashes when it arranges the two parts itself, which is why `make_plate.py` places them.
-  In the PrusaSlicer window you can also just load both STLs and press Arrange.
 
 ## Clash check
 
 `PART="check"` intersects the holder with the spaces that must stay free:
 
-- the servo case with its pads and output horn, and the column it drops in through from above;
-- the plug under the connectors and the cable down to the table and out through the +x arch;
+- the servo case (from the measured sizes above) with its pad, cap, boss and output horn, and the column it drops in
+  through from above;
+- the plug in its slot and the wire out through both windows;
 - everything that turns: from 1.5 mm under the lower level up (r = 120 mm), and the output horn's sweep.
 
-OpenSCAD must answer "Current top level object is empty." It does for this version. A test with the bin top raised
-into the turning parts (`-D TOP_Z=-25`) reports a clash, so the check works.
+OpenSCAD must answer "Current top level object is empty." It does for this version. Tests with the bin raised into
+the turning parts (`-D TOP_Z=-25`) or a window too narrow for the wire (`-D 'WIN_X=[13,14]'`) report a clash, so
+the check works.
 
-## Estimates to check on the real servo
+The STL was also checked against the real STEP mesh: lowered onto the holder, the case touches only the rails (at
+−59.2) and the ledges (at −57.7), both at once, and nothing else.
 
-- **Connectors and bottom pad:** their positions are read off the drawing (±1 mm), not dimensioned. The far-end ledges
-  stop 1.2 mm short of the bottom pad. If the servo rocks on its pad instead of sitting on all 4 ledges, make
-  `LEDGE_X_FAR` smaller.
-- **Plug:** 17 mm under the case (`PLUG_ROOM`) is for a plug about 10 mm long and the cable's bend. With a longer
-  plug, make it bigger. The holder gets taller by the same amount.
-- **Case corners:** taken as r = 2 mm (`CASE_R`). If the servo will not go in, raise `FIT` to 0.4.
-- **Bottom of the case:** a hub of up to Ø12 is assumed round the axis (where a bottom horn would mount). The ledges
-  are in the corners, well clear of it.
-- **Tipping:** the feet reach 72 mm out on both axes (77 to the bars' rounded ends). The rig's centre of mass is about 85 mm above the table, so it
-  tips only past about 40°. If it is still too wobbly, raise `FOOT_A` (the plate has room up to about 78 on the
-  Core One L). Longer flat feet cost almost no time.
+## Still to check on the real parts
+
+- **The plug:** the 6 mm under the pad (`CABLE_ROOM`) assumes the plug ends about flush with the pad and the wire
+  bends out right under it. If the plug sticks out further, raise `CABLE_ROOM`. Each mm costs about 5 layers. The
+  case's own lowest point (the boss) is 3.4 mm above the table.
+- **The fit:** if the servo won't go in, raise `FIT` to 0.4. The pocket is sized for the case's widest point, at the
+  parting line.
+- **The arm screws:** Ø3.4 is the fit-tested horn hole. Through 5 mm of arm plus your own strip, an M3 needs a nut
+  or a thread in the strip.
