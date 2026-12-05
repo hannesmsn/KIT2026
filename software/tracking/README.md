@@ -112,9 +112,86 @@ Limits:
 
 ## To wire it in (not done)
 
+*Now an option: `camera_receiver.py --people` does steps 1–3 with identities on top; see "Identities and who said what" below.*
+
 In `camera_receiver.py`, next to the sound overlay:
 1. Each detection result: `tracker.camera(t, deck_angle, boxes_to_people(dets, overlay.cam, overlay._flipped()))`.
 2. Each ring: `tracker.sound(t, deck_angle, overlay.sources())`. The deck angle is the second value of `SoundOverlay._deck_at(t_ns)`, the follow_speaker feed.
 3. Serve `people()` as an SSE stream.
 
 The page's bubbles and `follow_speaker.py` could then use its ids and `speaker()`.
+
+---
+
+# Identities and who said what (test stage, simulated only, not run on the Jetson yet)
+
+On top of the tracker: each person gets one **identity** for the whole session (P1, P2, … or a name typed on the page), and each Whisper sentence goes to the person who said it. The deck spins, so the camera sees each person only now and then. Between two looks, position alone gets confused: someone walked, two people swapped seats, the tracker forgot them. Clothes and hair stay the same while nobody looks, so appearance carries the identity across those gaps, and position fills in while someone is only heard.
+
+| File | What |
+|---|---|
+| `appearance.py` | A vector per good person box. `ColorEmbedder` (numpy only): colour histograms of head/hair, torso and legs (hue + saturation for coloured pixels, brightness for grey ones), after a grey-world white balance of the whole frame, so exposure and colour cast cancel as the camera turns from a window to a lamp. `quality()` uses only boxes that are big enough, not cut off at the edge, not overlapping another person, and taken while the deck turns slower than 60°/s. `TrtReidEmbedder` runs a person re-ID network (ONNX, e.g. OSNet 256×128) with TensorRT, like `detector.py`. **Untested; no model on the Jetson yet.** |
+| `identity.py` | `IdentityBook`: binds the tracker's tracks to identities, all at once (Hungarian, so two tracks can't both be P2). Each pairing scores appearance (the track's recent vectors against the identity's gallery of up to 40, kept diverse) plus place (where the identity was last seen; the uncertainty widens with time unseen, faster for someone who was walking, and a 10 % "could be anywhere now" share means place can never outvote a clear appearance match). The current binding gets a bonus, so one bad crop changes nothing. Other rules: a new identity needs 3 consistent samples; a sample is learned only if it looks like the identity; a track whose last crops stop looking like its identity is cut over; two identities that were never seen together and look alike are merged. `attach(tracker)` lends appearance to the tracker's own box matching. |
+| `conversation.py` | `Conversation`: keeps 40 s of where every track was and whether it was heard. Each sentence is judged at the moment it was spoken (`t_start_ns`…`t_end_ns`), which is 0.5–3 s before Whisper delivers it, when the deck may already have turned. With the stream's bearing (`deg` + the deck angle then), people score by closeness × talk evidence; without one, by talk evidence alone. A sentence from a track with no identity yet (a voice behind the deck) is resolved later: once the camera turns there and the track gets an identity, the earlier lines show it. Revised and retracted finals are applied. Finals go to a JSONL file. |
+| `people_service.py` | Runs it inside the camera receiver: detector frames → embeddings → tracker → identities, sound peaks 12×/s, the transcriber's events. Own page on **:8083**: people from above, the named transcript, the decisions. Click a person to name them. Also `/people.json`, `/people` (SSE), `/conversation.json`, `POST /people/name {"pid": 2, "name": "…"}`. |
+
+**Cost:** no extra decode. The detector's 640×640 letterboxed RGB picture is the one the boxes came from, so crops line up with their boxes even while the deck turns (`DetectorWorker.listeners`). Embedding takes about 0.6 ms per frame for 2 people on the Mac; expect a few ms on the Jetson. The identity update takes about 0.5 ms (Mac).
+
+**Changes outside this folder:**
+- `detector.py`: `DetectorWorker.listeners`.
+- `camera_receiver.py`: `--people`, `--people-port`, `--people-reid`, `--people-log`. **Off by default**; the service file is unchanged.
+- `deploy.sh`: copies these files to `~/kit2026`.
+- `person_tracker.py`: two optional hooks, `look_cost` and `same_look`. When unset, the tracker behaves as before (`sim_people.py` gives identical numbers).
+
+**To try it on the Jetson** (not done yet; another session was using the Jetson):
+1. `./software/comms/deploy.sh jetson`
+2. Add `--people` to `ExecStart` in `kit2026-camera-receiver.service`, or stop the service and run the receiver by hand with `--people`.
+3. Open http://192.168.55.1:8083/
+
+Checks for the first real run:
+- Same person, different looks: how similar do their vectors come out? The page's decision log says "by look" or "by place" for every binding.
+- The grey-world balance in the real room.
+- That the deck angle from `follow_speaker.py` / `spin_panorama.py` arrives at the overlay. Without it, the room frame is the deck's frame.
+
+```
+python software/tracking/appearance.py        # self-test: descriptors on rendered people
+python software/tracking/identity.py          # self-test: swapped seats, voice behind, merge
+python software/tracking/people_service.py --selftest   # the whole service on synthetic frames
+python tools/sim_identity.py                  # bench: who said what, 5 scenes x 4 seeds
+python tools/sim_identity.py --deck spin --scenario table   # the deck spinning all the time
+python tools/sim_identity.py --twins          # two people in the same shirt colour
+python tools/sim_identity.py --scenario party --log         # identity decisions, when
+```
+
+## Simulation (`tools/sim_identity.py`)
+
+Hannes' scenes from `sim_people.py`, plus:
+- **Clothes per person:** each good box is rendered as a crop at its real size in the 640×640 picture. The light depends on where the person sits (a warm window on one side) and on each frame's auto exposure, then the frame's grey world balances it, and the crop goes through the real `ColorEmbedder`.
+- **Speech:** every conversation turn becomes a Whisper final 0.8–2.5 s after it ends. 85 % of finals carry the stream's bearing: the speaker's bearing plus their DOA bias plus 4° noise.
+
+**Scoring:** sentences are scored like diarisation. Names and people are paired one-to-one by the frames they shared, so splitting a person into several names costs as much as giving their words to someone else. 4 seeds, the tracker using appearance (`--tracker-look on`, the default):
+
+| scene | naming | said | ids / person | name stays on one person |
+|---|---|---|---|---|
+| table (4 seated, deck follows the speaker) | tracker ids | 85 % | 1.31 | 100 % |
+| | identities, place only | 85 % | 1.25 | 100 % |
+| | **identities, place + look** | **88 %** | **1.12** | 100 % |
+| crossing (2 walk across each other) | tracker ids | 53 % | 2.58 | 92 % |
+| | **place + look** | **64 %** | 2.08 | 99 % |
+| walkers (5 wandering) | tracker ids | 17 % | 13.3 | 64 % |
+| | **place + look** | **27 %** | 7.7 | 66 % |
+| behind (a voice behind the deck, a radio) | tracker ids | 85 % | 1.75 | 93 % |
+| | **place + look** | **98 %** | 1.25 | 98 % |
+| party (6: sitting, walking, entering, leaving) | tracker ids | 45 % | 5.50 | 79 % |
+| | **place + look** | **66 %** | 3.46 | 86 % |
+| table, deck spinning nonstop (`--deck spin`) | tracker ids | 80 % | 1.56 | 99 % |
+| | **place + look** | **86 %** | 1.19 | 99 % |
+
+- **Other conditions:**
+  - Without appearance in the tracker's matching (`--tracker-look off`), party reaches 58 % instead of 66 %; the other scenes are within a point or two.
+  - With two people in the same shirt colour (`--twins`), behind drops from 98 to 95 %; the other scenes stay about the same.
+  - Place alone barely helps: the tracker already remembers seated people, and for walkers position is what goes stale.
+- **Limits:**
+  - **Rendered people, not YOLO crops:** flat colours, a simple silhouette, a modelled light. Real crops vary more (pose, arms, partial views, motion blur), so the same-person similarity will be lower than the simulated median of 0.88.
+  - **Clothes-alike people:** colour histograms can't tell apart two people in plain dark clothes. That needs the re-ID network (`--people-reid model.onnx`), and possibly faces, which this does not use.
+  - **Walkers:** still weak. When the tracker slides a track from one walker to another, the identity follows it until 3 good crops disagree. Good crops are rare while people cross or the deck turns.
+  - **Voices only heard:** a voice that is heard but never seen stays "voice at X°".

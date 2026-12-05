@@ -185,6 +185,10 @@ class SoundOverlay:
         # the picture is older than the heat: video_t_fn() gives the newest frame's capture
         # time (Jetson monotonic ns), video_extra s more for getting it to the browser
         self.video_t_fn, self.video_extra = video_t_fn, video_extra
+        # where each map period's sound came from, for heard() (whose sentence a Whisper
+        # result is): (audio t_ns, peak deg in the deck's frame then, strength, deck then)
+        self._spots = collections.deque(maxlen=1500)   # ~60 s at 25 periods/s
+        self._t_audio = None
 
     # -- geometry ---------------------------------------------------------------------
     def _setup(self, geom, fs, up, k):
@@ -385,7 +389,8 @@ class SoundOverlay:
         with self._lock:
             self.source, self.last_rx, self.messages = source, now, self.messages + 1
             self.last_lag = msg.get("lag")
-            self._follow_turn(time.monotonic_ns() - int((msg.get("lag") or 0.0) * 1e9))
+            self._t_audio = time.monotonic_ns() - int((msg.get("lag") or 0.0) * 1e9)
+            self._follow_turn(self._t_audio)
             gcc = None
             if "gcc" in msg:
                 self._setup(msg["geom"], msg["fs"], msg["up"], msg["k"])
@@ -419,6 +424,9 @@ class SoundOverlay:
             ring, _ = self._add(gcc, (1 - a) * act)
             # the follower's ring: one spot per period at the peak, like the heatmap's default
             floor = float(np.median(ring))
+            e = act * max(float(ring.max()) - floor, 0.0)
+            if e > 0 and self._t_audio is not None:
+                self._spots.append((self._t_audio, _ring_peak(ring), e, self._deck_at(self._t_audio)))
             s = (1 - af) * act * max(float(ring.max()) - floor, 0.0) ** FOLLOW_GAMMA
             self.ring_f += s * _bump(np.arange(360), _ring_peak(ring), FOLLOW_SPOT)
 
@@ -497,8 +505,9 @@ class SoundOverlay:
 
     def speaker_target(self, dets, now=None, hot=None, hold=6.0, margin=None, min_half=None):
         """The speaking person, for the speech direction filter (doa_live --speech-filter):
-        (bearing deg, half width deg) or None. Same rule as the page's speech bubble: the
-        person box under the hottest part of the heatmap (above `hot` of the display scale),
+        (bearing deg, half width deg) or None. The person box with the most heat near its
+        middle (above `hot` of the display scale) times a size prior (small, far-away people
+        count less; the page's speech bubbles weigh people the same way),
         followed by box overlap while they talk, dropped `hold` s after it was last hot or
         when its box is gone for 1 s. The sector is the box's width plus `margin` deg on
         each side, at least +-`min_half` deg; with another source on the ring inside it,
@@ -523,17 +532,30 @@ class SoundOverlay:
         gh, gw = vis.shape
         persons = [d for d in (dets or {}).get("detections", []) if d.get("name") == "person"]
 
-        def box_heat(b):
-            x1, y1, x2, y2 = b
-            c0, c1 = max(0, int(x1 * gw)), min(gw, int(np.ceil(x2 * gw)))
-            r0, r1 = max(0, int(y1 * gh)), min(gh, int(np.ceil(y2 * gh)))
-            return float(vis[r0:r1, c0:c1].max()) if c1 > c0 and r1 > r0 else 0.0
+        cols = (np.arange(gw) + 0.5) / gw
 
-        best, bv = None, hot
+        def box_heat(b):
+            """Heat of the band nearest the box's middle: the box rows' column maxima,
+            weighted around the box centre. A wide box the band only crosses at its edge
+            scores less than the box the band runs through."""
+            x1, y1, x2, y2 = b
+            r0, r1 = max(0, int(y1 * gh)), min(gh, int(np.ceil(y2 * gh)))
+            if r1 <= r0 or x2 <= x1:
+                return 0.0
+            sg = max(0.25 * (x2 - x1), 0.035)
+            g = np.exp(-0.5 * ((cols - (x1 + x2) / 2) / sg) ** 2)
+            return float((vis[r0:r1].max(axis=0) * g).max())
+
+        def size_w(b):
+            """Far-away (small) people are rarely the one the deck hears: weight by box height
+            (1 from 0.4 of the picture up, 0.15 at the least). Same rule as the page's bubbles."""
+            return min(1.0, max(0.15, ((b[3] - b[1]) / 0.4) ** 0.75))
+
+        best, bs = None, 0.0
         for d in persons:
             v = box_heat(d["box"])
-            if v > bv:
-                best, bv = d, v
+            if v > hot and v * size_w(d["box"]) > bs:
+                best, bs = d, v * size_w(d["box"])
         sp = self.speaker
         if best is not None:
             sp = {"box": best["box"], "hot": now, "seen": now}
@@ -737,6 +759,30 @@ class SoundOverlay:
             self._cols = [self._picture_az(u, flipped) for u in np.linspace(0.0, 1.0, n)]
             self._cols_key = key
         return self._cols
+
+    def heard(self, t0_ns, t1_ns, pad_s=0.1, rel=0.25):
+        """Where the sound came from between Jetson monotonic times t0_ns and t1_ns (a
+        Whisper result's audio), in the deck's frame now: {"peaks": [[deg, rel], ...]
+        strongest first, "n": map periods}, or None (too few periods, e.g. quiet).
+
+        The speech streams are filtered toward a bearing, but with two talkers 20-40 deg
+        apart the filter turns the other one down by only a few dB: a stream steered at A
+        transcribes B too when B talks (and the other stream gets it as well). Each map
+        period's peak points at whoever dominated those 40 ms, so their sum over the
+        sentence says who really talked, and the page puts the sentence there when nobody
+        talked where its stream was steered."""
+        pad = int(pad_s * 1e9)
+        with self._lock:
+            cur = self._deck_at(time.monotonic_ns())
+            sp = [s for s in self._spots if t0_ns - pad <= s[0] <= t1_ns + pad]
+        if len(sp) < 3:
+            return None
+        acc, az = np.zeros(360), np.arange(360)
+        for _, deg, e, then in sp:
+            if then is not None and cur is not None and then[0] == cur[0]:
+                deg -= cur[1] - then[1]
+            acc += e * _bump(az, deg % 360.0, max(self.spot, 4.0))
+        return {"peaks": [[d, r] for d, r in ring_peaks(acc, rel)[:4]], "n": len(sp)}
 
     def bearing_now(self, deg, t_ns):
         """A bearing heard at Jetson monotonic time t_ns (deck frame then), in the deck's

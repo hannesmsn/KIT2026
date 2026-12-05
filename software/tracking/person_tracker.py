@@ -185,6 +185,12 @@ class PersonTracker:
         self.theta = None                 # (t, deck angle) of the last input
         self.deck_rate = 0.0
         self.events = []                  # (t, text) for logs and the simulation
+        # optional appearance (identity.IdentityBook.attach): look_cost(track, det) -> extra
+        # matching cost for a box ("vec" in the det) on a track, <0 when it looks like them;
+        # same_look(track_a, track_b) -> log-likelihood ratio that two tracks are one person,
+        # or None. Unset, the tracker goes by bearing and box width only.
+        self.look_cost = None
+        self.same_look = None
 
     # -- geometry ---------------------------------------------------------------------------
     def set_fov(self, fov):
@@ -267,6 +273,8 @@ class PersonTracker:
                     c += (math.log(max(d["width"], 1.0) / tr.width) / self.width_log) ** 2
                 if tr.origin == "audio" or not tr.confirmed:
                     c += 1.0                          # confirmed camera tracks first
+                if self.look_cost is not None:
+                    c += self.look_cost(tr, d)
                 cost[i, j] = c
         used_t, used_d, fresh = set(), set(), []
         for i, j in assign(cost, self.gate ** 2):
@@ -345,6 +353,12 @@ class PersonTracker:
             if c.width and tr.width and not 0.5 < tr.width / c.width < 2.0:
                 continue
             score = d / lim
+            if self.same_look is not None:
+                llr = self.same_look(c, tr)
+                if llr is not None:
+                    if llr < -2.0:
+                        continue              # near where they were, but someone else
+                    score -= 0.1 * llr
             if bc is None or score < bc:
                 best, bc = c, score
         if best is None:
