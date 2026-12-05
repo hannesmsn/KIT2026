@@ -140,7 +140,7 @@ class Segmenter:
     A frame counts as loud when it is `snr_db` above the noise floor. `start_ms` of loud
     frames start an utterance (with `preroll_ms` of audio before it); `hang_ms` of quiet
     end it. Utterances longer than `max_s` are cut there. This only decides what to send
-    to Whisper; whisper-server's Silero VAD (if loaded) then ignores non-speech inside.
+    to Whisper; the confidence filters in clean_segments() then drop what wasn't speech.
     """
 
     def __init__(self, snr_db=10.0, min_db=-62.0, start_ms=80, hang_ms=900,
@@ -276,7 +276,7 @@ class WhisperClient:
         except (OSError, urllib.error.URLError):
             return False
 
-    def transcribe(self, audio, language="en", prompt="", vad=True):
+    def transcribe(self, audio, language="en", prompt="", vad=False):
         fields = {
             "response_format": "verbose_json",
             "temperature": "0.0",
@@ -341,7 +341,7 @@ class Transcriber:
     """
 
     def __init__(self, server_url=DEFAULT_SERVER, on_result=None, language="en",
-                 prompt="", server_vad=True, partials=True, segmenter=None,
+                 prompt="", server_vad=False, partials=True, segmenter=None,
                  min_logprob=-1.0, max_no_speech=0.6):
         self.client = WhisperClient(server_url)
         self.on_result = on_result
@@ -793,8 +793,9 @@ def main():
                     help="how far above the noise floor speech must be (default 10)")
     ap.add_argument("--max-utterance", type=float, default=12.0, help="seconds (default 12)")
     ap.add_argument("--no-partials", action="store_true", help="only final results")
-    ap.add_argument("--no-server-vad", action="store_true",
-                    help="don't ask whisper-server to run Silero VAD on each utterance")
+    ap.add_argument("--server-vad", action="store_true",
+                    help="also run whisper.cpp's Silero VAD on each utterance (off: in v1.9.6 "
+                         "it dropped words, shifted segment times and was 1.7x slower)")
     ap.add_argument("--server", default=DEFAULT_SERVER, help="whisper-server URL")
     ap.add_argument("--spawn-server", action="store_true",
                     help="start whisper-server ourselves if it isn't running")
@@ -812,7 +813,7 @@ def main():
     seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
                     partial_s=0 if args.no_partials else 1.0)
     tr = Transcriber(args.server, hub.publish, args.language, args.prompt,
-                     server_vad=not args.no_server_vad, segmenter=seg)
+                     server_vad=args.server_vad, segmenter=seg)
 
     proc = None
     if not tr.client.ready():

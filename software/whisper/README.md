@@ -5,15 +5,15 @@ Whisper runs on the Jetson's GPU and turns speech into text with timestamps. The
 ```
 audio ──► transcriber.py ──────────────► whisper-server ──► text + timestamps
           cuts utterances (energy VAD),   whisper.cpp, CUDA,     web page :8081, SSE,
-          resamples to 16 kHz,            Silero VAD, model      transcripts.jsonl,
-          stamps them                     kept loaded            Python callback
+          resamples to 16 kHz,            model kept loaded      transcripts.jsonl,
+          stamps them                     on the GPU             Python callback
 ```
 
 Two systemd services on the Jetson, both enabled at boot:
 
 | Service | What it does |
 |---|---|
-| `kit2026-whisper-server` | whisper.cpp's `whisper-server` on `127.0.0.1:8178`. Holds `ggml-small.bin` (multilingual, English and German) on the GPU and filters non-speech with Silero VAD. |
+| `kit2026-whisper-server` | whisper.cpp's `whisper-server` on `127.0.0.1:8178`. Holds `ggml-small.bin` (multilingual, English and German) on the GPU. |
 | `kit2026-transcriber` | Takes audio on tcp `:5700`, sends each utterance to the server and serves the results at **http://192.168.55.1:8081/**. |
 
 ## Try it
@@ -84,10 +84,21 @@ python3 transcriber.py --http-port 8082 ...           # alongside the running se
 | `--prompt` | none | Names and jargon Whisper should spell right ("KIT2026, Jetson, Orin"). |
 | `--no-partials` | off | Saves GPU time: each partial is one more Whisper run. |
 
-**Hallucinations:** Whisper tends to "hear" phrases like *"Thank you."* or *"Untertitel im Auftrag des ZDF"* in noise. Three filters handle this:
-- whisper-server's Silero VAD drops non-speech;
+**Hallucinations:** Whisper tends to "hear" phrases like *"Thank you."* or *"Untertitel im Auftrag des ZDF"* in noise. Two filters handle this:
 - low-confidence segments are dropped (`avg_logprob < −1`, or a high `no_speech_prob`);
 - a list of known filler phrases is dropped when the decoder wasn't sure.
+
+whisper.cpp's own Silero VAD is loaded but **off** by default (`--server-vad` turns it on). On the JFK test clip in v1.9.6 it:
+- dropped "ask not";
+- lost case and punctuation;
+- shifted the segment times;
+- took 1.7× longer.
+
+| Measured on the Jetson (small, GPU) | |
+|---|---|
+| 11 s sentence | 0.8–1.2 s to transcribe |
+| 6 s utterance | 0.94 s (about 6× faster than real time) |
+| model in GPU memory | 487 MB |
 
 ## Install / update
 

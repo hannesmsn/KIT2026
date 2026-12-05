@@ -52,7 +52,7 @@ def main():
         src = ["-f", "pulse", "-i", args.device or "default"]
 
     out = f"tcp://{args.host}:{args.port}?tcp_nodelay=1"
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer", *src,
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *src,
            "-ac", "1", "-ar", "16000", "-f", "s16le", "-flush_packets", "1", out]
     print("streaming " + " ".join(src[-1:]) + f" -> {args.host}:{args.port}  (Ctrl-C stops)")
     try:
