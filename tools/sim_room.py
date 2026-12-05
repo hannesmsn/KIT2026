@@ -189,14 +189,24 @@ def signal(kind, n, rng):
 def scene(sources, seconds=6.0, seed=0, beta=0.75, snr_db=25.0, deck=DECK):
     """sources: [(kind, bearing deg, level dB, distance m, height m), ...] (level relative,
     distance horizontal from the deck centre, height above the floor; the mics are at
-    MIC_Z). Returns (mix (3, n), [each source's own (3, n) signal at the mics]). The noise
+    MIC_Z). kind is one of KINDS or a dry signal at FS (array; cut or padded to the
+    scene, scaled to unit RMS over its non-silent part), e.g. recorded or synthesised
+    speech. Returns (mix (3, n), [each source's own (3, n) signal at the mics]). The noise
     is snr_db below the first source's level at the mics, independent per mic."""
     rng = np.random.default_rng(seed)
     n = int(seconds * FS)
     mics = mic_positions(deck)
     images = []
     for kind, bearing, level, dist, height in sources:
-        s = signal(kind, n, rng) * 10 ** (level / 20)
+        if isinstance(kind, str):
+            s = signal(kind, n, rng)
+        else:
+            s = np.zeros(n)
+            k = np.asarray(kind, float)[:n]
+            s[:len(k)] = k
+            loud = np.abs(s) > 0.01 * np.abs(s).max() if s.any() else np.ones(n, bool)
+            s /= np.sqrt(np.mean(s[loud] ** 2)) + 1e-12
+        s = s * 10 ** (level / 20)
         p = source_position(bearing, dist, height, deck)
         ys = []
         for m in range(3):

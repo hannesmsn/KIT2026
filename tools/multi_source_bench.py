@@ -70,7 +70,8 @@ class Args:
 def run_chain(x, fs, adc_rate, weighting, overlay_kw, every=0.1):
     """x: (3, n) mic signals. Returns [(t s, ring 0..1 as displayed), ...]."""
     clock = [0.0]
-    SO.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    SO.time = types.SimpleNamespace(monotonic=lambda: clock[0],
+                                    monotonic_ns=lambda: int(clock[0] * 1e9))
     args = Args()
     args.map_weighting = weighting
     ov = SO.SoundOverlay(**overlay_kw)

@@ -42,6 +42,7 @@ removes them.
 """
 
 import base64
+import collections
 import json
 import logging
 import math
@@ -57,6 +58,13 @@ C = 343.0
 PAIRS = [(0, 1), (0, 2), (1, 2)]
 DEFAULT_PORT = 5900
 DEFAULT_ANGLE_PORT = 5902             # the deck's turn, from software/servo/follow_speaker.py
+# The ring follow_speaker.py turns the deck by ("follow_ring" in snapshot()): its own
+# smoothing and scale, so the page's heatmap settings (tau, ref, gamma, spot) change how the
+# map looks but not how the deck follows. Shorter than the heatmap's 0.6 s: the deck reacts
+# sooner; the follower smooths the direction it takes from it once more.
+FOLLOW_TAU = 0.3                      # s
+FOLLOW_REF = 0.006                    # follow_level 1 (the heatmap's default ref)
+FOLLOW_GAMMA, FOLLOW_SPOT = 3.0, 4.0
 
 # Camera on the upper deck (mm, deck frame); see the module doc.
 CAMERA = {
@@ -143,12 +151,21 @@ class SoundOverlay:
         self.min_cap = 5.0                # narrowest sector when another source is close
         self.pair_deg = 90.0              # another source this close is the filter's "other"
         self.other = None                 # its bearing (speaker_target), or None
+        # a second talker, for its own speech stream and transcript (talkers())
+        self.two_talkers = 1.0            # 0 = off
+        self.second_hold = 2.5            # s the second talker is kept without being on the ring
+        self.first_hold = 4.0             # s the first keeps its bearing while the second is the loudest
+        self.second_sep = 15.0            # deg: closer to the first than this is the first's own sound
+        self._slot1 = self._slot2 = None  # {"deg", "half", "t"}
+        self._cands = collections.deque(maxlen=5)   # recent second-talker candidates (deg or None)
         self.camera_cfg = camera
         self.rotation_fn = rotation_fn or (lambda: 0)
         self.aspect_fn = aspect_fn or (lambda: 4 / 3)
         self._lock = threading.Lock()
         self._key = None
         self.heat = self.ring = None
+        self.ring_f = None                # for follow_speaker.py (FOLLOW_TAU)
+        self.follow_tau = FOLLOW_TAU
         self.hits = []
         self.last_rx = None
         self.last_lag = None
@@ -157,7 +174,8 @@ class SoundOverlay:
         self.messages = 0
         self._last_map_t = None
         self.speaker = None
-        self.filter_state = {"enabled": False, "deg": None, "half": None, "other": None}
+        self.filter_state = {"enabled": False, "deg": None, "half": None, "other": None,
+                             "second": None}
         # the deck's turn (follow_speaker.py --angle-to, see _follow_turn)
         self.angle_port = angle_port
         self._angles = []                 # [(t_ns, deck_deg)] of the newest session
@@ -201,6 +219,7 @@ class SoundOverlay:
         self.grid_shape = (gh, gw)
         self.heat = np.zeros((gh, gw), np.float32)
         self.ring = np.zeros(360, np.float32)
+        self.ring_f = np.zeros(360, np.float32)
         self._key = key
         log.info("sound overlay: %dx%d grid, mics r=%.1f mm at %s, picture spans %.0f..%.0f deg",
                  gw, gh, geom["radius"] * 1000, geom["mics"], self.fov[0], self.fov[1])
@@ -256,8 +275,8 @@ class SoundOverlay:
             if session != self._angle_session:
                 self._angle_session, self._angles = session, []
             self._angles.append((t_ns, deck_deg))
-            if len(self._angles) > 300:   # ~6 s at 50 Hz
-                del self._angles[:100]
+            if len(self._angles) > 1500:  # ~30 s at 50 Hz (bearing_now looks back that far)
+                del self._angles[:500]
 
     def _deck_at(self, t_ns):
         """(session, deck angle at t_ns): interpolated, held at the ends. None if unknown."""
@@ -301,6 +320,7 @@ class SoundOverlay:
         """The deck turned d deg counterclockwise: a sound fixed in the room now sits d deg
         further clockwise in the deck's frame, so each bearing b takes what b + d had."""
         self.heat, self.ring = self._shifted(self.heat, self.ring, self.hits, d)
+        self.ring_f = self._shifted(None, self.ring_f, [], d)[1]
 
     def _video_turn(self):
         """How far (deg, counterclockwise) the deck turned between the picture on the page
@@ -391,10 +411,16 @@ class SoundOverlay:
         if self.heat is None:
             return
         a = math.exp(-dt / self.tau)
+        af = math.exp(-dt / self.follow_tau)
         self.heat *= a
         self.ring *= a
+        self.ring_f *= af
         if gcc is not None and act > 0:
-            self._add(gcc, (1 - a) * act)
+            ring, _ = self._add(gcc, (1 - a) * act)
+            # the follower's ring: one spot per period at the peak, like the heatmap's default
+            floor = float(np.median(ring))
+            s = (1 - af) * act * max(float(ring.max()) - floor, 0.0) ** FOLLOW_GAMMA
+            self.ring_f += s * _bump(np.arange(360), _ring_peak(ring), FOLLOW_SPOT)
 
     def _add(self, gcc, gain):
         """Add one frame of correlations (a map period or an onset), scaled by gain.
@@ -551,6 +577,110 @@ class SoundOverlay:
             ring = self.ring.copy()
         return ring_peaks(ring, rel)
 
+    def _persons(self, dets):
+        """Person boxes as bearings now: [(centre deg, half width deg, box)]."""
+        with self._lock:
+            if self.heat is None:
+                return []
+            vd = self._video_turn()
+        flipped = self._flipped()
+        out = []
+        for d in (dets or {}).get("detections", []):
+            if d.get("name") != "person":
+                continue
+            x1, _, x2, _ = d["box"]
+            a1, a2 = self._picture_az(x1, flipped), self._picture_az(x2, flipped)
+            c = (self._picture_az((x1 + x2) / 2, flipped) - vd) % 360.0
+            out.append((c, abs((a1 - a2 + 180) % 360 - 180) / 2, d["box"]))
+        return out
+
+    def _in_view(self, deg, inset=3.0):
+        f0, f1 = getattr(self, "fov", [318.0, 222.0])
+        mid = (f1 + ((f0 - f1) % 360) / 2) % 360
+        return abs((deg - mid + 180) % 360 - 180) <= ((f0 - f1) % 360) / 2 - inset
+
+    def talkers(self, dets, now=None):
+        """The two talkers for the two speech streams (doa_live --speech-to, --speech2-to):
+        (first, second), each (bearing deg, half width deg) or None.
+
+        First: the speaking person (speaker_target). Second: another source on the 360 ring
+        at least second_sep deg from the first, seen in 3 of the last 5 updates (about
+        0.6 s), and, if it is inside the picture, on a person box; the camera only says
+        "nobody there" in view. Its sector is its box plus margin (else min_half), at most
+        half the way to the first talker (at least min_cap).
+
+        Each stream keeps its talker, so a sentence isn't handed to the other stream midway.
+        The first stream follows the hottest person while that is its own talker (within
+        12 deg of its bearing). When someone else is hottest, it keeps its bearing,
+        following the ring source nearest it; the other person becomes the second talker.
+        Only when nothing was near its bearing for first_hold s and there is no second
+        talker does it move to the hottest person. The second follows the ring source
+        nearest its bearing and is dropped second_hold s after it was last there (a pause
+        between sentences: the hottest person then moves to the first stream, if free)."""
+        now = time.monotonic() if now is None else now
+        first = self.speaker_target(dets, now)
+        if first is None or not self.two_talkers:
+            self._slot1 = self._slot2 = None
+            self._cands.clear()
+            return first, None
+        dist = lambda a, b: abs((a - b + 180) % 360 - 180)
+        srcs = [deg for deg, _ in self.sources()]
+        near = lambda deg, tol: min(((dist(s, deg), s) for s in srcs if dist(s, deg) <= tol),
+                                    default=(None, None))[1]
+        s1, s2 = self._slot1, self._slot2
+        if s1 is None or dist(first[0], s1["deg"]) <= 12.0:
+            s1 = {"deg": first[0], "half": first[1], "t": now}
+        else:                                                 # someone else is the hottest
+            m = near(s1["deg"], 15.0)
+            if m is not None:
+                s1["deg"] = (s1["deg"] + 0.5 * ((m - s1["deg"] + 180) % 360 - 180)) % 360
+                s1["t"] = now
+            if s2 is None and now - s1["t"] > self.first_hold:   # first talker gone
+                s1 = {"deg": first[0], "half": first[1], "t": now}
+                self._cands.clear()
+        # second talker
+        if s2 is not None:
+            m = near(s2["deg"], 15.0)
+            if m is not None and dist(m, s1["deg"]) >= self.second_sep:
+                s2["deg"] = (s2["deg"] + 0.5 * ((m - s2["deg"] + 180) % 360 - 180)) % 360
+                s2["t"] = now
+            elif now - s2["t"] > self.second_hold or dist(s2["deg"], s1["deg"]) < self.second_sep:
+                s2 = None
+                self._cands.clear()
+        persons = self._persons(dets)
+
+        def box_at(deg):
+            """The person box at bearing deg that isn't the first talker's, or None."""
+            best = None
+            for c, h, box in persons:
+                if dist(c, deg) <= h + 5.0 and dist(c, deg) < dist(c, s1["deg"]):
+                    if best is None or dist(c, deg) < dist(best[0], deg):
+                        best = (c, h, box)
+            return best
+
+        if s2 is None:
+            cand = next((d for d in srcs if dist(d, s1["deg"]) >= self.second_sep), None)
+            if cand is not None and self._in_view(cand) and box_at(cand) is None:
+                cand = None                                   # in view, but nobody there
+            self._cands.append(cand)
+            if cand is not None and sum(1 for c in self._cands
+                                        if c is not None and dist(c, cand) <= 10.0) >= 3:
+                s2 = {"deg": cand, "t": now}
+                self._cands.clear()
+        if s2 is not None:
+            sep = dist(s2["deg"], s1["deg"])
+            b = box_at(s2["deg"])
+            half = max(self.min_half, b[1] + self.margin) if b else self.min_half
+            s2["half"] = round(min(half, max(self.min_cap, sep / 2)), 1)
+            s1["half"] = min(s1["half"], max(self.min_cap, sep / 2)) if sep < s1["half"] + 5 else s1["half"]
+            self.other = round(s2["deg"], 1)
+        elif dist(s1["deg"], first[0]) > 0.05:               # held: "other" as seen from it
+            o = sorted((dist(d, s1["deg"]), d) for d in srcs if dist(d, s1["deg"]) >= self.second_sep)
+            self.other = round(o[0][1], 1) if o and o[0][0] <= self.pair_deg else None
+        self._slot1, self._slot2 = s1, s2
+        one = (round(s1["deg"], 1), round(s1["half"], 1))
+        return one, (round(s2["deg"], 1), s2["half"]) if s2 else None
+
     def snapshot(self):
         """What the page draws: heatmap and ring as base64 bytes (0..255), hits, status."""
         now = time.monotonic()
@@ -561,11 +691,17 @@ class SoundOverlay:
                    "act": self.last_act, "messages": self.messages}
             if self.heat is None:
                 return out
-            heat, ring = self.heat.copy(), self.ring.copy()
+            heat, ring, ring_f = self.heat.copy(), self.ring.copy(), self.ring_f.copy()
             hits = [dict(h, age=round(now - h["t"], 2)) for h in self.hits]
             fov = list(self.fov)
             vd = self._video_turn()
+            # the deck's turn (follow_speaker.py's session) the ring below is aligned to:
+            # follow_speaker.py puts the ring in the room's frame with it, also mid-turn
+            deck = None if self._applied is None else \
+                {"session": self._applied[0], "deg": round(self._applied[1] - vd, 3)}
         heat, ring = self._shifted(heat, ring, hits, -vd)     # as the picture on the page shows it
+        ring_f = self._shifted(None, ring_f, [], -vd)[1]
+        fmax = float(ring_f.max())
         ref = max(float(ring.max()), float(heat.max()), self.ref)
         flipped = self._flipped()
         if flipped:                     # the picture arrives upside down: so does the map
@@ -586,8 +722,33 @@ class SoundOverlay:
                    level=round(float(ring.max() / self.ref), 2),
                    peak_deg=peak if ring.max() > self.ref else None,
                    sources=[{"deg": d, "rel": r} for d, r in srcs],
-                   speech_filter=self.filter_state)
+                   cols_deg=[round((a - vd) % 360.0, 2) for a in self._columns(flipped)],
+                   speech_filter=self.filter_state, deck=deck,
+                   follow_ring=base64.b64encode(np.clip(ring_f / max(fmax, 1e-12) * 255, 0, 255)
+                                                .astype(np.uint8).tobytes()).decode(),
+                   follow_level=round(fmax / FOLLOW_REF, 2))
         return out
+
+    def _columns(self, flipped, n=21):
+        """Bearing (deck frame, deg) of picture columns u = 0, 1/(n-1), ..., 1 at the
+        horizon, as the page shows the picture (cached per camera set-up)."""
+        key = (self._key, flipped, n)
+        if getattr(self, "_cols_key", None) != key:
+            self._cols = [self._picture_az(u, flipped) for u in np.linspace(0.0, 1.0, n)]
+            self._cols_key = key
+        return self._cols
+
+    def bearing_now(self, deg, t_ns):
+        """A bearing heard at Jetson monotonic time t_ns (deck frame then), in the deck's
+        frame now: the deck may have turned since (follow_speaker.py). Unchanged when the
+        turn isn't known (no angles, or a new session since)."""
+        if deg is None:
+            return None
+        with self._lock:
+            then, cur = self._deck_at(int(t_ns)), self._deck_at(time.monotonic_ns())
+        if then is None or cur is None or then[0] != cur[0]:
+            return round(float(deg) % 360.0, 1)
+        return round((float(deg) - (cur[1] - then[1])) % 360.0, 1)
 
 
 def _ring_peak(ring, k=None):
@@ -650,7 +811,8 @@ def _iou(a, b):
 class SpeechFilterLink(threading.Thread):
     """Tells tools/doa_live.py --speech-filter PORT where the speaking person is, 5 times a
     second: {"enabled": bool, "deg": bearing or null, "half": deg, "other": bearing of a
-    second sound source next to them or null, **params}. doa_live
+    second sound source next to them or null, "second": {"deg", "half"} of a second
+    talker (SoundOverlay.talkers) or null, **params}. doa_live
     filters the audio it sends to Whisper while enabled and a bearing is given; otherwise
     Whisper gets the closest mic as it is. `enabled` is switched from the camera page
     (/speech_filter); `params` (tol, floor_db, switch_deg) come from its settings."""
@@ -664,13 +826,16 @@ class SpeechFilterLink(threading.Thread):
     def run(self):
         while True:
             try:
-                target = self.overlay.speaker_target(self.dets_fn())
+                target, second = self.overlay.talkers(self.dets_fn())
             except Exception:
                 log.exception("speech filter: speaker lookup failed")
-                target = None
+                target = second = None
+            if not self.enabled:
+                second = None
             state = {"enabled": self.enabled, "deg": target[0] if target else None,
                      "half": target[1] if target else None,
-                     "other": self.overlay.other if target else None}
+                     "other": self.overlay.other if target else None,
+                     "second": {"deg": second[0], "half": second[1]} if second else None}
             self.overlay.filter_state = state
             try:
                 self.sock.sendto(json.dumps(dict(state, **self.params)).encode(),

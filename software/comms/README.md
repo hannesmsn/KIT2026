@@ -52,9 +52,15 @@ The browser view draws where sounds come from on top of the video:
 - a short white pulse for each sound onset (clap, knock, a word's start); the bench lists them in degrees;
 - an **orange box** around the YOLO detection under the hottest part of the heatmap;
 - **speech bubbles** with Whisper's text, each on the person who said it; when the newest sentence's speaker is not in view (sound from behind), its text appears under the readout instead.
-  - The text comes from the deck mics only (transcriber input `tcp:5701`), not the laptop mic. Partial text is grey italics; the final text stays 6 s.
+  - The text comes from the deck mics only, not the laptop mic: transcriber input `tcp:5701` (the speaking person) and `tcp:5703` (a second person talking at the same time, see "Two people at once" below). Partial text is grey italics; the final text stays 6 s.
   - Every person box gets a track id and is followed from frame to frame by box overlap. Each detection result notes which person is the hottest in the heatmap.
-  - A sentence belongs to the person with the most heat while it was spoken (the window comes from the event's `audio_s` and `infer_ms`). If nobody was hot then, it goes to the last person marked as the sound source in the past 6 s.
+  - **Whose sentence it is:** each event says where its stream was listening.
+    - `deg` is the bearing its stream was steered at. The receiver adds `deg_now`, which is `deg` turned with the deck since then (`SoundOverlay.bearing_now`, from the follower's angles).
+    - The sentence goes to the person box at that bearing. `/sound`'s `cols_deg` gives each picture column's bearing for matching.
+    - With a bearing but nobody there (someone behind), it becomes the caption, with its direction.
+    - This holds when two people talk at once. Going by the heat would give both sentences to the louder person, and the heat window would also miss, because the shared Whisper queue delays one stream's results.
+  - **No bearing** (laptop input, an older transcriber): a sentence belongs to the person with the most heat while it was spoken (the window comes from the event's `audio_s` and `infer_ms`). If nobody was hot then, it goes to the last person marked as the sound source in the past 6 s.
+  - **Corrections:** a final that comes again with `"revised"` (the transcriber cut out a sentence of the other talker) replaces its bubble and transcript line in place. One with `"retracted"` removes them.
   - When a second person talks, the first bubble stays on the first person and a new one opens on the second. Each person shows their newest sentence. Bubbles that would overlap are stacked.
   - A bubble is hidden while its person is out of view for more than 1 s, and comes back if the same track is picked up again.
   - **Direction filter for Whisper** (switch: "Only the speaker's direction" in the bench; default on, `--speech-filter on|off`).
@@ -65,6 +71,13 @@ The browser view draws where sounds come from on top of the video:
     - In the bench, the scope shades the sector being listened to.
     - **Simulated:** the talker's direct sound keeps 0 to −1 dB, and a second source elsewhere drops about 7–8 dB. Three mics 26 cm apart can't separate directions much better above about 660 Hz. Echoes of the other source that arrive from the speaker's direction pass.
     - **Cost:** about 20 % of one Jetson core while on.
+  - **Two people at once** (setting "Second talker's own transcript", `two_talkers`, default on; needs the filter on). The receiver also names a second talker, and `doa_live --speech2-to 127.0.0.1:5703` sends a second stream filtered toward them and weighed against the first, so Whisper decodes both. Each result carries `source` (`tcp:5701` first talker, `tcp:5703` second) and `deg`, the bearing its stream was steered at, and the page puts each text on the person at that bearing (see "Whose sentence it is" above).
+    - **Who is the second talker** (`SoundOverlay.talkers`): another source on the 360° strip, at least 15° from the first talker, seen in 3 of the last 5 updates (about 0.6 s). If it is inside the picture, it must also be on a person box: the camera can only say "nobody there" in view. Its sector is its box plus the margin (otherwise ±15°), at most half the way to the first talker.
+    - **Each stream keeps its talker**, so a sentence isn't handed to the other stream halfway through. The first stream follows the hottest person while that is its own talker (within 12°). When the other person is hottest, the first stream stays on its bearing, and the other person is the second talker. The second stream is dropped 2.5 s after its source was last on the strip, which is a pause between sentences. Only then, and if nothing was at the first stream's bearing for 4 s, does the first stream move to whoever is talking.
+    - **The second stream starts 3 s back** (the deck keeps about 10 s of audio), so the words that made the map show a second source aren't lost. It stops when the second talker is gone; the transcriber closes its utterance after 0.6 s without audio.
+    - **Harder filters while both talk:** each band is weighed more sharply between the two (`doa_live --speech-pair-sharp 8`, else 4), and the rest is turned down 30 dB (`--speech-pair-floor`, else the −20 dB setting). On synthetic voices 20–40° apart this put 0.71 instead of 0.55 of each talker's words into their own transcript (`software/whisper/two_talker_bench.py`).
+    - **Copies:** 20–40° apart, each stream still hears the other talker only a few dB down, so Whisper often writes the louder talker's sentence in both. The transcriber compares the two streams per Whisper segment. A segment that also appears in the other stream at the same time is kept only by the stream that was louder over it, since each stream is loudest for its own talker. A copy that has already been published is replaced (`"revised": "crosstalk"`, same `utt`) or taken back (empty final, `"retracted": "crosstalk"`).
+    - **Cost:** a second filter (another ~20 % of a core) and a second Whisper decode, only while there are two talkers. The transcriber runs every decode on one queue: finals first, then partials shared evenly between the streams, so each stream gets about half as many partials while both talk.
   - The receiver relays the transcriber's events (`http://127.0.0.1:8081/events`) as `/speech` on its own port, because some browsers block a page from reading another port (`--speech-url`, `--speech-source`).
 
 **Turning with the deck:** while `software/servo/follow_speaker.py` turns the deck, the heat gathered so far turns with it, so sounds stay where they are in the room instead of being dragged along by the camera.
@@ -121,7 +134,9 @@ Raw data: `/speech` (the deck mics' transcripts, server-sent events), `/sound` (
 - `map` (w × h) and `ring` (360, one per degree): base64 bytes, 0–255;
 - `fov`: the picture's left / right edge in degrees;
 - `peak_deg`: the loudest bearing;
-- `hits`: recent onsets, each with `deg` and `u` (0–1 across the picture, null if outside it).
+- `hits`: recent onsets, each with `deg` and `u` (0–1 across the picture, null if outside it);
+- `follow_ring` (360 bytes like `ring`) and `follow_level`: the ring `software/servo/follow_speaker.py` turns the deck by. It has its own smoothing (0.3 s, `sound_overlay.FOLLOW_TAU`) and scale (level 1 = 0.006, the heatmap's default `ref`), so the page's heatmap settings change how the map looks but not how the deck follows. It turns with the deck like the heatmap;
+- `deck`: `{"session", "deg"}`, the follower's deck turn that `ring` and `follow_ring` are aligned to (the picture's moment, ~0.1–0.2 s back). The follower uses it to put the ring in the room's frame while the deck turns; null without a follower.
 
 ## YOLO detections
 

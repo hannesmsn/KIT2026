@@ -125,10 +125,13 @@ Run by hand without `--web`, it follows whatever the switch says and still shows
 
 **How it decides:**
 - **Room frame:** the overlay's ring is in the deck's frame. The script turns each ring into the room's frame with the servo tracker's angle, so the speakers stay put while the deck turns.
-- **For now the service turns to the loudest direction** (`--mode loudest`): the peak of the overlay's 360° sound ring (the scope's curve), while it stands out.
+- **For now the service turns to the loudest direction** (`--mode loudest`): the loudest direction on the camera receiver's follow ring (`follow_ring` in `/sound`: like the scope's curve, but smoothed over 0.3 s instead of the heatmap's 0.6 s, and unaffected by the page's heatmap settings).
   - **Why:** in the hall, the speaker map of `--mode speech` put the speakers in places that made no sense.
-  - **When it turns:** a ring counts when its level is at least 1.5× the median of the last 10 s (`--gate-rel`) and at least `--gate`. The direction is kept for 2 s (`--hold`).
-  - **Frames:** this target needs only the ring's bearing relative to the camera, not the room-frame map.
+  - **Which direction:** the centre of the ring's highest lobe (±15°, `--lobe`), not its single highest point. The ring is a sum of 4° spots, one per 40 ms, and its highest point hops from one cluster to the next as someone walks; the lobe's centre moves along with them.
+  - **Smoothing:** the median of the last 5 directions, smoothed over 0.25 s (`--aim-tau`). A burst of echo or a stray ring doesn't move the aim.
+  - **Who counts:** a new direction must be at least `--gate` (0.5) loud and 1.5× the background (`--gate-rel`; the background is the 20th percentile of the last 10 s, `--floor-pct`). While someone is being followed, another direction must also be 0.6× as loud as them (`--switch-rel`), and more than 25° away (`--jump`) it must stay the loudest for 0.3 s (`--jump-confirm`). Otherwise, while they pause, the room's chatter would take the camera. Whoever is being followed only needs to stay 0.25× as loud as they were lately (`--near-rel`): someone who keeps talking *is* the background level.
+  - **Holding:** the direction is kept for 2 s after the last loud ring (`--hold`).
+  - **Frames:** the overlay says which deck angle its ring is aligned to (`deck` in `/sound`), so rings count while the deck turns too.
 - **Speech only** (`--mode speech`, the script's default): the rings count only while Whisper turns the sound into words, from each partial or final's `t_start_ns` to its `t_end_ns`. Claps, knocks and fans don't move the camera.
   - It reacts about 1–2 s after someone starts talking, since Whisper's first partial comes after 1 s of speech.
   - `--mode sound` reacts to any sound louder than `--gate` straight away.
@@ -137,12 +140,31 @@ Run by hand without `--web`, it follows whatever the switch says and still shows
 - **Aiming:**
   - **One speaker:** the camera aims at them. If the camera sees that person talking (the page's speaking-person box), it aims at the box's centre instead (`--no-visual` turns this off).
   - **Several speakers:** it aims at their centre. With `--max-spread 90`, a group wider than 90° falls back to the strongest speaker, so that at least one person stays in the picture (the view is about 97° wide).
-- **Moving:** wheel mode with a speed controller, always the short way round. It starts when the target is more than 10° off (`--deadband`) and stops within 1.5° (`--arrive`), at up to 120 °/s (`--max-speed`). New sound is ignored while the deck turns and for 0.8 s after (`--settle`), because the overlay smooths over 0.6 s in the deck's frame.
+- **Moving:** wheel mode with a speed controller, always the short way round.
+  - **When:** it starts when the target is more than 5° off (`--deadband`). It stops within 1.5° (`--arrive`), unless the talker is still moving.
+  - **How fast:** 3 °/s per degree off (`--kp`), up to 120 °/s (`--max-speed`). Near the target, it is never faster than the servo can brake at `--acc`.
+  - **Moving talkers:** in `--mode loudest`, while the aim moves steadily (a line fits its last 0.8 s, `--vel-window`, and it still moves in the last 0.35 s), that speed is added, so the deck keeps up smoothly instead of stopping and starting.
+  - **Sound during a turn:** the overlay turns its rings with the deck and says by how much, so the follower keeps listening while it turns. With an older camera receiver that doesn't say, new sound is ignored while the deck turns and for 0.8 s after (`--settle`), as before.
 - **Heatmap:** while it holds the servo, it sends the deck's turn to the camera page's sound overlay (udp :5902, `--angle-to`, never with `--dry-run`), which turns the heatmap with the deck (see `software/comms/README.md`).
 - **Stopping:** it stops the servo on Ctrl-C and on SIGTERM (`systemctl stop`, a deploy), and every time it takes the servo. A follower killed mid-turn once left the deck spinning.
 
 **Tested (2026-12-05):** the self-test passes, including a simulated closed loop in both servo directions. A `--dry-run` from the laptop on the live Jetson streams, in the busy hackathon hall, found speakers from the room's conversation and switched between one speaker and the centre of 2–3. It also picked up people behind the deck there; in a crowd, raise `--rel` or set `--max-spread`. It now runs on the real servo from the page, in `--mode loudest`. In the hall the loudest direction changes every 2–5 s.
 - **Direction:** reversed on this rig, so the service runs with `--invert` (confirmed 2026-12-05).
+
+**Simulated (2026-12-05, `tools/follow_sim.py`, not yet on the deck):** the real overlay ring code and its 12-per-second `/sound` snapshots, the follower and a simulated servo; the talker pauses and has reflections and room chatter. Six runs per case:
+
+| Case | Before | Now |
+|---|---|---|
+| Talker steps 7° | 4 of 6 runs never turn (10° deadband) | within 5° after 0.5–1.5 s |
+| Talker moves 6° four times | 19 of 24 moves never followed | all followed, 0.3–2.4 s |
+| 40° step | 1.2–2.6 s, once never | 1.3–2.4 s |
+| 120° step | 2.0–4.2 s | 2.0–3.2 s |
+| Talker walks 40° and back at 8 °/s | 17.7° off on average, at most 40° | 7.2° on average, at most 15° |
+| Steady talker 15 s, then 12° step | up to 4.2 s, once never (they had become the "background") | 0.7–2.0 s |
+| Talker 4° off | stays | stays |
+| Error left when it stops, average | 1.5–14° | 0.6–2.0° |
+
+Times are from the talker's move until the camera is within 5°; they include the talker's own pauses. Overshoot is at most about 4°. With twice the reflections and louder chatter, one run in six jumped once to a reflection for a moment.
 
 ## Console commands
 
@@ -205,6 +227,7 @@ For the acoustic map, what matters isn't how fast we read the angle but **how ex
 | `tools/timing_bench.py` | round-trip timing with the servo still |
 | `tools/spin_timing_test.py` | compares timestamp choices while spinning |
 | `tools/clock_lock_test.py` | finds the servo's update clock and tests the lock |
+| `tools/follow_sim.py` | closed-loop simulation of `follow_speaker.py` on the real sound overlay (no servo, no network): `python software/servo/tools/follow_sim.py`, follower options as `--kp=3`, another version with `--follower old.py` |
 
 Run the timing tools with `sudo` for real-time priority; the spin tests turn the servo continuously.
 

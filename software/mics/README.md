@@ -6,20 +6,21 @@ The Feather (firmware `firmware/mic_test`) is plugged into the **Pi** over USB. 
 Feather ─USB─► Pi: pi_forwarder.py ─Wi-Fi tcp :5800─► Jetson: tools/doa_live.py --source tcp:5800
                (no processing, ~6 % of one core)          ├─ all 3 mics → direction finding (SRP-PHAT)
                                                           ├─ sound map ─udp :5900─► camera receiver: heatmap over the video
-                                                          └─ mic A0, 48 kHz ─tcp :5701─► transcriber.py → Whisper
+                                                          ├─ speech, filtered toward the speaker ─tcp :5701─► transcriber.py → Whisper
+                                                          └─ a second talker, while there is one ─tcp :5703─►  (one transcript each)
 ```
 
 | Device | Service | What it does |
 |---|---|---|
 | Pi | `kit2026-mic-forwarder` | Sets up the board (rate, clock sync) and forwards its chunks unchanged, with one JSON header line. If the Jetson goes away it stops the board stream; it starts it again on reconnect. |
-| Jetson | `kit2026-doa` | `doa_live.py --source tcp:5800 --no-plot --verbose --speech-to 127.0.0.1:5701 --speech-filter 5901 --map-to 127.0.0.1:5900 --tap 5702`. With `--speech-filter`, the audio for Whisper is steered at the speaking person whenever the camera receiver sees one (see `software/comms/README.md`).
+| Jetson | `kit2026-doa` | `doa_live.py --source tcp:5800 --no-plot --verbose --speech-to 127.0.0.1:5701 --speech2-to 127.0.0.1:5703 --speech-filter 5901 --map-to 127.0.0.1:5900 --tap 5702`. With `--speech-filter`, the audio for Whisper is steered at the speaking person whenever the camera receiver sees one. When a second person talks at the same time, `--speech2-to` sends a second stream steered at them (see `software/comms/README.md`, "Two people at once"). Both streams carry their own timestamps and bearing.
 
 **Which mic Whisper hears** (`--speech-mic closest`, the default):
 - It uses the mic nearest the speaker. The bearing comes from the speaking person the camera sees, otherwise from the last sound onset of the last 5 s.
 - It changes mic only when another one is at least 20° closer, and the switch crossfades over 21 ms.
 - `--speech-mic 0` fixes A0, as before.
 - The journal logs each switch, e.g. "speech: mic A1 (speaker at 228 deg)". The tap on tcp :5702 serves the raw 3-mic stream to `software/whisper/record_prompts.py`. Prints a bearing per sound to the journal, sends mic A0 to Whisper and the sound map to the camera view (heatmap at **http://192.168.55.1:8080/**, see `software/comms/README.md`). |
-| Jetson | `kit2026-transcriber` | Listens on `:5701` at 48 kHz for the mics and on `:5700` for `laptop_mic.py`. The text appears at **http://192.168.55.1:8081/**, labelled "mics" or "laptop". |
+| Jetson | `kit2026-transcriber` | Listens on `:5701` (and `:5703`, the second talker) at 48 kHz for the mics and on `:5700` for `laptop_mic.py`. The text appears at **http://192.168.55.1:8081/**, labelled "mics" or "laptop". |
 
 **Watching it:**
 - bearings: `ssh jetson journalctl -u kit2026-doa -f`

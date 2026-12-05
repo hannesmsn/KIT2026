@@ -116,6 +116,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 | Folder | What |
 |---|---|
 | `software/servo/` | **The servo code: use it for everything servo-related.** `sts3215.py` spins the STS3215 and reads its angle with precise (~0.1 ms) timestamps, on the Jetson's UART or over USB. `python3 sts3215.py` opens a live console. `follow_speaker.py` turns the camera to whoever is talking (to the centre of several speakers). See `software/servo/README.md`. |
+| `software/spin/` | **The original plan, as one program:** `spin_panorama.py` spins the deck, adds the mics' sound map up in the room's frame and builds a 360° camera panorama with the sound over it (page :8082). Tested in simulation only so far; `--selftest`, `--sim`. See `software/spin/README.md`. |
 | `software/comms/` | Pi → Jetson camera streaming and YOLO on the Jetson, with a browser view at http://192.168.55.1:8080/ that also draws the sound heatmap (`jetson/sound_overlay.py`). See `software/comms/README.md`. |
 | `software/mics/` | Feather mics (on the Pi's USB) → Jetson: the Pi forwards the stream, the Jetson runs `tools/doa_live.py` (direction finding on all 3 mics) and sends mic A0 to Whisper. See `software/mics/README.md`. |
 | `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |

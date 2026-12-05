@@ -783,10 +783,12 @@ class SpatialFilter:
 class FilterControl(threading.Thread):
     """--speech-filter PORT: the camera receiver (software/comms/jetson/sound_overlay.py)
     sends the speaking person's bearing here as UDP JSON, about 5 times a second:
-    {"enabled": true, "deg": 268.0, "half": 21.0, "other": 297.0} (deck frame). target()
-    returns (deg, half) while the latest message is under 2 s old, enabled and has a
-    bearing; other() the bearing of a second talker next to the target (or None), for
-    SpatialFilter's two-talker mode.
+    {"enabled": true, "deg": 268.0, "half": 21.0, "other": 297.0,
+     "second": {"deg": 297.0, "half": 12.0} or null} (deck frame). target() returns
+    (deg, half) while the latest message is under 2 s old, enabled and has a bearing;
+    other() the bearing of a second talker next to the target (or None), for
+    SpatialFilter's two-talker mode. With slot=2 they give the second talker's stream
+    (--speech2-to): "second" as the target, the first talker as the other.
     Optional fields set the speech path's values from the camera page's settings:
     "tol" and "floor_db" (SpatialFilter), "switch_deg" (closest-mic hysteresis)."""
 
@@ -804,15 +806,24 @@ class FilterControl(threading.Thread):
             except ValueError:
                 pass
 
-    def target(self):
+    def target(self, slot=1):
         m = self.msg
         if not m or time.monotonic() - self.t > 2.0 or not m.get("enabled") or m.get("deg") is None:
             return None
+        if slot == 2:
+            sec = m.get("second")
+            if not isinstance(sec, dict) or not isinstance(sec.get("deg"), (int, float)):
+                return None
+            return float(sec["deg"]), float(sec.get("half", 15.0))
         return float(m["deg"]), float(m.get("half", 20.0))
 
-    def other(self):
+    def other(self, slot=1):
         m = self.msg
-        if self.target() is None or not isinstance(m.get("other"), (int, float)):
+        if self.target(slot) is None:
+            return None
+        if slot == 2:
+            return float(m["deg"])
+        if not isinstance(m.get("other"), (int, float)):
             return None
         return float(m["other"])
 
@@ -824,9 +835,23 @@ class FilterControl(threading.Thread):
                 if isinstance(m.get(k), (int, float))}
 
 
+# software/whisper/transcriber.py's stamped stream (STAMPED_MAGIC, STAMPED_HEAD there)
+_STAMP_MAGIC = b"KITPCM1\n"
+_STAMP = struct.Struct("<qIf")
+
+
 class SpeechSender(threading.Thread):
-    """Sends the speech audio to software/whisper/transcriber.py as raw signed 16-bit PCM at
-    the stream rate (48 kHz; the transcriber listens with tcp:5701@48000).
+    """Sends the speech audio to software/whisper/transcriber.py at the stream rate (48 kHz;
+    the transcriber listens with tcp:5701@48000), as its stamped stream (transcriber.py
+    STAMPED_MAGIC): signed 16-bit blocks, each with the Jetson monotonic time of its first
+    sample, taken from the mics' own clock (host_time), and the bearing it was steered at.
+    stamped=False sends plain s16le instead (an older transcriber).
+
+    slot 2 (--speech2-to) is the second talker's stream: it only runs while the camera
+    receiver names a second talker (FilterControl "second"), filtered toward them and
+    weighed against the first; it starts `lookback_s` back, so the words that made the
+    map show them as a second source aren't lost, and stops when they're gone (the
+    transcriber then closes the utterance after 0.6 s without audio).
 
     Mic: ch = "closest" (default) uses the mic nearest the speaker: the bearing of the
     speaking person the camera receiver names (FilterControl), else the last sound onset
@@ -836,10 +861,16 @@ class SpeechSender(threading.Thread):
     the camera receiver names a speaker and the filter is switched on (SpatialFilter).
     Reconnects when the transcriber restarts; gaps in the mic stream are skipped."""
 
-    def __init__(self, st, dest, ch="closest", control=None, args=None):
+    def __init__(self, st, dest, ch="closest", control=None, args=None, slot=1, stamped=True,
+                 lookback_s=3.0):
         super().__init__(daemon=True)
+        self.slot, self.stamped, self.lookback_s = slot, stamped, lookback_s
+        self.name_ = "speech" if slot == 1 else f"speech {slot}"
         host, port = dest.rsplit(":", 1)
         self.st, self.host, self.port = st, host, int(port)
+        # the times are this machine's monotonic clock: only worth sending to a transcriber
+        # on the same machine (elsewhere it stamps the arrival, as for plain s16le)
+        self.same_clock = host in ("127.0.0.1", "localhost", "::1")
         self.closest = ch == "closest"
         self.ch = 0 if self.closest else int(ch)
         self.mic_deg = list(args.mics)
@@ -848,6 +879,15 @@ class SpeechSender(threading.Thread):
         self.hit = None              # (time, bearing) of the last sound onset
         self.filt = SpatialFilter(st.rate, st.adc_rate, args.radius, args.mics, ch=self.ch,
                                   floor_db=args.speech_filter_floor, base=args.speech_filter_base)
+        self.floor_db = args.speech_filter_floor
+        # While there is a second talker (both streams running) both filters work harder:
+        # each band is weighed more sharply between the two talkers and the rest is turned
+        # further down. On two synthetic voices in the simulated room
+        # (software/whisper/two_talker_bench.py --tts) that put 0.71 instead of 0.55 of each
+        # talker's words into their own transcript 20-40 deg apart. With one talker the
+        # gentler filter stays: compare_mics.py found the strict one drops the speaker's words.
+        self.pair_floor_db = getattr(args, "speech_pair_floor", -30.0)
+        self.pair_sharp = getattr(args, "speech_pair_sharp", 8.0)
         self.connected = False
         self.active = False          # filtering right now
         self.behind_s = 0.0          # audio received but not yet sent to Whisper
@@ -869,7 +909,8 @@ class SpeechSender(threading.Thread):
         dist = [abs((bearing - a + 180) % 360 - 180) for a in self.mic_deg]
         best = int(np.argmin(dist))
         if best != self.ch and dist[self.ch] - dist[best] >= self.switch_deg:
-            print(f"speech: mic A{best} (speaker at {bearing:.0f} deg)", flush=True)
+            if self.slot == 1:
+                print(f"speech: mic A{best} (speaker at {bearing:.0f} deg)", flush=True)
             return best
         return self.ch
 
@@ -878,11 +919,33 @@ class SpeechSender(threading.Thread):
         if "tol" in p:
             self.filt.tol = min(max(p["tol"], 0.05), 5.0)
         if "floor_db" in p:
-            self.filt.floor = 10 ** (min(max(p["floor_db"], -60.0), 0.0) / 20)
+            self.floor_db = min(max(p["floor_db"], -60.0), 0.0)
         if "switch_deg" in p:
             self.switch_deg = min(max(p["switch_deg"], 0.0), 120.0)
+        two = self.control is not None and self.control.target(2) is not None
+        self.filt.floor = 10 ** ((min(self.floor_db, self.pair_floor_db) if two else self.floor_db) / 20)
+        self.filt.pair_sharp = self.pair_sharp if two else 4.0
+
+    def _stamp(self, frame):
+        """Jetson monotonic_ns when ring frame `frame` was sampled, or 0 (unknown)."""
+        if not self.same_clock:
+            return 0
+        try:
+            ht = self.st.host_time(frame)
+        except Exception:
+            ht = None
+        if ht is None:
+            return 0
+        return time.monotonic_ns() + int((ht - time.perf_counter()) * 1e9)
+
+    def _send(self, s, v, t_ns, deg):
+        pcm = np.clip(v, -32768, 32767).astype("<i2").tobytes()
+        if self.stamped:
+            pcm = _STAMP.pack(int(t_ns), len(v), np.nan if deg is None else float(deg)) + pcm
+        s.sendall(pcm)
 
     def run(self):
+        name = self.name_
         while True:
             try:
                 s = socket.create_connection((self.host, self.port), timeout=3)
@@ -890,53 +953,84 @@ class SpeechSender(threading.Thread):
             except OSError:
                 time.sleep(2)
                 continue
-            print(f"speech: sending {'the closest mic' if self.closest else f'A{self.ch}'} to "
-                  f"{self.host}:{self.port}" + (" (direction filter available)" if self.control else ""),
-                  flush=True)
+            if self.stamped:
+                what = "first talker" if self.slot == 1 else f"talker {self.slot}"
+                s.sendall(_STAMP_MAGIC + (json.dumps({"rate": self.st.rate, "slot": self.slot,
+                                                      "what": what}) + "\n").encode())
+            print(f"{name}: sending {'the closest mic' if self.closest else f'A{self.ch}'} to "
+                  f"{self.host}:{self.port}" + (" (direction filter available)" if self.control else "")
+                  + (", only while there is a second talker" if self.slot == 2 else ""), flush=True)
             self.connected = True
             pos = self.st.total
             self.filt.reset()
+            base = None                  # ring frame of the filter's output sample 0
+            n_out = 0
             last_report = time.monotonic()
             try:
                 while True:
                     end = self.st.total
+                    target = self.control.target(self.slot) if self.control else None
+                    if self.slot != 1 and target is None:
+                        if self.active:                      # second talker gone: stop sending
+                            self.active = False
+                            print(f"{name}: off", flush=True)
+                        pos, base = end, None
+                        self.filt.reset()
+                        time.sleep(0.02)
+                        continue
+                    if self.slot != 1 and not self.active:   # a second talker: start a moment back
+                        pos = max(end - int(self.lookback_s * self.st.rate),
+                                  end - self.st.ring.shape[1] // 2, 0)
+                        base = None
+                        self.filt.reset()
+                        self.ch = int(np.argmin([abs((target[0] - a + 180) % 360 - 180)
+                                                 for a in self.mic_deg]))
+                        self.active = True
+                        print(f"{name}: on, {target[0]:.0f} +- {target[1]:.0f} deg, from "
+                              f"{(end - pos) / self.st.rate:.1f} s back", flush=True)
                     self.behind_s = (end - pos) / self.st.rate
-                    if self.behind_s > 2.0:                  # never let a backlog build up
-                        print(f"speech: {self.behind_s:.1f} s behind, skipping ahead", flush=True)
-                        pos = end
+                    if self.behind_s > max(2.0, self.lookback_s + 1.0):   # never let a backlog build up
+                        print(f"{name}: {self.behind_s:.1f} s behind, skipping ahead", flush=True)
+                        pos, base = end, None
                         self.filt.reset()
                     if time.monotonic() - last_report > 30:
                         last_report = time.monotonic()
-                        print(f"speech: {self.behind_s * 1000:.0f} ms of audio waiting"
+                        print(f"{name}: {self.behind_s * 1000:.0f} ms of audio waiting"
                               + f", filter {self.cpu_s / 30 * 100:.0f} % of a core, mic A{self.ch}",
                               flush=True)
                         self.cpu_s = 0.0
                     if end > pos:
                         x = self.st.read(pos, end)
-                        pos = end
                         if x is None:
+                            pos, base = end, None
                             self.filt.reset()
                         else:
+                            if base is None:
+                                base, n_out = pos, 0
+                            pos = end
                             x = x - (ADC_MAX + 1) / 2
-                            target = self.control.target() if self.control else None
                             if self.control:
                                 self._apply(self.control.params())
-                            self.ch = self._pick_mic(self._bearing(target))
+                            bearing = self._bearing(target)
+                            self.ch = self._pick_mic(bearing)
                             if (target is not None) != self.active:
                                 self.active = target is not None
-                                print("speech: direction filter "
+                                print(f"{name}: direction filter "
                                       + (f"on, {target[0]:.0f} +- {target[1]:.0f} deg"
                                          if target else "off (plain mic)"), flush=True)
-                            other = self.control.other() if self.control else None
+                            other = self.control.other(self.slot) if self.control else None
                             c0 = time.thread_time()
                             v = self.filt.process(x, target, self.ch, other) * 16   # 12 -> 16 bit
                             self.cpu_s += time.thread_time() - c0
-                            s.sendall(np.clip(v, -32768, 32767).astype("<i2").tobytes())
+                            if len(v):
+                                self._send(s, v, self._stamp(base + n_out), bearing)
+                                n_out += len(v)
                     time.sleep(0.01)
             except OSError as e:
-                print(f"speech: {e}; reconnecting", flush=True)
+                print(f"{name}: {e}; reconnecting", flush=True)
             finally:
                 self.connected = False
+                self.active = False
                 s.close()
 
 
@@ -1204,8 +1298,14 @@ def cmd_live(args):
         if args.speech_filter:
             control = FilterControl(args.speech_filter)
             control.start()
-        speech = SpeechSender(st, args.speech_to, args.speech_mic, control, args)
+        speech = SpeechSender(st, args.speech_to, args.speech_mic, control, args,
+                              stamped=not args.speech_raw)
         speech.start()
+        if args.speech2_to:
+            if control is None:
+                sys.exit("--speech2-to needs --speech-filter (the camera receiver names the talkers)")
+            SpeechSender(st, args.speech2_to, args.speech_mic, control, args, slot=2,
+                         stamped=not args.speech_raw).start()
     if args.tap:
         AudioTap(st, args.tap, args).start()
     rails = (np.zeros(NCH), np.full(NCH, float(ADC_MAX)))
@@ -1419,6 +1519,17 @@ def main():
                    help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
     p.add_argument("--speech-mic", default="closest",
                    help="mic for --speech-to: 'closest' to the speaker (default) or 0, 1, 2")
+    p.add_argument("--speech2-to", metavar="HOST:PORT",
+                   help="the second talker's stream (e.g. 127.0.0.1:5703): sent only while the "
+                        "camera receiver names a second talker, filtered toward them; needs "
+                        "--speech-filter. The transcriber decodes both (--pair)")
+    p.add_argument("--speech-pair-floor", type=float, default=-30.0,
+                   help="dB for other directions while there is a second talker (default -30)")
+    p.add_argument("--speech-pair-sharp", type=float, default=8.0,
+                   help="how sharply each band is weighed between two talkers while both "
+                        "streams run (SpatialFilter pair_sharp; default 8, else 4)")
+    p.add_argument("--speech-raw", action="store_true",
+                   help="send plain s16le without timestamps and bearings (an older transcriber)")
     p.add_argument("--speech-filter", type=int, metavar="PORT",
                    help="filter the --speech-to audio by direction, steered at the bearing the "
                         "camera receiver sends to this UDP port (e.g. 5901); its page turns it on/off")

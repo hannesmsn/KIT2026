@@ -42,7 +42,8 @@ Each result looks like this:
 {"type": "final", "utt": 12, "text": "Ask what you can do for your country.",
  "t_start_ns": 81234567890123, "t_end_ns": 81236587890123, "language": "en",
  "segments": [{"t_start_ns": ..., "t_end_ns": ..., "text": "...", "no_speech_prob": 0.01, "avg_logprob": -0.21}],
- "audio_s": 2.4, "infer_ms": 310, "wall_time": 1796471234.5}
+ "audio_s": 2.4, "infer_ms": 310, "wall_time": 1796471234.5,
+ "source": "tcp:5701", "deg": 268.4}
 ```
 
 - **Raw events** (`"type": "raw"`) also go out on `/events`. `kind` is `final`, `partial`, `vad_drop` (too little speech, never sent to Whisper) or `error`. Each segment has `kept` and, if it was dropped, `why`. The event also gives the audio's `peak_dbfs` before normalising (0 dBFS means the mic clipped), the detected `language` and `infer_ms`. The camera page lists them under the video.
@@ -174,12 +175,67 @@ First run, on 30 pairs of utterances from the 6-minute room recording, at least 
 
 The live filter now does `filter_pair` whenever the sound map shows a second source within 90° of the speaker (see `software/comms/README.md`, direction filter). Simulation is easier than the room: its ideal mask gains more, and no one else talks in the background.
 
-**Done (2026-12-05):** the sound map shows two sources 20–40° apart as two spots much more often: 48–80% of the time against 16–45% in simulation, and never a false second spot with one source (`tools/multi_source_bench.py`, see `software/comms/README.md`). `/sound` lists the separate sources. That is the trigger step 3 needs.
+**Done (2026-12-05):** the sound map shows two sources 20–40° apart as two spots much more often: 48–80% of the time against 16–45% in simulation, and never a false second spot with one source (`tools/multi_source_bench.py`, see `software/comms/README.md`). `/sound` lists the separate sources. That is the trigger for the second stream below.
 
-**Plan:**
-1. **Clean data:** two people record with `record_prompts.py`, each alone, from their seats (two sessions). `--sessions A B` then gives mixes with clean references and exact bearings.
-2. **Neural separation on the GPU:** a 2-speaker model on the closest mic, then assign its two outputs to the two bearings by their direction (the spatial cue is good enough to say which is which, just not to separate). Candidates to try in the bench: SepFormer or Conv-TasNet (Libri2Mix, 8 kHz/16 kHz, from SpeechBrain/Asteroid), MossFormer2. Real time on the Orin Nano next to Whisper and YOLO is the open question; the bench measures speed too, once a model is in.
-3. **Live:** only when the map shows two active talkers, two streams go to the transcriber (two inputs, two Whisper runs per partial and final). Otherwise one stream, as now. The camera page puts each stream's text on its person.
+### Live: one transcript per talker (2026-12-05)
+
+When the sound map shows a second person talking next to the speaking one, a second stream goes to Whisper, and each person gets their own transcript.
+
+```
+camera receiver ──"deg", "second"──► doa_live ──tcp:5701 (first talker)──► transcriber ──► results with
+(who talks where)       5 Hz          two filters ──tcp:5703 (second talker)──►  PairJudge       "source", "deg"
+```
+
+1. **Who:** the camera receiver names a second talker (`SoundOverlay.talkers`). That is another source on the 360° strip, at least 15° from the speaking person, held for about 0.6 s, and on a person box if it is inside the picture. Each stream keeps its talker until a pause, so sentences don't swap streams. Details are in `software/comms/README.md`, "Two people at once".
+2. **Streams:** `doa_live --speech2-to 127.0.0.1:5703` filters the mics toward the second talker, weighed against the first, and the first stream against the second.
+   - The second stream starts 3 s back, so the words that made the map show two sources go in too. It stops when the second talker is gone.
+   - While both streams run, both filters work harder: each band is weighed more sharply between the two talkers (`--speech-pair-sharp 8`, else 4), and the rest is turned down 30 dB (`--speech-pair-floor`, else the setting, −20 dB).
+   - Both streams are stamped (`STAMPED_MAGIC` in `transcriber.py`): each block carries the time its first sample was heard and the bearing it was steered at. So the two transcripts share one clock, and every result has `deg`.
+3. **Whisper:** the transcriber decodes both streams on one queue: finals first, oldest first, then partials shared evenly. The second stream's input starts from the first one's noise floor.
+4. **Copies** (`--pair tcp:5701,tcp:5703`, `PairJudge`): close together, Whisper often hears the louder talker in both streams.
+   - Per Whisper segment, words that appear in both streams at the same time stay only in the stream that was louder over them.
+   - A copy already published comes again with the same `utt`, either revised (`"revised": "crosstalk"`) or empty (`"retracted": "crosstalk"`).
+   - `/stats.json` counts them under `crosstalk`; the raw events list each cut (`"kind": "crosstalk"`).
+5. **Page:** results carry `source` (`tcp:5701` or `tcp:5703`) and `deg`. The camera receiver adds `deg_now` (turned with the deck since), and the page puts each text on the person box at that bearing. A revised final replaces its bubble and transcript line, and a retracted one removes them (`software/comms/README.md`, speech bubbles).
+
+Switch it with the camera page setting "Second talker's own transcript" (`two_talkers`; 0 = one stream as before, frees the GPU). It needs the direction filter on.
+
+**Bench** (`two_talker_bench.py`): runs this whole chain in simulated time on two-talker mixes: the map, `talkers()`, both filters, two transcribers and `PairJudge`, against whisper-server. It compares the result with one stream (the system before). Score: the share of each talker's words that end up in a transcript tagged with their bearing, i.e. on their person.
+- `--tts DIR`: two synthetic voices (Windows' Zira and Hedda reading `record_prompts.py`'s sentences) placed in `tools/sim_room.py`'s room at known bearings. The first talker is in the picture; the second starts 0.3–1.5 s later, at equal level. Exact references.
+- `--room WAV --rows JSONL`: utterance pairs from a room recording; references are Whisper on each alone.
+
+Results (2026-12-05, whisper large-v3-turbo; the Jetson's VAD settings, 7 dB, 500 ms). The "own" share is the talker's words on their own person; "heard" counts them in any transcript; "first" and "second" are the talker who starts first and the one who joins:
+
+| Scenes | Pairs | One stream (before): own / heard | Two streams: own / heard | First / second talker, two streams |
+|---|---|---|---|---|
+| Synthetic voices, 20–40° apart | 12 | 0.32 / 0.50 | **0.66** / 0.73 | 0.73 / 0.59 (before: 0.40 / 0.25) |
+| Synthetic voices, 45–120° apart | 8 | 0.41 / 0.49 | **0.82** / 0.83 | 0.86 / 0.78 (before: 0.83 / 0.00) |
+| Room recording, 20–40° apart | 8 | 0.23 / 0.46 | **0.37** / 0.48 | 0.35 / 0.38 |
+| Room recording, 45–120° apart | 6 | 0.17 / 0.23 | **0.25** / 0.32 | 0.26 / 0.24 |
+
+- **What one stream did:** it put the joining talker on nobody, or mixed them into the first talker's text.
+- **Two streams:** each talker gets most of their own words back. "extra" (words out per reference word) goes from about 0.55 to 0.9–1.0, which is the second transcript, not duplicates. The copy judge cut, for example, a second talker's sentence that Whisper had also written into the first stream.
+- **Filter while both talk** (synthetic voices, 20–40°, the same 8 pairs each):
+
+  | Weighting / rest | Own share |
+  |---|---|
+  | 4 / −20 dB (as for one talker) | 0.55 |
+  | 8 / −20 dB | 0.58 |
+  | 4 / −30 dB | 0.59 |
+  | **8 / −30 dB (live)** | **0.71** |
+  | 12 / −30 dB | 0.63 |
+  | 8 / −40 dB | 0.67 |
+
+- **Room recording caveat:** the utterances carry other people in the background and their bearings are estimates, so absolute scores are low there; the gain is the point.
+- **Where it still fails:**
+  - 20–25° apart, the louder voice often dominates both streams.
+  - The map shows the second talker as a separate source only after 1–3 s at that spacing; the 3 s look-back covers most, but not all, of that.
+  - When Whisper writes both talkers into one segment, that segment goes to one of them.
+
+**Still open:**
+- **Neural separation** on the GPU would go further than three mics 26 cm apart can: a 2-speaker model on the closest mic, its outputs assigned to the two bearings by direction. Candidates: SepFormer, Conv-TasNet, MossFormer2. The ideal mask above shows the room for it; real time next to Whisper and YOLO is the question.
+- **Real data:** two people recording with `record_prompts.py`, each alone from their seats; `separation_bench.py --sessions A B` then gives mixes with clean references.
+- **Nobody in view:** two-talker mode needs a speaking person in the picture, like the filter. A second talker outside the picture is accepted.
 
 ## Install / update
 

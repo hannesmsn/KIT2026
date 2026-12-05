@@ -33,11 +33,12 @@ map from them:
       added to the map. Claps, knocks and a fan don't move the camera. Reacts about 1-2 s
       after someone starts talking (Whisper's first partial comes after 1 s of speech).
   --mode sound: every ring louder than --gate counts at once. Faster, but any noise wins.
-  --mode loudest: no map, no speakers: the peak of the newest ring (the overlay's 360 deg
-      bar, smoothed over 0.6 s) while it is louder than --gate and --gate-rel times the median
-      level of the last 10 s, kept for --hold s. What the
-      service runs for now. The target only needs the ring's bearing relative to the camera,
-      so it doesn't depend on the room-frame bookkeeping of the other modes.
+  --mode loudest: no map, no speakers: the centre of the loudest lobe of the overlay's
+      follow ring (/sound "follow_ring": smoothed over 0.3 s, whatever the page's heatmap
+      settings), median-filtered and smoothed over --aim-tau s. A new direction must be
+      louder than --gate and --gate-rel times the background (--floor-pct); while someone is
+      followed, another direction must also be --switch-rel as loud as them and stay the
+      loudest for --jump-confirm s. Kept for --hold s. What the service runs for now.
 
 The map fades with a half-life of --memory s, so people who take turns in a conversation
 all stay on it. Its peaks (at least --min-sep deg apart, at least --rel of the strongest)
@@ -47,12 +48,19 @@ are the speakers:
   - several peaks: aim at the centre of the smallest arc that holds them all. With
     --max-spread D, a group wider than D deg falls back to the strongest speaker.
 
-While the deck turns (and for --settle s after), new rings are ignored: the overlay smooths
-over 0.6 s in the deck's frame, so rings taken mid-turn would smear across the room.
+The overlay turns its rings with the deck (angle_sender) and says in /sound ("deck") which
+deck angle they are aligned to, so rings count while the deck turns too. With an older
+overlay that doesn't say, new rings are ignored while the deck turns and for --settle s
+after, since they would smear across the room.
 
 Moving: wheel mode with a proportional speed controller on the tracker's unwrapped angle,
 so the deck always takes the short way round and can be retargeted at any time. It starts
-when the target is more than --deadband deg off and stops within --arrive deg.
+when the target is more than --deadband deg off and stops within --arrive deg, never
+faster than the servo can brake within the error. In --mode loudest, while the aim moves
+steadily (a talker walking), its speed is fed forward and the deck doesn't stop, so it
+follows smoothly instead of stopping and starting.
+
+tools/follow_sim.py runs this on the real overlay code with a simulated servo and talker.
 
 Frames and sign: bearings are counterclockwise seen from above, camera at 270 deg on the
 deck (as everywhere in this repo). The script assumes a growing servo angle turns the deck
@@ -102,6 +110,21 @@ def circ_smooth(x, sigma_deg=4.0):
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma_deg) ** 2)
     k /= k.sum()
     return np.convolve(np.concatenate([x[-r:], x, x[:r]]), k, "valid")
+
+
+def lobe_centre(ring, half=15.0):
+    """Bearing (deg) of the centre of the ring's highest lobe: the mean of the bearings
+    within +-half deg of the peak, weighted by how far each rises above 30 % of the peak.
+    The ring is a sum of narrow spots, one per 40 ms; its highest point hops from one
+    cluster of spots to the next as a talker walks, its centre moves along with them."""
+    s = circ_smooth(np.asarray(ring, float), 3.0)
+    i = int(np.argmax(s))
+    h = int(half)
+    idx = np.arange(i - h, i + h + 1)
+    w = np.clip(s[idx % 360] - 0.3 * s[i], 0.0, None)
+    if w.sum() <= 0:
+        return float(i)
+    return float(np.sum(idx * w) / w.sum()) % 360.0
 
 
 # --- the speaker map (room frame) ----------------------------------------------------------
@@ -239,6 +262,19 @@ class Follower:
         self.turn_t = 0
         self.loud = None               # --mode loudest: (t_ns, room bearing, level)
         self.levels = deque()          # --mode loudest: (t_ns, level) of the last 10 s
+        self.aim = None                # --mode loudest: smoothed room bearing (unwrapped)
+        self.aim_t = None              # when it last took a measurement
+        self.aim_v = 0.0               # how fast it moves, deg/s counterclockwise (room frame)
+        self.aim_level = 0.0           # how loud whom it follows typically is (~2 s average)
+        self.aim_hist = deque()        # (t_ns, unwrapped aim) of the last --vel-window s
+        self.cand = None               # a far-off loud direction to confirm: (deg, first seen, last seen)
+        self.recent = deque(maxlen=5)  # the last loud directions near the aim (median of 3)
+        self.aligned = False           # the last ring came with the deck angle it is aligned to
+        self.tag = "%d-" % os.getpid()
+
+    def session_tag(self):
+        """Names this servo session for the sound overlay (angle_sender, /sound "deck")."""
+        return self.tag + str(self.session)
 
     # the servo: held only while following
     def wanted(self, now=None):
@@ -258,6 +294,10 @@ class Follower:
             self.servo, self.tracker = servo, tracker
             self.moving, self.cmd, self.error = False, 0.0, None
             self.last_report = None
+
+    def tracker_alive(self):
+        th = getattr(self.tracker, "_thread", None)
+        return th is None or th.is_alive()
 
     def detach(self):
         servo = self.servo
@@ -326,43 +366,133 @@ class Follower:
         self.sound_ok = True
         lag = (snap.get("lag_ms") or 100) / 1000.0
         t = t_rx_ns - int(lag * 1e9)                       # when that audio was heard
-        ring = np.frombuffer(base64.b64decode(snap["ring"]), np.uint8).astype(float) / 255.0
-        ring *= max(float(snap.get("level") or 0.0), 1.0)  # back to absolute (units of ref)
+        # the overlay's ring for following (its own smoothing and scale, whatever the page's
+        # heatmap settings); an older overlay has only the heatmap's ring
+        key = "follow_ring" if "follow_ring" in snap else "ring"
+        level = float(snap.get("follow_level" if key == "follow_ring" else "level") or 0.0)
+        ring = np.frombuffer(base64.b64decode(snap[key]), np.uint8).astype(float) / 255.0
+        ring *= max(level, 1.0)                            # back to absolute (units of ref)
         with self.lock:
             dt = 0.0 if self.last_ring_t is None else min(max((t - self.last_ring_t) / 1e9, 0.0), 0.25)
             self.last_ring_t = t
-            if not self.settled(t):
+            if self.tracker is None:
                 return
-            theta = self.theta(t)
-            room = np.roll(ring, int(round(self.sign * theta)) % 360)
+            # The overlay turns its ring with the deck (our angle_sender) and says which of our
+            # deck angles the ring is aligned to: the picture's, ~0.1-0.2 s old. With that the
+            # ring is in the room's frame mid-turn too, so the deck can follow while it turns.
+            # An overlay without it (or not yet on our session): only rings while the deck
+            # has held still for --settle s count.
+            deck = snap.get("deck") or {}
+            self.aligned = deck.get("session") == self.session_tag() and deck.get("deg") is not None
+            if self.aligned:
+                turn = float(deck["deg"])              # deck turn, counterclockwise from above
+            elif self.settled(t):
+                turn = self.sign * self.theta(t)
+            else:
+                return
+            to_room = lambda d: (d + turn) % 360.0
+            room = np.roll(ring, int(round(turn)) % 360)
             self.rings += 1
             vis = (snap.get("speech_filter") or {}).get("deg")
             if vis is not None:
-                self.visual = (t, self.deck_to_room(float(vis), theta))
+                self.visual = (t, to_room(float(vis)))
             if self.a.mode == "loudest":
                 # straight from this ring: the overlay already smooths it over 0.6 s. It must
-                # stand out: --gate-rel times the median level of the last 10 s (a hall's
-                # background chatter is loud too), and at least --gate.
-                level = float(snap.get("level") or 0.0)
+                # stand out from the background: --gate-rel times the level the quietest
+                # --floor-pct % of the last 10 s stayed under (a hall's chatter is loud too;
+                # not the median, which a talker who keeps talking raises to their own level),
+                # and at least --gate.
                 self.levels.append((t, level))
                 while t - self.levels[0][0] > 10e9:
                     self.levels.popleft()
-                floor = float(np.median([v for _, v in self.levels]))
-                if level >= max(self.a.gate, self.a.gate_rel * floor):
-                    s = circ_smooth(ring, 3.0)
-                    i = int(np.argmax(s))
-                    a, b, c = s[i - 1], s[i], s[(i + 1) % 360]
-                    den = a - 2 * b + c
-                    peak = i + (0.5 * (a - c) / den if den < 0 else 0.0)
-                    self.loud = (t, self.deck_to_room(peak, theta), level)
+                floor = float(np.percentile([v for _, v in self.levels], self.a.floor_pct))
+                if level >= self.a.gate:
+                    peak = to_room(lobe_centre(ring, self.a.lobe))
+                    # Whom the deck follows (within --jump deg of the aim) only needs to be
+                    # --near-rel as loud as they were lately: a talker who keeps talking is
+                    # the background level, so that one mustn't count. Another direction must stand
+                    # out (--gate-rel) and, while someone is followed, be about as loud as
+                    # them (--switch-rel): in their pauses the ring's peak wanders off to
+                    # the room's chatter, which must not take the camera.
+                    following = self.aim is not None and t - self.aim_t <= self.a.hold * 1e9
+                    near = following and abs(wrap180(peak - self.aim)) <= self.a.jump
+                    if near:
+                        ok = level >= self.a.near_rel * self.aim_level
+                    else:
+                        ok = level >= self.a.gate_rel * floor and                             (not following or level >= self.a.switch_rel * self.aim_level)
+                    if ok:
+                        self.update_aim(t, peak, level)
                 return
             if self.a.mode == "sound":
-                if float(snap.get("level") or 0.0) >= self.a.gate:
+                if level >= self.a.gate:
                     self.map.add(room * dt, t)
                 return
             self.hist.append((t, dt, room))
             while self.hist and t - self.hist[0][0] > 30e9:
                 self.hist.popleft()
+
+    def update_aim(self, t, deg, level):
+        """--mode loudest: one loud direction (room frame) into the smoothed aim. Close to
+        the aim (within --jump deg) the median of the last three is smoothed in over
+        --aim-tau s, so the deck follows a talker who moves without twitching at every ring
+        or reflection. Farther off, it must stay the loudest for --jump-confirm s (another
+        talker, not a burst of echo, which lingers in the ring for a snapshot or two) and
+        then is taken as it is."""
+        if self.aim is None or t - self.aim_t > self.a.hold * 1e9:
+            self.aim, self.cand, self.aim_level = deg, None, 0.0
+            self.aim_hist.clear()
+            self.recent.clear()
+        else:
+            d = wrap180(deg - self.aim)
+            if abs(d) > self.a.jump:
+                c = self.cand
+                if c is not None and abs(wrap180(deg - c[0])) < self.a.jump:
+                    self.cand = c = (deg, c[1], t)             # seen again
+                elif c is None or t - c[2] > 0.25e9:
+                    self.cand = (deg, t, t)                    # a new one (one odd ring is skipped)
+                    return
+                else:
+                    return
+                if t - c[1] < self.a.jump_confirm * 1e9:
+                    return
+                self.aim, self.cand, self.aim_level = deg, None, 0.0
+                self.aim_hist.clear()          # another talker: the old one's motion is gone
+                self.recent.clear()
+            else:
+                self.cand = None
+                self.recent.append(self.aim + d)
+                d = float(np.median(self.recent)) - self.aim
+                dt = min(max((t - self.aim_t) / 1e9, 0.0), 0.25)
+                self.aim += (1.0 - math.exp(-dt / max(self.a.aim_tau, 1e-3))) * d
+        if self.aim_level <= 0 or self.aim_t is None:
+            self.aim_level = level
+        else:                                   # their typical level: averaged over ~2 s
+            self.aim_level += (level - self.aim_level) * (1 - math.exp(-max(t - self.aim_t, 0) / 2e9))
+        self.aim_t = t
+        self.loud = (t, self.aim % 360.0, level)
+        # its speed: a straight line through the last --vel-window s (so the deck keeps up
+        # with a talker who walks, instead of stopping and starting again)
+        self.aim_hist.append((t, self.aim))
+        while t - self.aim_hist[0][0] > self.a.vel_window * 1e9:
+            self.aim_hist.popleft()
+        # Only a steady motion counts (a line explains most of the aim's wobble over the
+        # window), so a talker who stands still doesn't get one.
+        v = 0.0
+        h = self.aim_hist
+        if len(h) >= 5 and t - h[0][0] >= 0.6 * self.a.vel_window * 1e9:
+            ts = np.array([x[0] for x in h], float) / 1e9
+            ts -= ts[-1]
+            ys = np.array([x[1] for x in h], float)
+            slope, icpt = np.polyfit(ts, ys, 1)
+            tot = float(np.sum((ys - ys.mean()) ** 2))
+            r2 = 1.0 - float(np.sum((ys - slope * ts - icpt) ** 2)) / tot if tot > 1e-9 else 0.0
+            # and still on the move right now (the last ~0.35 s): once the aim stops, at the
+            # end of a step or when the talker stops walking, so does the feed-forward
+            last = ts >= -0.35
+            recent = float(np.polyfit(ts[last], ys[last], 1)[0]) if last.sum() >= 3 else 0.0
+            if abs(slope) >= self.a.vel_min and r2 >= self.a.vel_r2 and recent * slope > 0:
+                v = math.copysign(min(abs(slope), abs(recent), 40.0), slope)
+        self.aim_v = v
 
     # input: one Whisper result
     def on_speech(self, ev):
@@ -403,7 +533,12 @@ class Follower:
             loud = self.loud
             if loud is None or now - loud[0] > self.a.hold * 1e9:
                 return None, []
-            return loud[1], [(loud[1], loud[2])]
+            # where the talker is now: the ring lags (it smooths, and it is a few 1/12 s
+            # snapshots old), so carry a moving aim on by its speed, --lead s ahead (at most
+            # 1 s since the last ring, at most 10 deg)
+            ahead = min((now - loud[0]) / 1e9 + self.a.lead, 1.0)
+            tgt = (loud[1] + max(-10.0, min(10.0, self.aim_v * ahead))) % 360.0
+            return tgt, [(tgt, loud[2])]
         with self.lock:
             tgt, sp = self.map.target(now)
             vis = self.visual
@@ -425,15 +560,26 @@ class Follower:
             self.moving = False
             return
         err = wrap180(tgt - cam)       # deck turn needed, counterclockwise from above
+        ff = self.aim_v if self.a.mode == "loudest" else 0.0   # the talker's own motion
         if not self.moving and abs(err) > self.a.deadband:
             self.moving = True
-        if self.moving and abs(err) < self.a.arrive:
+        # stop once there, unless the talker is still on the move (then keep up smoothly)
+        if self.moving and abs(err) < self.a.arrive and abs(ff) < self.a.vel_min:
             self.moving = False
         if not self.moving:
             self.drive(0.0)
             return
-        v = max(self.a.min_speed, min(self.a.max_speed, self.a.kp * abs(err)))
-        self.drive(math.copysign(v, err) * self.sign)
+        # proportional plus the talker's speed, and on the way in never faster than the
+        # servo can brake within the error (it ramps at --acc), so it slows down into the
+        # target instead of overshooting
+        brake = 0.6 * max(self.a.acc, 1) * 100 * 360 / 4096           # deg/s^2
+        v = self.a.kp * err + ff
+        lim = max(math.sqrt(2 * brake * abs(err)), abs(ff))
+        v = max(-lim, min(lim, v))
+        if abs(err) > self.a.arrive and abs(v) < self.a.min_speed and v * err >= 0:
+            v = math.copysign(self.a.min_speed, err)
+        v = max(-self.a.max_speed, min(self.a.max_speed, v))
+        self.drive(round(v, 1) * self.sign)
         self.check_stall(now, theta)
 
     def check_stall(self, now, theta):
@@ -451,7 +597,7 @@ class Follower:
         log.warning(self.error)
         self.drive(0.0)
         self.moving = False
-        self.loud = None               # don't retry the same target straight away
+        self.loud = self.aim = None    # don't retry the same target straight away
 
     def drive(self, deg_s):
         servo = self.servo
@@ -461,11 +607,12 @@ class Follower:
             return
         theta = self.theta()
         log.debug("servo speed %+.0f deg/s (angle %.1f deg)", deg_s, theta)
-        if self.cmd == 0.0 and deg_s != 0.0:
+        if deg_s != 0.0 and (self.cmd == 0.0 or self.cmd * deg_s < 0):
+            # a new turn (or a reversal: the servo first brakes, so measure from here)
             self.turn_from, self.turn_t = theta, self.clock()
-            log.info("turning: servo at %.1f deg, %+.0f deg/s", theta, deg_s)
+            log.debug("turning: servo at %.1f deg, %+.0f deg/s", theta, deg_s)
         elif deg_s == 0.0 and self.turn_from is not None:
-            log.info("stopped: the servo turned %+.1f deg", theta - self.turn_from)
+            log.debug("stopped: the servo turned %+.1f deg", theta - self.turn_from)
             if abs(theta - self.turn_from) >= 2.0:
                 self.error = None          # it moves again
             self.turn_from = None
@@ -609,9 +756,34 @@ def build_parser():
     ap.add_argument("--gate", type=float, default=0.5,
                     help="--mode sound/loudest: minimum ring level (the page's level, 1 = full scale)")
     ap.add_argument("--gate-rel", type=float, default=1.5,
-                    help="--mode loudest: and this many times the median level of the last 10 s")
+                    help="--mode loudest: and this many times the background level (--floor-pct)")
+    ap.add_argument("--floor-pct", type=float, default=20.0,
+                    help="--mode loudest: background level = this percentile of the last 10 s")
     ap.add_argument("--hold", type=float, default=2.0,
                     help="--mode loudest: keep the last loud direction this long, s")
+    ap.add_argument("--aim-tau", type=float, default=0.25,
+                    help="--mode loudest: smoothing of the loud direction, s")
+    ap.add_argument("--switch-rel", type=float, default=0.6,
+                    help="--mode loudest: while following someone, another direction must be "
+                         "this loud relative to them (their level of the last ~2 s)")
+    ap.add_argument("--near-rel", type=float, default=0.25,
+                    help="--mode loudest: and whom it follows must still be this loud "
+                         "relative to their level of the last ~2 s to move the aim")
+    ap.add_argument("--lobe", type=float, default=15.0,
+                    help="--mode loudest: the loud direction is the centre of the ring's "
+                         "highest lobe within +- this (deg) of its peak")
+    ap.add_argument("--lead", type=float, default=0.0,
+                    help="--mode loudest: aim this far (s) ahead of a talker who moves")
+    ap.add_argument("--vel-window", type=float, default=0.8,
+                    help="--mode loudest: the talker's speed from this much of the aim, s")
+    ap.add_argument("--vel-min", type=float, default=3.0,
+                    help="--mode loudest: slower than this (deg/s) counts as standing still")
+    ap.add_argument("--vel-r2", type=float, default=0.6,
+                    help="--mode loudest: how well a line must fit the aim's path to count as motion")
+    ap.add_argument("--jump", type=float, default=25.0,
+                    help="--mode loudest: a loud direction this far (deg) from the aim must "
+                         "stay the loudest for --jump-confirm s before the deck turns to it")
+    ap.add_argument("--jump-confirm", type=float, default=0.3, help="--mode loudest: s")
     ap.add_argument("--memory", type=float, default=8.0,
                     help="half-life of the speaker map, s (how long a quiet speaker still counts)")
     ap.add_argument("--rel", type=float, default=0.4,
@@ -624,14 +796,15 @@ def build_parser():
                     help="a group wider than this (deg) falls back to the main speaker; 0 = always the centre")
     ap.add_argument("--no-visual", action="store_true",
                     help="don't refine a single speaker's bearing with the camera's speaking-person box")
-    ap.add_argument("--deadband", type=float, default=10.0, help="start turning when this far off, deg")
+    ap.add_argument("--deadband", type=float, default=5.0, help="start turning when this far off, deg")
     ap.add_argument("--arrive", type=float, default=1.5, help="stop when this close, deg")
     ap.add_argument("--kp", type=float, default=3.0, help="speed per degree off, deg/s per deg")
     ap.add_argument("--max-speed", type=float, default=120.0, help="deg/s")
-    ap.add_argument("--min-speed", type=float, default=8.0, help="deg/s")
+    ap.add_argument("--min-speed", type=float, default=5.0, help="deg/s")
     ap.add_argument("--acc", type=int, default=30, help="servo acceleration register (0-254)")
     ap.add_argument("--settle", type=float, default=0.8,
-                    help="ignore sound until the deck has held still this long, s")
+                    help="with an overlay that doesn't say which deck angle its ring is "
+                         "aligned to: ignore sound until the deck has held still this long, s")
     ap.add_argument("--invert", action="store_true",
                     help="a growing servo angle turns the deck clockwise seen from above")
     ap.add_argument("--camera-deg", type=float, default=CAMERA_DECK_DEG,
@@ -672,11 +845,28 @@ def main():
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from sts3215 import STS3215
         servo = STS3215.open(args.port, max_speed_deg_s=max(args.max_speed, args.min_speed))
-        tracker = servo.track()
-        if tracker.wait(2.0) is None:
-            servo.close()
-            raise RuntimeError("servo tracker got no angle")
+        try:
+            tracker = servo.track()
+            if tracker.wait(2.0) is None:
+                raise RuntimeError("servo tracker got no angle")
+        except BaseException:
+            servo.close(stop=False)
+            raise
         return servo, tracker
+
+    def take_servo():
+        """Open the servo and hand it to the follower. If anything fails on the way, close it
+        again: a port left open (with its tracker still polling) would fight the next try
+        for the bus, and both would lose replies."""
+        servo, tracker = open_servo()
+        try:
+            f.attach(servo, tracker)
+        except BaseException:
+            try:
+                servo.close(stop=False)
+            except Exception:
+                pass
+            raise
 
     f = Follower(None, None, args)
 
@@ -686,7 +876,7 @@ def main():
     stop = threading.Event()
     try:
         if args.check:
-            f.attach(*open_servo())
+            take_servo()
             run_check(f, args)
             return
         threading.Thread(target=sse_reader, args=(args.sound_url, f.on_sound, "sound", stop),
@@ -710,13 +900,18 @@ def main():
             want = f.wanted()
             if want and f.tracker is None and now >= retry_at:
                 try:
-                    f.attach(*open_servo())
+                    take_servo()
                     log.info("servo taken: following")
                 except Exception as e:          # port busy, servo off, ...
                     if str(e) != f.error:
                         log.warning("servo: %s (retrying every 3 s)", e)
                     f.error = str(e)
                     retry_at = now + 3.0
+            elif f.tracker is not None and not f.tracker_alive():
+                log.warning("servo tracker stopped (%s): taking the servo again",
+                            getattr(f.tracker, "last_error", None))
+                f.detach()
+                retry_at = now + 1.0
             elif not want and (f.tracker is not None or f.error):
                 if f.tracker is not None:
                     f.detach()
@@ -752,12 +947,11 @@ def angle_sender(f, addr, stop, period=0.02):
     import socket
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     host, port = addr.rsplit(":", 1)
-    tag = "%d-" % os.getpid()
     while not stop.wait(period):
         if f.tracker is None:
             continue
         t = f.clock()
-        msg = {"session": tag + str(f.session), "t_ns": t, "deck_deg": round(f.sign * f.theta(t), 3)}
+        msg = {"session": f.session_tag(), "t_ns": t, "deck_deg": round(f.sign * f.theta(t), 3)}
         try:
             sock.sendto(json.dumps(msg).encode(), (host, int(port)))
         except OSError:

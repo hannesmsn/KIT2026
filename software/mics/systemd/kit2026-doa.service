@@ -1,5 +1,5 @@
 [Unit]
-Description=KIT2026 direction finding on the Feather mics (from the Pi, tcp :5800); mic A0 -> Whisper; sound map -> camera overlay
+Description=KIT2026 direction finding on the Feather mics (from the Pi, tcp :5800); speech, one stream per talker -> Whisper; sound map -> camera overlay
 After=network-online.target kit2026-transcriber.service
 Wants=network-online.target
 
@@ -7,7 +7,8 @@ Wants=network-online.target
 User=tim
 WorkingDirectory=/home/tim/kit2026/doa
 ExecStart=/usr/bin/python3 -u /home/tim/kit2026/doa/doa_live.py --source tcp:5800 --no-plot \
-  --verbose --speech-to 127.0.0.1:5701 --speech-filter 5901 --map-to 127.0.0.1:5900 --tap 5702
+  --verbose --speech-to 127.0.0.1:5701 --speech2-to 127.0.0.1:5703 --speech-filter 5901 \
+  --map-to 127.0.0.1:5900 --tap 5702
 Restart=always
 RestartSec=3
 

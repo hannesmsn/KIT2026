@@ -932,8 +932,28 @@ function updateTracks(r,now){  // per detection result: track ids and the heat v
   if(hot){votes.push({t:now, id:hot.tid, heat:hotHeat});
     if(hotHeat>HOT){const tr=tracks.find(t=>t.id===hot.tid); if(tr) tr.hotT=now;}}
   while(votes.length&&now-votes[0].t>30000) votes.shift();}
-function attribute(r,now){  // the track that was hottest while utterance r was spoken
-  // a partial covers the audio up to about infer_ms ago; a final also has ~0.5 s of silence at its end
+// The deck's own speech streams (transcriber inputs): the speaking person, and a second
+// person talking at the same time (doa_live --speech2-to, only while there is one).
+const DECK=new Set(['tcp:5701','tcp:5703']);
+function colDeg(u){  // bearing (deck frame, now) of picture column u (0..1), from /sound cols_deg
+  const c=snd&&snd.cols_deg; if(!c||c.length<2) return null;
+  const x=Math.min(Math.max(u,0),1)*(c.length-1), i=Math.min(Math.floor(x),c.length-2), f=x-i;
+  return ((c[i]+f*wrapDeg(c[i+1]-c[i]))%360+360)%360;}
+function byBearing(deg,now){  // the person box at bearing deg, or null when nobody in view is there
+  let best=null, bd=1e9;
+  for(const tr of tracks){if(now-tr.seenT>LOST_MS) continue;
+    const a=colDeg(tr.box[0]), b=colDeg(tr.box[2]); if(a==null||b==null) return undefined;
+    const half=Math.abs(wrapDeg(b-a))/2, c=(a+wrapDeg(b-a)/2+360)%360, d=Math.abs(wrapDeg(deg-c));
+    if(d<=half+8&&d<bd){best=tr; bd=d;}}
+  return best?best.id:null;}
+function attribute(r,now){  // whose utterance r is: a track id, or null (nobody in view)
+  // Each deck stream was steered at one person, and the event says where ("deg", the bearing
+  // then; "deg_now", turned with the deck since): the box there said it. This also holds when
+  // two people talk at once, where the heat would give both sentences to the louder one.
+  const deg=r.deg_now??r.deg;
+  if(deg!=null){const id=byBearing(deg,now); if(id!==undefined) return id;}
+  // No bearing (or no picture geometry yet): the track that was hottest while it was spoken.
+  // A partial covers the audio up to about infer_ms ago; a final also has ~0.5 s of silence at its end.
   const end=now-(r.infer_ms||0)-(r.type==='final'?500:0)+HEAT_LAG_MS, start=end-(r.audio_s||0)*1000-300;
   const score=new Map();
   for(const v of votes) if(v.t>=start&&v.t<=end) score.set(v.id,(score.get(v.id)||0)+v.heat);
@@ -957,7 +977,8 @@ function drawBubbles(w,h,now){
   if(sub.hidden===showSub){sub.hidden=!showSub;}
   const said=newest&&(newest.tr||newest.text);
   if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
-    $('subDir').textContent=snd&&snd.peak_deg!=null?'from '+dirText(snd.peak_deg):'';}
+    const from=newest.deg??(snd?snd.peak_deg:null);   // where its stream was listening, else the loudest sound
+    $('subDir').textContent=from!=null?'from '+dirText(from):'';}
   // the newest bubble gets its place first, older ones move out of its way; drawn oldest first
   const order=[...per.values()].sort((a,b)=>b.u.t-a.u.t), placed=[];
   const fs=Math.max(14,Math.round(w/52)), lh=fs*1.3, pad=fs*0.6, tail=fs*0.6;
@@ -986,18 +1007,28 @@ function drawBubbles(w,h,now){
 let lastAsr=-1e9;
 new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
   if(r&&r.type==='raw'){addRaw(r); return;}
-  if(!r||(r.type!=='partial'&&r.type!=='final')||r.source!=='tcp:5701') return;
+  if(!r||(r.type!=='partial'&&r.type!=='final')||!DECK.has(r.source)) return;
   const now=performance.now(); lastAsr=now;
   for(const [k,v] of utts) if(now-v.t>FINAL_MS) utts.delete(k);
   let u=utts.get(r.utt);
-  if(r.type==='final'&&!r.text){if(u&&!u.final){utts.delete(r.utt); if(speech===u) speech=null;} showTx(); return;}
+  const item=heard.find(x=>x.utt===r.utt);
+  if(r.type==='final'&&!r.text){   // nothing usable, or (two talkers) the other stream had it louder
+    if(u&&(!u.final||r.retracted)){utts.delete(r.utt); if(speech===u) speech=null;}
+    if(item&&r.retracted) heard.splice(heard.indexOf(item),1);
+    showTx(); return;}
   if(r.type==='partial'&&u&&u.final) return;   // late partial
+  if(r.revised){   // a final again, with a sentence of the other talker cut out: update in place
+    if(u) Object.assign(u,{text:r.text, tr:null});
+    if(item){item.text=r.text; item.tr=null; translate(r.text).then(tr=>{if(tr){item.tr=tr; if(u) u.tr=tr; showTx();}});}
+    showTx(); return;}
   if(!u){u={utt:r.utt, tid:null}; utts.set(r.utt,u);}
-  const tid=attribute(r,now); if(tid!=null) u.tid=tid;   // re-decided on each partial, fixed by the final
-  Object.assign(u,{text:r.text, final:r.type==='final', t:now}); speech=u;   // speech: the latest, for the transcript
-  if(u.final){const item={text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
-    heard.unshift(item); heard.length=Math.min(heard.length,30);
-    translate(r.text).then(tr=>{if(tr){item.tr=tr; sp.tr=tr; showTx();}});}
+  const deg=r.deg_now??r.deg, tid=attribute(r,now);
+  // re-decided on each partial, fixed by the final; a bearing with nobody there: a caption
+  if(tid!=null||(deg!=null&&snd&&snd.cols_deg)) u.tid=tid;
+  Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source}); speech=u;   // speech: the latest, for the transcript
+  if(u.final){const it={utt:r.utt, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
+    heard.unshift(it); heard.length=Math.min(heard.length,30);
+    translate(r.text).then(tr=>{if(tr&&it.text===r.text){it.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
 // ---- transcript in the main window (Bench: View > Transcript)
 const heard=[];
@@ -1030,10 +1061,10 @@ async function trCheck(){   // the state without starting anything (no download 
     trState(av==='available'?`${src} → ${tgt}`:av==='unavailable'?`${src} → ${tgt} not available in this browser`:'pick the language again to download it');}
   catch(e){trState('');}}
 const rawEl=$('raw'), rawAll=[], rawSeen=new Set();
-const srcLabel=s=>s==='tcp:5701'?'deck':s==='tcp:5700'?'laptop':s;
+const srcLabel=s=>s==='tcp:5701'?'deck':s==='tcp:5703'?'deck 2':s==='tcp:5700'?'laptop':s;
 const fmtT=w=>new Date(w*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function rawShown(r){
-  if(r.source!=='tcp:5701'&&!$('rawLaptop').checked) return false;
+  if(!DECK.has(r.source)&&!$('rawLaptop').checked) return false;
   if(r.kind==='partial'&&!$('rawPartials').checked) return false;
   const kept=(r.segments||[]).some(x=>x.kept);
   return kept||r.kind==='partial'||$('rawRejected').checked;}
@@ -1045,19 +1076,21 @@ function rawItem(r){
   if(segs.length) body=segs.map(x=>`<span class="seg ${x.kept?'kept':'drop'}">${esc(x.text||'')}`+
      `<small>${x.avg_logprob.toFixed(2)} / ${x.no_speech_prob.toFixed(2)}${x.why?' · '+esc(x.why):''}</small></span>`).join('');
   else if(r.kind==='final') body='<span class="why">Whisper returned nothing</span>';
-  else if(r.why) body=`<span class="why">${esc(r.why)}</span>`;
+  else if(r.why) body=(r.text?`<span class="seg drop">${esc(r.text)}</span>`:'')+`<span class="why">${esc(r.why)}</span>`;   // crosstalk: the cut sentence and why
   const meta=[r.audio_s!=null?r.audio_s.toFixed(1)+' s':null, r.peak_dbfs!=null?`peak ${r.peak_dbfs} dBFS`:null,
     r.language?`lang ${r.language}`:null, r.infer_ms!=null?r.infer_ms+' ms':null].filter(Boolean).join(' · ');
   li.innerHTML=`<time>${fmtT(r.wall_time)}</time><span class="src">${esc(srcLabel(r.source||''))}</span>`+
     `<span class="kind">${kind}</span><div>${body}</div>`+(meta?`<span class="meta">${meta}</span>`:'');
   return li;}
 function rawCount(){const f=rawAll.filter(r=>r.kind==='final'), ok=f.filter(r=>(r.segments||[]).some(x=>x.kept)).length;
-  $('rawTag').textContent=`${ok} kept · ${f.length-ok} rejected · ${rawAll.filter(r=>r.kind==='vad_drop').length} VAD drops`;}
+  const xt=rawAll.filter(r=>r.kind==='crosstalk').length;
+  $('rawTag').textContent=`${ok} kept · ${f.length-ok} rejected · ${rawAll.filter(r=>r.kind==='vad_drop').length} VAD drops`+
+    (xt?` · ${xt} cut as the other talker's`:'');}
 function addRaw(r,bulk){
   const key=[r.source,r.utt,r.kind,r.wall_time].join('|'); if(rawSeen.has(key)) return; rawSeen.add(key);
   rawAll.push(r); if(rawAll.length>400) rawAll.shift();
   if(bulk) return;
-  if(r.source==='tcp:5701') lastAsr=performance.now();
+  if(DECK.has(r.source)) lastAsr=performance.now();
   rawCount(); if(!rawShown(r)) return;
   const stick=rawEl.scrollHeight-rawEl.scrollTop-rawEl.clientHeight<40, e=rawEl.querySelector('.empty'); if(e) e.remove();
   rawEl.appendChild(rawItem(r)); while(rawEl.children.length>400) rawEl.firstChild.remove();
@@ -1163,6 +1196,19 @@ def make_http_handler(rx: CameraReceiver, sound=None,
         snap: dict = sound.snapshot() if sound else {"connected": False, "off": True}
         snap["follow"] = follow.snapshot()
         return snap
+
+    def with_deg_now(line):
+        """A transcriber event line, with "deg_now": its "deg" (the bearing its stream was
+        steered at when it was heard) turned with the deck since then, so the page can
+        match it with the person boxes it shows now (snapshot cols_deg)."""
+        if sound is None or b'"deg": ' not in line or b'"deg": null' in line:
+            return line                                     # as it came, with its newline
+        try:
+            r = json.loads(line[6:])
+            r["deg_now"] = sound.bearing_now(r["deg"], r.get("t_end_ns") or time.monotonic_ns())
+        except (ValueError, TypeError, KeyError):
+            return line
+        return b"data: " + json.dumps(r, ensure_ascii=False).encode() + b"\n"
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1329,7 +1375,7 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                             if line.startswith(b"data: ") and (
                                     all_sources or not speech_source
                                     or speech_source.encode() in line):
-                                self.wfile.write(line + b"\n")
+                                self.wfile.write(with_deg_now(line) + b"\n")
                                 self.wfile.flush()
                             elif line.startswith(b":"):
                                 self.wfile.write(b": keepalive\n\n")

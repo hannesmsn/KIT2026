@@ -186,13 +186,23 @@ class Port:
                 break
             r, _, _ = select.select([self.fd], [], [], left)
             if r:
-                out += os.read(self.fd, n - len(out))
+                try:
+                    out += os.read(self.fd, n - len(out))
+                except BlockingIOError:
+                    pass        # ready but nothing to read yet (Tegra ttyTHS): wait again
         return bytes(out)
 
     def read_some(self, timeout: float) -> bytes:
         """Whatever arrives within `timeout` (returns as soon as anything is there)."""
         r, _, _ = select.select([self.fd], [], [], max(0.0, timeout))
-        return os.read(self.fd, 256) if r else b""
+        if not r:
+            return b""
+        try:
+            return os.read(self.fd, 256)
+        except BlockingIOError:
+            # select() said readable but there is nothing yet: the Jetson's ttyTHS driver
+            # does this now and then. The caller waits again until its deadline.
+            return b""
 
     def flush_input(self) -> None:
         termios.tcflush(self.fd, termios.TCIFLUSH)
@@ -481,6 +491,8 @@ class PositionTracker:
         self._prev = None  # (t0, position)
         self.reads = 0
         self.timeouts = 0
+        self.errors = 0                 # reads that raised (port errors), survived
+        self.last_error = None
         self.priority = "normal"
 
     # -- public ----------------------------------------------------------------------
@@ -531,7 +543,8 @@ class PositionTracker:
     def stats(self) -> dict:
         return {"period_us": round(self._T / 1000, 2) if self._a is not None else None,
                 "locked": self._a is not None, "edges_in_window": len(self._edges),
-                "reads": self.reads, "timeouts": self.timeouts, "priority": self.priority}
+                "reads": self.reads, "timeouts": self.timeouts, "errors": self.errors,
+                "priority": self.priority}
 
     # -- internals ---------------------------------------------------------------------
     def _read(self):
@@ -552,7 +565,10 @@ class PositionTracker:
                 if left <= 0 or not select.select([fd], [], [], left)[0]:
                     self._dirty = True
                     return None
-                buf += os.read(fd, expect - len(buf))
+                try:
+                    buf += os.read(fd, expect - len(buf))
+                except BlockingIOError:
+                    continue            # spurious readiness (ttyTHS): wait again
         if self.bus.echo:
             buf = buf[len(self._pkt):]
         if buf[:3] != bytes([0xFF, 0xFF, self.id]) or buf[-1] != _checksum(buf[2:-1]):
@@ -611,7 +627,14 @@ class PositionTracker:
                 until = time.monotonic_ns() + self.gap_ns
                 while time.monotonic_ns() < until:
                     pass
-            r = self._read()
+            try:
+                r = self._read()
+            except OSError as e:            # never let the thread die: angles would freeze
+                self.errors += 1
+                self.last_error = repr(e)
+                self._dirty = True
+                time.sleep(0.001)
+                r = None
             self.reads += 1
             if r is None:
                 self.timeouts += 1

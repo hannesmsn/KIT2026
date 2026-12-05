@@ -19,8 +19,14 @@ usual hallucinations and publishes the text with Jetson `time.monotonic_ns()` ti
 Audio inputs (--input, may be given several times; append @RATE for other rates):
     tcp:5700          raw signed 16-bit mono PCM over TCP (rate --rate, default 16000);
                       laptop_mic.py streams the laptop microphone here
-    tcp:5701@48000    the same at 48 kHz: tools/doa_live.py --speech-to sends Feather mic
-                      A0 here while it does the direction finding on all three mics
+    tcp:5701@48000    the same at 48 kHz: tools/doa_live.py --speech-to sends the deck mics
+                      here (the speaking person, direction-filtered) while it does the
+                      direction finding. doa_live sends a stamped stream (STAMPED_MAGIC):
+                      each block with its time and the bearing it was steered at, which
+                      results then carry as "deg". A tcp input takes either kind.
+    tcp:5703@48000    doa_live --speech2-to: a second person talking at the same time, only
+                      while there is one. --pair tcp:5701,tcp:5703 keeps words heard in
+                      both only where they were louder (PairJudge)
     alsa:hw:2,0       an ALSA capture device on the Jetson (USB microphone), via arecord
     wav:clip.wav      a WAV file, played in real time (add --fast for as fast as possible)
     stdin             raw signed 16-bit mono PCM on stdin
@@ -38,7 +44,10 @@ Each result is a dict:
      "text": "...", "language": "en", "segments": [{"t_start_ns", "t_end_ns", "text",
      "no_speech_prob", "avg_logprob"}, ...], "audio_s": 2.4, "infer_ms": 310, ...}
 Partials are early guesses for an utterance that is still going on; the final with the
-same "utt" number replaces them.
+same "utt" number replaces them. "source" is the input ("tcp:5701"), "deg" the bearing
+its stream was steered at (doa_live) or null. With --pair, a final can come again with
+the same "utt": "revised": "crosstalk" (a segment heard louder on the other input was cut
+out) or empty with "retracted": "crosstalk" (all of it was).
 
 Raw events ({"type": "raw", ...}) are for looking at what Whisper did: "kind" is "final",
 "partial", "vad_drop" (too little voiced audio, never sent) or "error"; "segments" holds
@@ -46,6 +55,7 @@ every segment Whisper returned with "kept" and, if dropped, "why".
 """
 
 import argparse
+import difflib
 import io
 import itertools
 import json
@@ -54,6 +64,7 @@ import queue
 import re
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -156,8 +167,13 @@ class Segmenter:
     """
 
     def __init__(self, snr_db=10.0, min_db=-62.0, start_ms=80, hang_ms=900,
-                 preroll_ms=300, max_s=12.0, min_voiced_ms=250, partial_s=1.0):
+                 preroll_ms=300, max_s=12.0, min_voiced_ms=250, partial_s=1.0,
+                 floor_hint=None):
         self.snr_db = snr_db
+        # floor_hint() -> dB or None: where the noise floor starts (another input's floor,
+        # for a stream that only runs now and then; see Transcriber.floor_from)
+        self.floor_hint = floor_hint
+        self.db_log = []                                    # level of each frame, drained by Transcriber
         self.min_db = min_db
         self.start_n = max(1, start_ms // 20)
         self.hang_n = max(1, hang_ms // 20)
@@ -196,8 +212,10 @@ class Segmenter:
         self.frame_index += 1
         db = 10.0 * np.log10(float(np.dot(f, f)) / FRAME + 1e-12)
         self.level_db = db
+        self.db_log.append(db)
         if self.floor is None:
-            self.floor = db
+            hint = self.floor_hint() if self.floor_hint else None
+            self.floor = db if hint is None else min(hint, db)
         # The floor follows quiet frames quickly and loud ones slowly (time constant
         # ~2 s outside speech, ~20 s inside), so steady noise is learned but speech isn't.
         if db < self.floor:
@@ -389,6 +407,73 @@ def clean_segments(res, min_logprob=-1.0, max_no_speech=0.6, hallucinations="uns
 
 # --------------------------------------------------------------------------- transcriber
 
+class Scheduler:
+    """One Whisper worker for any number of Transcribers. whisper-server runs one request at
+    a time anyway; with one worker the order is ours: finals first, oldest first (a final
+    is what stays on the page), then the partial of the input that waited longest for
+    one, so two inputs share the partials evenly instead of one starving the other.
+    Each input keeps only its newest partial, so partials thin out by themselves when
+    the GPU is busy (two talkers: about half as many each).
+
+    It also closes an utterance whose input stopped sending (`idle_s`): a stream that
+    only runs while there is a second talker (doa_live --speech2-to) just stops."""
+
+    def __init__(self, idle_s=0.6):
+        self.cv = threading.Condition()
+        self.trs = []
+        self.idle_s = idle_s
+        self.running = None            # the Transcriber whose job is being run
+        threading.Thread(target=self._work, name="whisper", daemon=True).start()
+        threading.Thread(target=self._watch, name="whisper-idle", daemon=True).start()
+
+    def add(self, tr):
+        with self.cv:
+            self.trs.append(tr)
+
+    def _next(self):
+        """(transcriber, job) to run next, or None. Call with cv held."""
+        fin = [t for t in self.trs if t.finals]
+        if fin:
+            t = min(fin, key=lambda t: t.finals[0][0])
+            return t, t.finals.popleft()[1]
+        par = [t for t in self.trs if t.partial]
+        if par:
+            t = min(par, key=lambda t: t.last_partial_run)
+            job, t.partial = t.partial, None
+            t.last_partial_run = time.monotonic()
+            return t, job
+        return None
+
+    def _work(self):
+        while True:
+            with self.cv:
+                nxt = self._next()
+                while nxt is None:
+                    self.cv.wait()
+                    nxt = self._next()
+                tr, job = nxt
+                self.running = tr
+                for t in self.trs:
+                    t.stats["queue"] = len(t.finals)
+            try:
+                tr._run(*job)
+            except Exception as e:                          # never let the worker die
+                tr.stats["errors"] += 1
+                tr.stats["last_error"] = f"{type(e).__name__}: {e}"
+            finally:
+                with self.cv:
+                    self.running = None
+                    self.cv.notify_all()
+
+    def _watch(self):
+        while True:
+            time.sleep(0.2)
+            with self.cv:
+                trs = list(self.trs)
+            for t in trs:
+                t.check_idle(self.idle_s)
+
+
 class Transcriber:
     """Feed audio in, get timestamped text out (callback `on_result(dict)`).
 
@@ -399,7 +484,7 @@ class Transcriber:
     def __init__(self, server_url=DEFAULT_SERVER, on_result=None, language="en",
                  prompt="", server_vad=False, partials=True, segmenter=None,
                  min_logprob=-1.0, max_no_speech=0.6, source="", ids=None,
-                 hallucinations="unsure", on_raw=None):
+                 hallucinations="unsure", on_raw=None, scheduler=None):
         self.source = source           # label in every result, e.g. "tcp:5701"
         self.ids = ids if ids is not None else itertools.count(1)   # shared between inputs
         self.last_feed = 0.0
@@ -414,7 +499,7 @@ class Transcriber:
         self.lang_lock = {}            # "de+en": utterance id -> the language chosen for it
         self.on_raw = on_raw           # callback for "raw" events (see the module docs)
         self.seg = segmenter or Segmenter(partial_s=1.0 if partials else 0)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.rate = None
         self.resampler = None
         self.t0_ns = None              # time of 16 kHz output sample 0
@@ -422,18 +507,25 @@ class Transcriber:
         self.dc = 0.0
         self.utt_id = 0
         self.open_utt = None           # utterance id currently being spoken
-        self.finals = deque()
-        self.partial = None
-        self.cv = threading.Condition()
+        self.finals = deque()          # (time queued, job)
+        self.partial = None            # the newest partial job, or None
+        self.last_partial_run = 0.0
+        # what the input said about itself (stamped tcp, doa_live): the bearing each block
+        # was steered at, [(t0_ns, t1_ns, deg)], and the level of every 20 ms frame,
+        # [(t_ns, dB)], for the talker's bearing in results and for PairJudge
+        self.bearings = deque(maxlen=3000)
+        self.levels = deque(maxlen=50 * 60)
         self.stats = {"utterances": 0, "dropped": 0, "empty": 0, "partials": 0,
                       "errors": 0, "last_infer_ms": None, "last_rtf": None,
                       "last_error": None, "queue": 0, "audio_s": 0.0}
-        self._stop = False
-        self.worker = threading.Thread(target=self._work, name="whisper", daemon=True)
-        self.worker.start()
+        self.sched = scheduler or Scheduler()
+        self.cv = self.sched.cv
+        self.sched.add(self)
 
     # ---- input side
-    def feed(self, samples, t_ns=None, rate=RATE):
+    def feed(self, samples, t_ns=None, rate=RATE, deg=None):
+        """samples: one block; t_ns: Jetson monotonic_ns of its first sample (None: it
+        ends now); deg: the bearing the block was steered at (doa_live), if known."""
         x = to_float(samples).reshape(-1)
         if not len(x):
             return
@@ -462,8 +554,45 @@ class Transcriber:
             self.dc += 0.05 * (float(x.mean()) - self.dc)  # ADC offset / DC
             y = self.resampler.process(x - self.dc)
             self.stats["audio_s"] += len(x) / rate
+            if deg is not None and t_ns is not None:
+                self.bearings.append((t_ns, t_ns + int(len(x) * 1e9 / rate), float(deg) % 360))
             for kind, start_frame, audio in self.seg.push(y):
                 self._emit(kind, start_frame, audio)
+            self._drain_levels()
+
+    def _drain_levels(self):
+        g = self.seg
+        if g.db_log:
+            first = g.frame_index - len(g.db_log)
+            for k, db in enumerate(g.db_log):
+                self.levels.append((self.t0_ns + int((first + k) * FRAME * 1e9 / RATE), db))
+            g.db_log = []
+
+    def check_idle(self, idle_s):
+        """Close the utterance in progress when no audio came for idle_s (the sender
+        stopped: a second-talker stream ends when the second talker is gone)."""
+        with self.lock:
+            if (self.seg.utt is not None or self.seg.loud_run) and self.last_feed \
+                    and time.monotonic() - self.last_feed > idle_s:
+                self._flush_locked()
+
+    def level_db(self, t0_ns, t1_ns):
+        """Mean level (dB) of this input's frames between the two times, or None."""
+        p = [10 ** (db / 10) for t, db in list(self.levels) if t0_ns <= t < t1_ns]
+        return 10 * np.log10(np.mean(p)) if p else None
+
+    def bearing(self, t0_ns, t1_ns):
+        """The bearing (deg) the input was steered at between the two times (circular
+        mean of its blocks, weighted by overlap), or None."""
+        sx = sy = 0.0
+        for a, b, deg in list(self.bearings):
+            w = min(b, t1_ns) - max(a, t0_ns)
+            if w > 0:
+                sx += w * np.cos(np.deg2rad(deg))
+                sy += w * np.sin(np.deg2rad(deg))
+        if sx == 0 and sy == 0:
+            return None
+        return round(float(np.degrees(np.arctan2(sy, sx)) % 360), 1)
 
     def flush(self):
         """End of stream: finish the utterance in progress."""
@@ -473,6 +602,8 @@ class Transcriber:
     def _flush_locked(self):
         for kind, start_frame, audio in self.seg.flush():
             self._emit(kind, start_frame, audio)
+        if self.t0_ns is not None:
+            self._drain_levels()
 
     def _reset_timeline(self):
         self.t0_ns = None
@@ -481,7 +612,7 @@ class Transcriber:
                              start_ms=self.seg.start_n * 20, hang_ms=self.seg.hang_n * 20,
                              preroll_ms=self.seg.pre_n * 20, max_s=self.seg.max_n / 50,
                              min_voiced_ms=self.seg.min_voiced_n * 20,
-                             partial_s=self.seg.partial_n / 50)
+                             partial_s=self.seg.partial_n / 50, floor_hint=self.seg.floor_hint)
 
     def _emit(self, kind, start_frame, audio):
         if self.open_utt is None:
@@ -503,29 +634,15 @@ class Transcriber:
         job = (uid, kind, t_start, audio)
         with self.cv:
             if kind == "final":
-                self.finals.append(job)
+                self.finals.append((time.monotonic(), job))
                 if self.partial and self.partial[0] == uid:
                     self.partial = None
             else:
                 self.partial = job                          # only the newest partial
             self.stats["queue"] = len(self.finals)
-            self.cv.notify()
+            self.cv.notify_all()
 
-    # ---- whisper side
-    def _work(self):
-        while True:
-            with self.cv:
-                while not self._stop and not self.finals and not self.partial:
-                    self.cv.wait()
-                if self._stop and not self.finals:
-                    return
-                if self.finals:
-                    job = self.finals.popleft()
-                else:
-                    job, self.partial = self.partial, None
-                self.stats["queue"] = len(self.finals)
-            self._run(*job)
-
+    # ---- whisper side (run by the Scheduler's worker)
     def _raw(self, ev):
         if self.on_raw:
             ev.update(type="raw", source=self.source, wall_time=time.time())
@@ -599,7 +716,8 @@ class Transcriber:
                 self.on_result({"type": "final", "utt": uid, "text": "", "segments": [],
                                 "source": self.source,
                                 "t_start_ns": t_start,
-                                "t_end_ns": t_start + int(dur * 1e9)})
+                                "t_end_ns": t_start + int(dur * 1e9),
+                                "deg": self.bearing(t_start, t_start + int(dur * 1e9))})
             return
         out = {
             "type": kind, "utt": uid, "source": self.source,
@@ -612,10 +730,12 @@ class Transcriber:
                           "text": s["text"], "no_speech_prob": s["no_speech_prob"],
                           "avg_logprob": s["avg_logprob"]} for s in segs],
             "utt_start_ns": t_start,
+            "deg": None,
             "audio_s": round(dur, 2),
             "infer_ms": round(ms),
             "wall_time": time.time(),
         }
+        out["deg"] = self.bearing(out["t_start_ns"], out["t_end_ns"])
         if self.on_result:
             self.on_result(out)
 
@@ -678,12 +798,156 @@ class Transcriber:
                  server_up=self.client.ready())
         return s
 
-    def close(self):
+    def close(self, timeout=120):
+        """Finish: close the open utterance and wait until its final has been run."""
         self.flush()
+        t = time.monotonic() + timeout
         with self.cv:
-            self._stop = True
-            self.cv.notify()
-        self.worker.join(timeout=60)
+            self.partial = None
+            while (self.finals or self.sched.running is self) and time.monotonic() < t:
+                self.cv.wait(0.5)
+
+
+# --------------------------------------------------------------------------- two talkers
+
+class PairJudge:
+    """Results of two inputs that each carry one of two talkers: doa_live --speech-to and
+    --speech2-to, the same deck mics filtered toward each talker. With the talkers 20-40
+    deg apart the filters turn the other one down by only a few dB, so Whisper often hears
+    the louder talker in both streams, or a sentence of the other talker in the middle
+    of its own.
+
+    It works per Whisper segment (about a sentence). A segment whose words are mostly
+    (min_cover, in order) also in the other input's segments around the same time
+    (+- slack_s) is a copy in one of the two: the input that was louder over that
+    segment keeps it, as each stream is loudest for its own talker (within margin_db:
+    the one Whisper was surer of). The quieter input loses the segment:
+      - in the result coming in: the segment is cut; a partial with nothing left isn't
+        shown, a final with nothing left is published empty with "crosstalk_of";
+      - in a final of the other input that is already out: that final is published again
+        with the segment cut ("revised": "crosstalk"; same utt, so displays replace it), or
+        empty with "retracted": "crosstalk" if nothing is left.
+    Everything else, and every other input, passes through to `publish` unchanged."""
+
+    def __init__(self, a, b, publish, min_cover=0.6, keep_s=30.0, margin_db=0.5, slack_s=0.5):
+        self.trs = {a.source: a, b.source: b}
+        self.other = {a.source: b, b.source: a}
+        self.publish = publish
+        self.min_cover, self.margin_db = min_cover, margin_db
+        self.keep_ns, self.slack_ns = int(keep_s * 1e9), int(slack_s * 1e9)
+        self.recent = {a.source: {}, b.source: {}}       # utt -> newest result shown
+        self.lock = threading.Lock()
+        self.stats = {"segments_cut": 0, "finals_revised": 0, "finals_dropped": 0, "kept": 0}
+
+    @staticmethod
+    def cover(wa, wb):
+        """Share of word list wa found in wb, in order (0..1)."""
+        if not wa or not wb:
+            return 0.0
+        sm = difflib.SequenceMatcher(None, wa, wb, autojunk=False)
+        return sum(m.size for m in sm.get_matching_blocks()) / len(wa)
+
+    @staticmethod
+    def words(seg):
+        return normalise_text(seg["text"]).split()
+
+    def _around(self, results, seg):
+        """[(utt, segment)] of results overlapping seg's time, +- slack."""
+        a, b = seg["t_start_ns"] - self.slack_ns, seg["t_end_ns"] + self.slack_ns
+        return [(u, s) for u, r in sorted(results.items()) for s in r.get("segments", [])
+                if s["t_start_ns"] < b and s["t_end_ns"] > a]
+
+    def _louder(self, src, seg, other_segs):
+        """Does input src keep seg against the other input's other_segs?"""
+        o = self.other[src]
+        t0, t1 = seg["t_start_ns"], max(seg["t_end_ns"], seg["t_start_ns"] + int(0.2e9))
+        me, them = self.trs[src].level_db(t0, t1), o.level_db(t0, t1)
+        if me is None or them is None:
+            return True, 0.0
+        if abs(me - them) > self.margin_db:
+            return me > them, me - them
+        sure = np.mean([s["avg_logprob"] for s in other_segs]) if other_segs else -9.0
+        return seg["avg_logprob"] >= sure, me - them
+
+    @staticmethod
+    def _with(r, segs):
+        """r with only segments segs (text and times follow them)."""
+        r = dict(r, segments=segs, text=" ".join(s["text"] for s in segs))
+        if segs:
+            r["t_start_ns"], r["t_end_ns"] = segs[0]["t_start_ns"], segs[-1]["t_end_ns"]
+        return r
+
+    def _note(self, src, utt, seg, why):
+        self.publish({"type": "raw", "kind": "crosstalk", "source": src, "utt": utt,
+                      "text": seg["text"], "why": why, "wall_time": time.time()})
+
+    def __call__(self, r):
+        src = r.get("source")
+        if src not in self.trs or r.get("type") not in ("final", "partial"):
+            return self.publish(r)
+        with self.lock:
+            mine = self.recent[src]
+            if not r.get("text") or not r.get("segments"):
+                mine.pop(r["utt"], None)
+                return self.publish(r)
+            o = self.other[src].source
+            theirs = self.recent[o]
+            for d in (mine, theirs):
+                for k in [k for k, v in d.items() if r["t_end_ns"] - v["t_end_ns"] > self.keep_ns]:
+                    del d[k]
+            keep, cut_theirs = [], {}                      # utt -> ids of their segments to cut
+            for seg in r["segments"]:
+                near = self._around(theirs, seg)
+                w = self.words(seg)
+                if not near or self.cover(w, [x for _, q in near for x in self.words(q)]) < self.min_cover:
+                    keep.append(seg)
+                    continue
+                win, d_db = self._louder(src, seg, [q for _, q in near])
+                if not win:
+                    self.stats["segments_cut"] += 1
+                    self._note(src, r["utt"], seg, f"also on {o}, {-d_db:.1f} dB louder there")
+                    continue
+                keep.append(seg)
+                for u, q in near:                          # their copies of it
+                    if theirs[u]["type"] != "final":
+                        continue
+                    mine_near = [x for _, s in self._around({r["utt"]: r}, q) for x in self.words(s)]
+                    if self.cover(self.words(q), mine_near) >= self.min_cover \
+                            and not self._louder(o, q, [seg])[0]:
+                        cut_theirs.setdefault(u, set()).add(id(q))
+            for u, ids in cut_theirs.items():
+                p = theirs[u]
+                rest = [q for q in p["segments"] if id(q) not in ids]
+                for q in p["segments"]:
+                    if id(q) in ids:
+                        self.stats["segments_cut"] += 1
+                        self._note(o, u, q, f"also on {src} utt {r['utt']}, louder there")
+                if rest:
+                    self.stats["finals_revised"] += 1
+                    theirs[u] = self._with(p, rest)
+                    self.publish(dict(theirs[u], revised="crosstalk"))
+                else:
+                    self.stats["finals_dropped"] += 1
+                    del theirs[u]
+                    self.publish({"type": "final", "utt": u, "text": "", "segments": [],
+                                  "source": o, "t_start_ns": p["t_start_ns"],
+                                  "t_end_ns": p["t_end_ns"], "deg": p.get("deg"),
+                                  "retracted": "crosstalk", "crosstalk_of": r["utt"]})
+            if not keep:
+                mine.pop(r["utt"], None)
+                if r["type"] != "final":
+                    return None                             # a partial copy: not shown
+                self.stats["finals_dropped"] += 1
+                return self.publish({"type": "final", "utt": r["utt"], "text": "", "segments": [],
+                                     "source": src, "t_start_ns": r["t_start_ns"],
+                                     "t_end_ns": r["t_end_ns"], "deg": r.get("deg"),
+                                     "crosstalk_of": o})
+            if len(keep) < len(r["segments"]):
+                r = self._with(r, keep)
+            if r["type"] == "final":
+                self.stats["kept"] += 1
+            mine[r["utt"]] = r
+            return self.publish(r)
 
 
 # --------------------------------------------------------------------------- inputs
@@ -698,15 +962,42 @@ def read_exact(f, n):
     return b
 
 
-def pump(stream, tr, rate, chunk_ms=20):
-    """Read raw s16le mono from a file-like object until EOF."""
+def pump(stream, tr, rate, chunk_ms=20, prefix=b""):
+    """Read raw s16le mono from a file-like object until EOF (prefix: bytes already read)."""
     nbytes = int(rate * chunk_ms / 1000) * 2
     while True:
-        b = read_exact(stream, nbytes)
+        b = prefix + read_exact(stream, nbytes - len(prefix))
+        prefix = b""
         if len(b) < 2:
             break
         x = np.frombuffer(b[:len(b) // 2 * 2], "<i2")
         tr.feed(x, now_ns() - int(len(x) * 1e9 / rate), rate)
+    tr.flush()
+
+
+# A stream with its own timestamps (tools/doa_live.py SpeechSender): STAMPED_MAGIC, one JSON
+# line ({"rate": 48000.75, ...}), then blocks of: int64 Jetson monotonic_ns of the block's
+# first sample (0 = unknown), uint32 n, float32 the bearing it was steered at (NaN = none),
+# n s16le samples. Its times are the mics' own, so two such streams line up to the sample,
+# and a burst of older audio (the second talker's stream starts a moment back) keeps its
+# times.
+STAMPED_MAGIC = b"KITPCM1\n"
+STAMPED_HEAD = struct.Struct("<qIf")
+
+
+def pump_stamped(f, tr):
+    head = json.loads(f.readline() or b"{}")
+    rate = float(head.get("rate", 48000))
+    print(f"audio: {tr.source}: stamped stream at {rate:.2f} Hz {head.get('what', '')}", flush=True)
+    while True:
+        h = read_exact(f, STAMPED_HEAD.size)
+        if len(h) < STAMPED_HEAD.size:
+            break
+        t_ns, n, deg = STAMPED_HEAD.unpack(h)
+        b = read_exact(f, 2 * n)
+        if len(b) < 2 * n:
+            break
+        tr.feed(np.frombuffer(b, "<i2"), t_ns or None, rate, None if deg != deg else deg)
     tr.flush()
 
 
@@ -722,7 +1013,11 @@ def run_tcp(port, tr, rate):
         print(f"audio: {addr[0]} connected", flush=True)
         try:
             with conn, conn.makefile("rb") as f:
-                pump(f, tr, rate)
+                head = read_exact(f, len(STAMPED_MAGIC))
+                if head == STAMPED_MAGIC:
+                    pump_stamped(f, tr)
+                else:                                       # plain s16le (laptop_mic.py)
+                    pump(f, tr, rate, prefix=head[:len(head) // 2 * 2])
         except OSError as e:
             print(f"audio: {e}", flush=True)
             tr.flush()
@@ -842,6 +1137,7 @@ class Hub:
         self.subs = []
         self.lock = threading.Lock()
         self.log = open(log_path, "a", buffering=1) if log_path else None
+        self.judge = None              # PairJudge, for /stats.json
 
     def publish(self, r):
         line = json.dumps(r, ensure_ascii=False)
@@ -850,7 +1146,15 @@ class Hub:
                 self.raw.append(r)
             elif r["type"] == "final":
                 if r["text"]:
+                    if r.get("revised"):                    # PairJudge cut a segment out
+                        for old in [o for o in self.recent if o["utt"] == r["utt"]]:
+                            self.recent.remove(old)
                     self.recent.append(r)
+                    if self.log:
+                        self.log.write(line + "\n")
+                elif r.get("retracted"):                    # PairJudge took it back
+                    for old in [o for o in self.recent if o["utt"] == r["utt"]]:
+                        self.recent.remove(old)
                     if self.log:
                         self.log.write(line + "\n")
             for q in self.subs:
@@ -859,8 +1163,11 @@ class Hub:
                 except queue.Full:
                     pass
         if r["type"] == "final" and r["text"]:
-            print(f"[{r['utt']:4d}] {r['audio_s']:4.1f}s {r['infer_ms']:5d}ms  {r['text']}",
-                  flush=True)
+            deg = f" {r['deg']:5.1f}deg" if r.get("deg") is not None else ""
+            print(f"[{r['utt']:4d}] {r['source']}{deg} {r['audio_s']:4.1f}s {r['infer_ms']:5d}ms  "
+                  f"{r['text']}", flush=True)
+        elif r["type"] == "raw" and r.get("kind") == "crosstalk":
+            print(f"[{r['utt']:4d}] {r['source']} crosstalk: {r['why']}", flush=True)
 
 
 def stats_of(trs):
@@ -870,7 +1177,8 @@ def stats_of(trs):
     s["inputs"] = [{"source": t.source, "input_rate": t.rate,
                     "audio_s": round(t.stats["audio_s"], 1),
                     "utterances": t.stats["utterances"],
-                    "receiving": time.monotonic() - t.last_feed < 1.0} for t in trs]
+                    "receiving": time.monotonic() - t.last_feed < 1.0,
+                    "speaking": t.seg.utt is not None, "queue": len(t.finals)} for t in trs]
     return s
 
 
@@ -897,7 +1205,10 @@ def make_handler(trs, hub):
                     body = json.dumps(list(hub.recent), ensure_ascii=False).encode()
                 self._send(body, "application/json")
             elif path == "/stats.json":
-                self._send(json.dumps(stats_of(trs)).encode(), "application/json")
+                s = stats_of(trs)
+                if hub.judge:
+                    s["crosstalk"] = dict(hub.judge.stats, inputs=list(hub.judge.trs))
+                self._send(json.dumps(s).encode(), "application/json")
             elif path == "/raw.json":
                 with hub.lock:
                     body = json.dumps(list(hub.raw), ensure_ascii=False).encode()
@@ -996,12 +1307,21 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--http-port", type=int, default=8081, help="0 = no web page")
     ap.add_argument("--log", help="append final results to this JSON-lines file")
+    ap.add_argument("--pair", metavar="IN1,IN2",
+                    help="two inputs that carry two talkers (e.g. tcp:5701,tcp:5703 from doa_live "
+                         "--speech-to / --speech2-to): the same words in both are kept only in "
+                         "the louder one (PairJudge), and each starts from the other's noise floor")
     ap.add_argument("--exit-after-input", action="store_true",
                     help="quit when a wav/stdin input ends (default for wav/stdin)")
     args = ap.parse_args()
 
     hub = Hub(log_path=args.log)
     ids = itertools.count(1)
+    sched = Scheduler()                          # one Whisper worker for all inputs
+    pair = args.pair.split(",") if args.pair else []
+    if pair and len(pair) != 2:
+        sys.exit("--pair: two inputs, e.g. tcp:5701,tcp:5703")
+    publish = [hub.publish]                      # results go through the PairJudge, if any
     inputs = []                                  # (kind, arg, rate, transcriber)
     for spec in args.input or ["tcp:5700"]:
         rate = args.rate
@@ -1014,11 +1334,21 @@ def main():
         seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
                         partial_s=0 if args.no_partials else args.partial_s)
         inputs.append((kind, arg, rate, Transcriber(
-            args.server, hub.publish, args.language, args.prompt,
+            args.server, lambda r: publish[0](r), args.language, args.prompt,
             server_vad=args.server_vad, segmenter=seg, source=spec, ids=ids,
-            hallucinations=args.hallucinations, on_raw=hub.publish)))
+            hallucinations=args.hallucinations, on_raw=hub.publish, scheduler=sched)))
     trs = [t for *_, t in inputs]
     tr = trs[0]
+    if pair:
+        by = {t.source: t for t in trs}
+        if not all(p in by for p in pair):
+            sys.exit(f"--pair {args.pair}: not among the inputs {list(by)}")
+        a, b = by[pair[0]], by[pair[1]]
+        a.seg.floor_hint = lambda: b.seg.floor
+        b.seg.floor_hint = lambda: a.seg.floor
+        hub.judge = PairJudge(a, b, hub.publish)
+        publish[0] = hub.judge
+        print(f"two talkers: {a.source} and {b.source}", flush=True)
 
     proc = None
     if not tr.client.ready():

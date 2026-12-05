@@ -6,11 +6,14 @@ Wants=kit2026-whisper-server.service network-online.target
 [Service]
 User=tim
 WorkingDirectory=/home/tim/kit2026/whisper
-# Audio: raw s16le on tcp :5700 at 16 kHz (laptop_mic.py) and on :5701 at 48 kHz
-# (Feather mic A0, sent by kit2026-doa). For a USB mic on the Jetson add
-# --input alsa:plughw:CARD=Device,DEV=0
+# Audio: raw s16le on tcp :5700 at 16 kHz (laptop_mic.py). The deck mics from kit2026-doa,
+# each with its own timestamps and bearing: :5701 the speaking person (direction-filtered)
+# and :5703 a second person talking at the same time (only while there is one). --pair:
+# the same words heard in both are kept only where they were louder.
+# For a USB mic on the Jetson add --input alsa:plughw:CARD=Device,DEV=0
 ExecStart=/usr/bin/python3 -u /home/tim/kit2026/whisper/transcriber.py \
-  --input tcp:5700 --input tcp:5701@48000 --language de --partial-s 2 \
+  --input tcp:5700 --input tcp:5701@48000 --input tcp:5703@48000 \
+  --pair tcp:5701,tcp:5703 --language de --partial-s 2 \
   --log /home/tim/kit2026/whisper/transcripts.jsonl
 Restart=always
 RestartSec=3
