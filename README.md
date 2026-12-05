@@ -63,6 +63,25 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 4. **Lidar room guardian:** RPLIDAR watches a room and announces intruders with an ElevenLabs voice.
 5. **SO-101 teach-and-sort arm:** show the arm examples, then it sorts objects by itself.
 
+## Repo layout
+| Folder | What |
+|---|---|
+| `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The only firmware the tools below use. |
+| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac), `doa_live.py` and `doa_compare.py` (direction finding; Mac and Windows) |
+| `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |
+| `cad/` | 3D models of the rig, see `cad/README.md` |
+
+**Flashing:** Mac: `tools/flash.sh firmware/mic_test`. Windows: `arduino-cli upload --fqbn rp2040:rp2040:adafruit_feather_rp2350_hstx:psram=8mb -p COM6 firmware/mic_test` (run `arduino-cli compile` with the same FQBN first).
+
+**Direction finding (test stage; methods are still being compared):**
+```
+python3 tools/doa_live.py --check        # all 3 mics alive?
+python3 tools/doa_live.py --record       # live polar plot, saves recordings/doa_<time>.wav
+python3 tools/doa_compare.py recordings/doa_claps_quiet_7cm.wav \
+    --labels "3-9:0,17-24:120,30-36:240,42-48:60,54-60:180,64-70:300"
+```
+`doa_claps_quiet_7cm.wav` holds 6 groups of 3 claps at about 1 m, recorded in a quiet room on the test rig: mics about 7 cm from the centre, 120° apart, array plane vertical. Not the final geometry. The labels give the time windows in seconds and the clap direction in degrees: 0 = towards A0, 120 = towards A1, 240 = towards A2.
+
 ## Reused code and models
 _To fill in (required by the rules)._
 
