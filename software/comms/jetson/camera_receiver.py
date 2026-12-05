@@ -853,7 +853,7 @@ function draw(){
   if(last&&last.detections&&now-lastT<1500){
     let best=null, bestHeat=HOT; const dets=shown(last);
     for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
-    trackSpeaker(best,now); if(best) srcName=best.name;
+    if(best) srcName=best.name;
     const fs=w<700?11:12, th=Math.round(fs*1.5), b=bench();
     if($('showBoxes').checked) for(const d of dets){
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
@@ -862,56 +862,106 @@ function draw(){
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.strokeRect(X+.5,Y+.5,W,H);
         tag(ctx,txt,X,Y>=th+1?Y-th:Y+1,'rgba(0,0,0,.55)','#fff',fs); ctx.globalAlpha=1;}}
   }
-  drawBubble(w,h,now); drawScope();
+  drawBubbles(w,h,now); drawScope();
   requestAnimationFrame(draw);
 }
-// ---- speech: a bubble on the speaker's head; with no speaker in view, a caption under the readout.
-// The speaker is the person box last hottest in the heatmap, followed by box overlap and kept
-// for SPEAKER_MS after it was last hot (the heat dips between words).
-const SPEAKER_MS=6000, FINAL_MS=6000;
-let speaker=null, speech=null;
+// ---- speech: a bubble on the head of whoever said it; a sentence whose speaker is not in view
+// becomes a caption under the readout.
+// Every person box gets a track id and is followed from one detection result to the next by
+// box overlap. Each result also logs which person is the hottest in the heatmap (a vote,
+// weighted by the heat). An utterance belongs to the person with the most heat while it was
+// spoken, so when someone else talks next, the first bubble stays where it is and a second one
+// opens on the new speaker. Each person shows their newest utterance.
+const SPEAKER_MS=6000, FINAL_MS=6000;  // fallback speaker memory; how long a final text stays
+const LOST_MS=1000, DROP_MS=4000;      // a bubble hides when its person is gone this long; track forgotten
+const HEAT_LAG_MS=300;                 // the heatmap trails the voice (smoothing)
+let tracks=[], nextTid=1, votes=[];    // track {id, box, seenT, hotT}; vote {t, id, heat}
+const utts=new Map();                  // utt -> {utt, text, final, t, tid}
+let speech=null;                       // the latest utterance (the transcript's live line)
 const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
   const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
-function trackSpeaker(best,now){
-  if(best&&best.name==='person'){speaker={box:best.box, hotT:now, seenT:now}; return;}
-  if(!speaker) return; let m=null, mv=0.3;
-  for(const d of last.detections) if(d.name==='person'){const v=iou(d.box,speaker.box); if(v>mv){m=d; mv=v;}}
-  if(m){speaker.box=m.box; speaker.seenT=now;}
-  if(now-speaker.hotT>SPEAKER_MS) speaker=null;}
+function updateTracks(r,now){  // per detection result: track ids and the heat vote
+  const persons=(r.detections||[]).filter(d=>d.name==='person'), pairs=[];
+  for(const tr of tracks) for(const d of persons){
+    const v=iou(d.box,tr.box), bw=Math.max(0.02,tr.box[2]-tr.box[0]);
+    const dist=Math.hypot((d.box[0]+d.box[2]-tr.box[0]-tr.box[2])/2,(d.box[1]+d.box[3]-tr.box[1]-tr.box[3])/2)/bw;
+    const s=v>=0.3?v:(dist<0.5?0.29*(1-dist):0);   // overlap first; a short jump (dropped frames) second
+    if(s>0) pairs.push([s,tr,d]);}
+  pairs.sort((a,b)=>b[0]-a[0]);
+  const usedT=new Set(), usedD=new Set();
+  for(const [,tr,d] of pairs){if(usedT.has(tr)||usedD.has(d)) continue;
+    usedT.add(tr); usedD.add(d); tr.box=d.box; tr.seenT=now; d.tid=tr.id;}
+  for(const d of persons) if(!usedD.has(d)){const tr={id:nextTid++, box:d.box, seenT:now, hotT:-1e9}; tracks.push(tr); d.tid=tr.id;}
+  tracks=tracks.filter(tr=>now-tr.seenT<DROP_MS);
+  let hot=null, hotHeat=HOT*0.8;
+  for(const d of persons){const v=heatAt(d); if(v>hotHeat){hot=d; hotHeat=v;}}
+  if(hot){votes.push({t:now, id:hot.tid, heat:hotHeat});
+    if(hotHeat>HOT){const tr=tracks.find(t=>t.id===hot.tid); if(tr) tr.hotT=now;}}
+  while(votes.length&&now-votes[0].t>30000) votes.shift();}
+function attribute(r,now){  // the track that was hottest while utterance r was spoken
+  // a partial covers the audio up to about infer_ms ago; a final also has ~0.5 s of silence at its end
+  const end=now-(r.infer_ms||0)-(r.type==='final'?500:0)+HEAT_LAG_MS, start=end-(r.audio_s||0)*1000-300;
+  const score=new Map();
+  for(const v of votes) if(v.t>=start&&v.t<=end) score.set(v.id,(score.get(v.id)||0)+v.heat);
+  let id=null, m=0; for(const [k,s] of score) if(s>m){m=s; id=k;}
+  if(id==null){  // nobody was hot while it was said: the latest speaker, if recent
+    let t=null; for(const tr of tracks) if(now-tr.hotT<SPEAKER_MS&&(!t||tr.hotT>t.hotT)) t=tr;
+    if(t) id=t.id;}
+  return id;}
 function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur='';
   for(const wd of words){const t=cur?cur+' '+wd:wd; if(ctx.measureText(t).width>maxW&&cur){lines.push(cur); cur=wd;} else cur=t;}
   if(cur) lines.push(cur); return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;}
-function drawBubble(w,h,now){
-  const want=speech&&speech.text&&$('showSpeech').checked&&now-speech.t<FINAL_MS, said=speech&&(speech.tr||speech.text);
-  const inView=want&&speaker&&now-speaker.seenT<=1000;
-  const sub=$('sub'), showSub=!!(want&&!inView);
+function drawBubbles(w,h,now){
+  const on=$('showSpeech').checked, per=new Map(); let newest=null;
+  if(on) for(const u of utts.values()){
+    if(!u.text||now-u.t>FINAL_MS) continue;
+    if(!newest||u.utt>newest.utt) newest=u;
+    const tr=u.tid==null?null:tracks.find(t=>t.id===u.tid); if(!tr||now-tr.seenT>LOST_MS) continue;  // turned away, out of view
+    const p=per.get(u.tid); if(!p||u.utt>p.u.utt) per.set(u.tid,{u,tr});}
+  const inView=!!newest&&[...per.values()].some(p=>p.u===newest);
+  const sub=$('sub'), showSub=!!(newest&&!inView);   // the newest sentence has no one in view to sit on
   if(sub.hidden===showSub){sub.hidden=!showSub;}
+  const said=newest&&(newest.tr||newest.text);
   if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
     $('subDir').textContent=snd&&snd.peak_deg!=null?'from '+dirText(snd.peak_deg):'';}
-  if(!inView) return;
-  const fs=Math.max(14,Math.round(w/52)); ctx.font=`${speech.final?'':'italic '}${fs}px ${FONT}`;
-  const lines=wrapText(said,Math.min(w*0.42,460)), lh=fs*1.3, pad=fs*0.6;
-  const bw=Math.max(...lines.map(l=>ctx.measureText(l).width))+2*pad, bh=lines.length*lh+2*pad-(lh-fs);
-  const [x1,y1,x2]=speaker.box, cx=(x1+x2)/2*w, top=y1*h, tail=fs*0.6;
-  let bx=Math.min(Math.max(cx-bw/2,6),w-bw-6), by=top-tail-bh-fs*1.7, below=false;
-  if(by<6){by=Math.min(top+fs*2.2+tail,h-bh-12); below=true;}
-  const tx=Math.min(Math.max(cx,bx+pad+tail),bx+bw-pad-tail);
-  ctx.globalAlpha=speech.final?Math.min(1,(FINAL_MS-(now-speech.t))/800):0.94;
-  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.rect(bx,by,bw,bh);
-  if(below){ctx.moveTo(tx-tail*0.6,by); ctx.lineTo(tx,by-tail); ctx.lineTo(tx+tail*0.6,by);}
-  else{ctx.moveTo(tx+tail*0.6,by+bh); ctx.lineTo(tx,by+bh+tail); ctx.lineTo(tx-tail*0.6,by+bh);}
-  ctx.fill(); ctx.fillStyle=speech.final?'#111':'#666'; ctx.textBaseline='top';
-  lines.forEach((l,i)=>ctx.fillText(l,bx+pad,by+pad+i*lh)); ctx.globalAlpha=1;}
+  // the newest bubble gets its place first, older ones move out of its way; drawn oldest first
+  const order=[...per.values()].sort((a,b)=>b.u.t-a.u.t), placed=[];
+  const fs=Math.max(14,Math.round(w/52)), lh=fs*1.3, pad=fs*0.6, tail=fs*0.6;
+  for(const it of order){
+    const u=it.u; ctx.font=`${u.final?'':'italic '}${fs}px ${FONT}`;
+    const lines=wrapText(u.tr||u.text,Math.min(w*0.42,460));
+    const bw=Math.max(...lines.map(l=>ctx.measureText(l).width))+2*pad, bh=lines.length*lh+2*pad-(lh-fs);
+    const [x1,y1,x2]=it.tr.box, cx=(x1+x2)/2*w, top=y1*h;
+    const bx=Math.min(Math.max(cx-bw/2,6),w-bw-6); let by=top-tail-bh-fs*1.7, below=false;
+    if(by<6){by=Math.min(top+fs*2.2+tail,h-bh-12); below=true;}
+    for(let k=0;k<8;k++){   // clear of the bubbles already placed
+      const o=placed.find(p=>bx<p.x+p.w+6&&p.x<bx+bw+6&&by<p.y+p.h+6&&p.y<by+bh+6); if(!o) break;
+      by=o.y-bh-8>=6?o.y-bh-8:o.y+o.h+8;}
+    by=Math.min(Math.max(by,6),h-bh-6);
+    placed.push({x:bx,y:by,w:bw,h:bh}); Object.assign(it,{lines,bx,by,bw,bh,cx,below});}
+  for(const it of order.reverse()){
+    const {u,lines,bx,by,bw,bh,cx,below}=it, tx=Math.min(Math.max(cx,bx+pad+tail),bx+bw-pad-tail);
+    ctx.font=`${u.final?'':'italic '}${fs}px ${FONT}`;
+    ctx.globalAlpha=u.final?Math.max(0,Math.min(1,(FINAL_MS-(now-u.t))/800)):0.94;
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.rect(bx,by,bw,bh);
+    if(below){ctx.moveTo(tx-tail*0.6,by); ctx.lineTo(tx,by-tail); ctx.lineTo(tx+tail*0.6,by);}
+    else{ctx.moveTo(tx+tail*0.6,by+bh); ctx.lineTo(tx,by+bh+tail); ctx.lineTo(tx-tail*0.6,by+bh);}
+    ctx.fill(); ctx.fillStyle=u.final?'#111':'#666'; ctx.textBaseline='top';
+    lines.forEach((l,i)=>ctx.fillText(l,bx+pad,by+pad+i*lh)); ctx.globalAlpha=1;}}
 // ---- Whisper (transcriber.py via /speech?all): finals and partials of the deck mics, raw runs for the bench
 let lastAsr=-1e9;
 new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
   if(r&&r.type==='raw'){addRaw(r); return;}
   if(!r||(r.type!=='partial'&&r.type!=='final')||r.source!=='tcp:5701') return;
-  lastAsr=performance.now();
-  if(r.type==='final'&&!r.text){if(speech&&speech.utt===r.utt&&!speech.final) speech=null; return;}
-  if(r.type==='partial'&&speech&&speech.final&&speech.utt===r.utt) return;
-  speech={utt:r.utt, text:r.text, final:r.type==='final', t:performance.now()};
-  if(speech.final){const item={text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=speech;
+  const now=performance.now(); lastAsr=now;
+  for(const [k,v] of utts) if(now-v.t>FINAL_MS) utts.delete(k);
+  let u=utts.get(r.utt);
+  if(r.type==='final'&&!r.text){if(u&&!u.final){utts.delete(r.utt); if(speech===u) speech=null;} showTx(); return;}
+  if(r.type==='partial'&&u&&u.final) return;   // late partial
+  if(!u){u={utt:r.utt, tid:null}; utts.set(r.utt,u);}
+  const tid=attribute(r,now); if(tid!=null) u.tid=tid;   // re-decided on each partial, fixed by the final
+  Object.assign(u,{text:r.text, final:r.type==='final', t:now}); speech=u;   // speech: the latest, for the transcript
+  if(u.final){const item={text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
     heard.unshift(item); heard.length=Math.min(heard.length,30);
     translate(r.text).then(tr=>{if(tr){item.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
@@ -1032,7 +1082,7 @@ for(const el of document.querySelectorAll('.keep')){
 function rngShow(){$('sndOpV').textContent=Math.round(sndOp()*100)+'%'; $('sndThrV').textContent=$('sndThr').value;}
 rngShow(); showTx();
 if(Q.has('people')) $('peopleOnly').checked=true;
-new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();};
+new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now(); updateTracks(last,lastT);};
 requestAnimationFrame(draw);
 }
 </script></body></html>"""
