@@ -16,9 +16,13 @@ format as tools/record.py (-c 3), so its recordings can be replayed here too.
 Each recording gets a .json next to it with the exact sample and ADC rates.
 
 Geometry: mic angles are degrees counterclockwise in the plane of the mics, in
-channel order (A0, A1, A2). Default: the upper deck (cad/upper-deck/upper_deck.scad:
-MIC_R = 150 mm to the MEMS element, MIC_ANGLES = 90, 210, 330, all at the same
-height), so bearings are in the deck's frame: 0 deg = +x, 90 deg = the mic at
+channel order (A0, A1, A2). Default: the upper deck (cad/upper-deck/upper_deck.scad,
+MIC_ANGLES = 90, 210, 330, all at the same height), radius 150.2 mm to the centre
+of the MEMS element: on DFRobot's SEN0487 drawing it sits centred across the board,
+9.73 mm from the pin edge; the holders put the pin edge toward the axis with their
+centre on r = 146.55 mm, and the boards rest against the outer wall of the pocket
+(0.2 mm clearance), which puts the MEMS on r = 150.23 mm. Bearings are in the
+deck's frame: 0 deg = +x, 90 deg = the mic at
 90 deg, and the camera looks along -y = 270 deg. The CAD doesn't say which mic is
 wired to which input; the default assumes A0 = 90, A1 = 210, A2 = 330 deg. If a
 clap at the 210 deg mic shows up at 330 deg, the order is mirrored: use
@@ -882,8 +886,8 @@ def main():
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
     p.add_argument("--oversample", type=int, default=0,
                    help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")
-    p.add_argument("--radius", type=float, default=0.15,
-                   help="mic radius in m (default: upper deck, 0.15; old test rig: 0.07)")
+    p.add_argument("--radius", type=float, default=0.1502,
+                   help="mic radius in m (default: upper deck, 0.1502; old test rig: 0.07)")
     p.add_argument("--mics", type=parse_mics, default=[90.0, 210.0, 330.0],
                    help="mic angles in deg, CCW, order A0,A1,A2 (default: upper deck, "
                         "90,210,330; old test rig: 0,120,240)")

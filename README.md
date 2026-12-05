@@ -10,7 +10,7 @@
 **This is the script to use for mic / direction-finding tests from a laptop (Mac or Windows).** It already has the **new mic positions** of the upper deck built in. Don't use older copies, and don't pass `--radius` / `--mics` unless you're replaying an old test-rig recording.
 
 **Mic geometry (default since 2026-12-05):** from `cad/upper-deck/upper_deck.scad`.
-- The three SEN0487 mics sit on **r = 150 mm**, measured to the MEMS element, not the board.
+- The three SEN0487 mics sit on **r = 150.2 mm**, measured to the centre of the MEMS element. The MEMS is centred across each board, 9.73 mm from the pin edge (DFRobot's drawing), and the boards rest against the outer wall of their seats.
 - They're at **90°, 210° and 330°**, all at the same height.
 - Angles are counterclockwise seen from above:
   - **90° = the mic straight behind the camera**;
