@@ -18,3 +18,7 @@ jobs:
       - run: pip install numpy
       - name: 3D point map on sim_room recordings
         run: python tools/point_map_simtest.py
+      - name: Servo follower self-test (incl. turn requests)
+        run: python software/servo/follow_speaker.py --selftest
+      - name: Voice commands self-test
+        run: python software/voice/voice_commands.py --selftest
