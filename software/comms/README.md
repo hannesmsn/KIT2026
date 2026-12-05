@@ -51,9 +51,12 @@ The browser view draws where sounds come from on top of the video:
 - the **scope** beside the picture, covering all around the deck, with the picture's edges marked; in the demo view the picture shows only the bearing as an orange band (the full heatmap is a bench switch);
 - a short white pulse for each sound onset (clap, knock, a word's start); the bench lists them in degrees;
 - an **orange box** around the YOLO detection under the hottest part of the heatmap;
-- a **speech bubble** with Whisper's text on the person who is talking; with no speaker in view (sound from behind) the text appears under the readout instead.
+- **speech bubbles** with Whisper's text, each on the person who said it; when the newest sentence's speaker is not in view (sound from behind), its text appears under the readout instead.
   - The text comes from the deck mics only (transcriber input `tcp:5701`), not the laptop mic. Partial text is grey italics; the final text stays 6 s.
-  - The speaker is the person box that was last marked as the sound source. The page keeps following that box from frame to frame while they talk, since the heat dips between words. It drops them 6 s after their box was last hot, or as soon as their box is out of view for 1 s.
+  - Every person box gets a track id and is followed from frame to frame by box overlap. Each detection result notes which person is the hottest in the heatmap.
+  - A sentence belongs to the person with the most heat while it was spoken (the window comes from the event's `audio_s` and `infer_ms`). If nobody was hot then, it goes to the last person marked as the sound source in the past 6 s.
+  - When a second person talks, the first bubble stays on the first person and a new one opens on the second. Each person shows their newest sentence. Bubbles that would overlap are stacked.
+  - A bubble is hidden while its person is out of view for more than 1 s, and comes back if the same track is picked up again.
   - **Direction filter for Whisper** (switch: "Only the speaker's direction" in the bench; default on, `--speech-filter on|off`).
     - While a speaking person is in view, the receiver sends their bearing 5 times a second to `doa_live --speech-filter 5901`. The sector is their box width plus 10° on each side, at least ±15°, at any height up to 40°.
     - **A second source next to them** (another peak in the scope): if it lies inside the sector, the sector shrinks to half the way to it, at least ±5° (setting `min_cap`). If it is within 90°, its bearing goes along too, and each frequency band is then also weighed between the two: the speaker's sector has to fit it better than the other's. Simulated close pairs (20–40° apart, `software/whisper/separation_bench.py --sim`): the sector alone gains +0.3 dB SI-SDR, the narrower sector +0.5 dB, and weighing against the other talker +1.6 dB; pairs 45–120° apart go from +3.6 to +4.9 dB.
