@@ -1,149 +1,118 @@
-# Lower level: design brief
+# Lower level (power bank level, option 1 turntable)
 
-This is a brief for whoever designs the lower level of the option 1 turntable: the level under the
-[upper deck v2](../upper-deck/) that carries the power bank and sits on the servo and the lazy-Susan bearing. It
-says what the upper deck already fixes, what it was designed to expect, and what is still open. Nothing in this
-folder is modelled yet.
+The level under the [upper deck v2](../upper-deck/). It is screwed to the servo horn only, holds the power bank flat, and carries the upper deck on 4 legs. It is a flat skeleton of ribs, with as little plastic as
+the bank allows. It answers the design brief in [BRIEF.md](BRIEF.md).
 
-![Upper deck assembly](../upper-deck/out/preview_iso.png)
+![Assembly](out/preview_iso.png)
 
-## What the upper deck is
-
-A rib skeleton, 4 mm thick, flat underneath, with everything that senses or computes on top of it:
-
-- **Mics:** 3 mics on light posts at 90°, 210° and 330°, on a 150 mm radius, board tops 36 mm above the deck top.
-- **Camera:** on the rotation axis, lens 22 mm up, tilted up 8°.
-- **Raspberry Pi 4:** behind the camera, on 6 mm standoffs.
-- **Feather RP2350:** on the left, on 7 mm standoffs.
-- **Legs:** 4 holes for the lower level's legs.
-
-The deck turns with the servo. It does not hold the power bank, the servo or the bearing. Those are the lower
-level's job.
-
-## Directions and coordinates
-
-All numbers here use the upper deck's frame (mm):
-
-| Direction | Axis | What is there |
-|---|---|---|
-| Front | −y | Where the camera looks. Between the two front mics |
-| Back | +y | The A0 mic (90°), the Pi's GPIO edge |
-| Left | −x | The Feather, the A1 mic (210°, front left) |
-| Right | +x | The Pi's USB/Ethernet end, the A2 mic (330°, front right) |
-| Up | +z | z = 0 is the deck's underside, the deck top is z = 4 |
-
-The rotation axis is x = y = 0. Angles are counterclockwise from +x, seen from above. Front and back belong to the
-deck and turn with it.
-
-## The interface: must match
-
-These come from [`upper_deck.scad`](../upper-deck/upper_deck.scad) (`LEG_A`, `LEG_PEG_D`, `LEG_PEG_CLEAR`,
-`LEG_PAD_D`, `DECK_T`). If you need to change them, change them there, export again and run the clash check (see
-the upper deck's README).
-
-- **4 legs at (±46.75, ±46.75).** The deck has a Ø5.3 through hole at each, in a Ø12 pad.
-- **A Ø5 peg on top of each leg, at most 3.5 mm tall.** The deck is 4 mm thick, so the peg stays inside it. The
-  deck rests on the flat leg tops around the pegs; legs of Ø10 or more give it a full seat on the pads.
-- **Nothing is screwed.** The deck is held by gravity and the 4 pegs (0.3 mm clearance). That was enough on
-  option 1. If the deck lifts or rattles when the servo stops, a tighter peg (Ø5.1) or a drop of glue is the
-  intended fix, not screws.
-- **Flat underside.** Nothing on the deck reaches below z = 0, so the lower level may come right up to z = 0
-  anywhere. Under the deck's footprint (x −141.5 to 141.5, y −88.8 to 156.8) it must not go above z = 0, except
-  for the pegs.
-- **Any of the 4 ways round fits** the pegs. Pick the one that suits the bank's USB port (see below), and mark
-  the front on both levels.
-
-This is the same pattern as option 1's hub (`LEG_A`, `PEG_D`, `PEG_H`, `PEG_CLEAR` in
-[`rig.py`](../option1-turntable/rig.py)). The existing `hub.stl` already carries this deck unchanged; a new
-lower level only has to keep the 4 leg positions and the peg.
-
-## What the upper deck expects from the lower level
-
-### The power bank
-
-- **Size:** the team's bank measures 160 × 82 × 28 mm, by hand.
-- **Option 1's arrangement:** the bank lies flat between the 4 legs. The legs are 0.75 mm clear of it on each
-  side, so their inner faces guide it, and there is a 4 mm gap above it to the deck's underside. That makes the
-  legs 32 mm tall above whatever the bank lies on. The bank is longer than the leg square (93.5 mm between leg
-  centres), so it sticks out of the square along one axis and needs an end stop and a pin, as option 1 has.
-- **The cable to the Pi:** the bank powers the Pi through one USB-C cable. The Pi's USB-C socket is on top of the
-  deck at about (−21, 3), at the Pi's front edge, about 11–15 mm above the deck's underside. The deck is open
-  almost everywhere, so the cable can come up through any gap. Put the bank's port end where a short cable
-  reaches that socket; an angled USB-C plug helps.
-- **Swapping and charging:** it should be possible to take the bank out, or at least plug a charger in, without
-  lifting the deck off. In option 1 the bank slides out sideways between the legs after pulling a pin.
-
-### Rotation and power: nothing crosses the joint
-
-The servo can spin continuously (the team's `sts3215.py` has a `spin()` mode, up to 300°/s), so **no cable may
-run from the turning part to the fixed part**. Everything that turns powers and talks for itself:
-
-- the bank powers the Pi;
-- the Pi powers the Feather over USB, and the Feather powers the mics;
-- data leaves by Wi-Fi.
-
-The servo, its Waveshare bus adapter and the computer that drives it (the Jetson) stay on the fixed side. Keep
-the servo cable in the fixed base.
-
-### Load and balance
-
-| | Value (estimate) |
+| File | What |
 |---|---|
-| Upper deck with boards, mics, camera and wires | about 120 g (deck about 50 g in PLA) |
-| Its centre of mass | x ≈ −1, y ≈ +16 mm (toward the back, because of the Pi), about 10–15 mm above the deck's underside |
-| Moment of inertia | mostly the 3 mic posts at r ≈ 145 mm |
+| `lower_level.scad` | The part. Every dimension is a named constant at the top |
+| `out/stl/lower_level.stl` | Printable part |
+| `out/preview_*.png` | Assembly (iso and top, with the upper deck, bank and bearing) and the bare part |
+| `BRIEF.md` | The design brief: what the upper deck fixes and expects |
+| `../gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode` | Sliced for the Core One with the upper deck's settings |
 
-The bank, at a few hundred grams, outweighs this by far. With the bank centred on the axis, the whole turning
-part's centre of mass ends up about 5 mm behind the axis, which a lazy-Susan bearing does not mind. If you can
-put the bank a few mm toward the front (−y), it is exactly centred. The posts on 150 mm arms make the deck slow
-to start and stop, so the lower level should hold the deck firmly sideways (pegs snug, legs stiff).
+```
+openscad -o out/stl/lower_level.stl cad/lower-level/lower_level.scad
+openscad -o check.stl -D 'PART="check"' cad/lower-level/lower_level.scad    # clash check, see below
+openscad -o out/preview_iso.png -D 'PART="assembly"' --camera=330,-380,260,0,0,-5 --imgsize=1400,1000 --colorscheme=Tomorrow cad/lower-level/lower_level.scad
+```
 
-### Keep out of the camera's view and away from the mics
+The assembly imports `../upper-deck/out/stl/upper_deck.stl`, so export the deck first if it changed.
 
-- **The camera's view:** the lens is 26 mm above the deck's underside and looks forward. The bottom edge of its
-  view points 37° below the horizon, so it passes under the deck front at about y = −41 at z = 0, and at about
-  y = −84 at z = −32. Anything of the lower level in front of that line shows at the bottom of the picture.
-  That is cosmetic, but keep tall or wide parts behind it. The legs and an 82 mm bank between them are clear.
-- **The mics:** they are 40 mm above the deck's underside, on r = 150 mm. Keep the lower level below the deck and
-  inside about r = 120 mm, so nothing big sits right under or next to the mics. Hard flat surfaces near them
-  reflect sound.
+## Layout
 
-## Below the lower level: servo and bearing (option 1, reusable)
+Same frame as the upper deck: rotation axis at x = y = 0, z = 0 is the deck's underside (the leg tops), front is
+−y (where the camera looks). The whole part is below z = 0 apart from the pegs.
 
-Option 1 ([../option1-turntable/](../option1-turntable/)) already solves the drive:
+![Top view](out/preview_top.png)
 
-- **The drive:** a Feetech STS3215 standing in the base turns a hub through its metal horn. A 6" square
-  lazy-Susan bearing (152.4 mm, 7.9 mm thick) takes the weight. The hub rests on the horn and the bearing
-  together and is screwed to both.
-- **The horn joint:** the horn's 4 screws are on a 10 mm square, 3.4 mm holes, horn Ø20. This pattern is fit
-  tested ([../servo-horn-adapter/](../servo-horn-adapter/), "works perfectly"). Use it for whatever part
-  bolts onto the horn.
-- **Option 1's height stack:** hub top at 43.1 mm above the base floor, bank 43.1 to 71.1, upper deck underside
-  at 75.1. With this upper deck the mics would be at 115 mm and the lens at 101 mm above the base floor.
+| Part | Where | What |
+|---|---|---|
+| Floor | z −24 to −19 | An X of 8 mm spokes from a Ø32 disc on the horn out to the 4 legs, plus 2 rails (6 mm) under the bank's long edges and a bar under its port end. The bank lies on the rails, the spokes and the disc |
+| Power bank | 135 × 69 × 16 mm, centred on the axis, long side along x, z −19 to −3 | 3 mm under the deck. **Output port toward −x** (the Feather side). The Pi's USB-C socket is at about (−21, 3), so the cable runs about 50 mm across and 25 mm up |
+| Corner stops | The bank's 2 corners at −x | L-shaped, 10 mm tall. They stop the bank and guide it sideways, and leave the middle 49 mm of that end open for the plug and the charger |
+| Snap arms | Both long sides, at +x | 2 mm walls that flex outward. A 1.5 mm tooth (45° on both faces) snaps behind the bank's +x end |
+| Legs | (±46.75, ±46.75), on the spokes | Ø10, 24 mm tall, each with a Ø5.4 × 3.5 mm press-fit peg for the deck |
 
-The simplest lower level is option 1's hub as it is. A new one could be lighter, hold the bank differently or
-make it easier to swap, as long as the interface above stays.
+| | Option 1 hub | Lower level |
+|---|---|---|
+| Solid volume | 43 cm³ | 32 cm³ (23 g PLA as sliced) |
+| Size | 182 × 148 × 41 mm | 143 × 104 × 27.5 mm (pegs included) |
+| Bank | 160 × 82 × 28, end stop and a separate pin | 135 × 69 × 16, corner stops and snap arms, no loose parts |
+| Deck joint | Ø5 pegs, 0.3 mm clearance | Ø5.4 pegs, press fit and glue |
 
-## Printers
+## Interface to the upper deck: press fit and glue
 
-- **Core One:** 250 × 220 mm bed.
-- **Core One L:** 300 × 300 mm bed. The upper deck (283 × 246 mm) needs this one.
+- The deck has a Ø5.3 hole at each leg (`LEG_PEG_D + LEG_PEG_CLEAR` in `upper_deck.scad`). The pegs are 0.1 mm over
+  that (`PEG_D = 5.4`), the same rule as the fit-tested camera and board pegs. They are 3.5 mm tall, so they stay
+  inside the 4 mm deck, and have a 0.4 mm lead-in.
+- Put a drop of glue (CA or epoxy) in each deck hole and press the deck down until it sits on all 4 legs. The legs are
+  Ø10 under the deck's Ø12 pads: a full seat.
+- **Only one way round fits the bank:** the corner stops (port end) go under the Feather (−x). The part is
+  symmetric front to back, so the camera still looks along −y.
+- Too tight: `PEG_D = 5.35`; too loose: 5.5. Both pegs and holes print standing up, so they come out round.
+- Once glued, the deck stays on. That is fine: the bank goes in and out at +x, and the charger plugs in at −x,
+  without touching the deck.
 
-Print flat with no supports where you can. The team uses PLA; PETG for small pegs that must not snap.
+## Power bank
 
-## Open questions for the lower-level design
+- **In:** slide it in from +x, port end first, flat side down, until the teeth click behind it. The arms flex out
+  by 1.5 mm.
+- **Out:** unplug the cable, then pull it out toward +x. It takes a firm tug (estimate about 20 N with PLA). To make
+  it easier, push the two arm tips apart a little with your thumbs. They stick out 5.5 mm past the bank's end.
+- **Charging:** the port end is open between the corner stops, so a charger plugs in where the Pi's cable goes.
+- **Balance:** `BANK_Y = 0`. The Pi pulls the upper deck's centre of mass about 16 mm to the back, so the turning
+  part ends up about 4 to 5 mm behind the axis, which a lazy-Susan bearing does not mind. The side arms have to clear
+  the legs, so the bank can move at most 0.5 mm to the front here (an `assert` checks this).
 
-1. **The bank:** exact size, weight, and where its USB ports are (this decides the deck's orientation).
-2. **Bank holder:** keep option 1's hub with the end stop and pin, or a new holder?
-3. **Deck retention:** are pegs and gravity enough at the servo's start and stop accelerations, or does it need
-   a clip?
-4. **Charging:** reach the bank's charging port without taking anything apart?
-5. **Base and bearing:** option 1's base was left out of the last print set; is it still the plan?
+## Below: the servo horn
 
-## Files to read
+The floor's underside (z = −24) sits on the servo horn, and that is the only fixing. The centre is the fit-tested
+horn pattern from [../servo-horn-adapter/](../servo-horn-adapter/): 4 × Ø3.4 holes on a 10 mm square and a Ø7 centre
+hole for the horn screw. The holes are counterbored Ø6.5 × 2.5 from the top, so the screw heads sit under the bank.
+Use 4 × M3×6 (2.5 mm of plastic, 3.5 mm into the horn). The disc round them is Ø32 instead of the adapter's Ø20, to
+carry the spokes.
 
-- [../upper-deck/README.md](../upper-deck/README.md): the upper deck in full (layout, clash check, print,
-  wiring).
-- [../upper-deck/upper_deck.scad](../upper-deck/upper_deck.scad): the interface constants at the top.
-- [../option1-turntable/README.md](../option1-turntable/README.md) and
-  [rig.py](../option1-turntable/rig.py): the hub, bearing, servo and bank holder this level replaces or reuses.
+Nothing is screwed to the lazy-Susan bearing. Where the bearing sits under the legs, the level only rests on it.
+The base under the bearing (brief, question 5) is still open.
+
+Height stack on option 1's base: horn top 38.1 above the base floor, so the deck's underside is at 62.1, the lens at
+about 88 and the mics at about 102 mm (option 1: 75.1, 101, 115).
+
+## Print
+
+Underside on the bed, legs up, no supports, 143 × 104 mm: fits the Core One. **About 1 h:** the slicer says 59 min
+and 23 g with the upper deck's Core One settings (0.2 mm, 15 % infill), and that deck's 1 h 26 min slice took about
+1.5 h. With the Core One L 0.15 mm settings: 1 h 42 min.
+
+- PLA works. PETG is better for the snap arms and the pegs: they flex or get pressed, and PETG does not snap.
+- 0.2 mm layers, 3 walls, 15 % infill. Most ribs then print solid.
+- The arms stand free beside the rails, with a 0.6 mm gap. If the first layer fuses them to the rails, cut them free
+  with a knife: they must flex.
+- The only overhang is the underside of each tooth (1.5 mm).
+
+## Clash check
+
+`PART="check"` intersects the part with the spaces that must stay free:
+
+- the bank, seated and on its whole way out along +x (teeth left out: they flex), and the USB-C plug at the port end
+  (14 × 9 mm, 35 mm long);
+- everything above the deck's underside except the pegs;
+- the room each arm needs to flex outward.
+
+OpenSCAD must answer "Current top level object is empty." It does for this version. A test with the corner stops
+made too long (`-D STOP_LEN=31`, into the plug) does report a clash, so the check works.
+
+## Estimates to check on the real parts
+
+- **Bank:** 135 × 69 × 16 mm, 271 g, from the data sheet. Its vertical edges are taken as rounded with r = 4 mm
+  (previews only). If it is bigger, change `BANK_L`, `BANK_W`, `BANK_T`; `BANK_FIT` is 0.5 mm per side.
+- **Port:** centred on the 69 mm end. With a straight plug, the cable sticks out about 35 mm toward −x and then has to
+  come up through the deck; an angled plug is neater.
+- **Snap arms:** about 30 mm free length (from where they leave the spoke), 2 mm thick, 15 mm tall. With 1.5 mm
+  deflection that is about 0.5 % strain, fine for PLA and PETG. Too stiff: `ARM_T = 1.6` or `TOOTH = 1.2`. Too loose:
+  `TOOTH = 2`.
+- **Camera view:** the bottom edge of the camera's view crosses z = −19 at about y = −66. The level ends at y = −52,
+  so it stays out of the picture; the bearing under it may show at the bottom corners. That is only cosmetic.

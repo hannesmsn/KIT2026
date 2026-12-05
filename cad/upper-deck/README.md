@@ -63,11 +63,10 @@ picture, where the 120° lens distorts least.
 
 ## Interface to the lower level
 
-The lower level (power bank level) is not designed yet; its design brief is [../lower-level/](../lower-level/).
-The upper deck fixes only this:
+The lower level (power bank level) is in [../lower-level/](../lower-level/). The upper deck fixes only this:
 
-- **4 legs** at (±46.75, ±46.75) mm, each with a **Ø5 peg up to 3.5 mm tall** into the deck's Ø5.3 holes.
-  The deck rests on the leg tops (Ø12 pads).
+- **4 legs** at (±46.75, ±46.75) mm, each with a **peg up to 3.5 mm tall** into the deck's Ø5.3 holes.
+  The deck rests on the leg tops (Ø12 pads). The lower level's pegs are Ø5.4, a press fit, and glued in.
 - **Flat underside:** nothing hangs below the deck (z = 0). The deck is 4 mm thick.
 - **Cables:** the deck is open almost everywhere, so the bank's USB cable can come up anywhere. The Pi's USB-C
   socket is at the front edge, at about (−21, 3).
@@ -113,7 +112,8 @@ not fit the Core One. To print on the Core One, set `MIC_R` to 125 or less (abou
    needs one 45° fold to turn.
 3. Press the Pi and the Feather onto their pegs. Push on the board right next to each hole, not on the parts.
    To take a board off, lever it up a little at each corner in turn. Feather USB-C to a Pi USB-A port (+x end).
-4. Set the deck on the lower level's 4 pegs.
+4. Put a drop of glue in each leg hole and press the deck onto the lower level's 4 pegs, the Feather side over
+   the bank's port end (see [../lower-level/](../lower-level/)).
 
 The Pi's USB-C power plug points forward next to the camera, close to the edge of its view. An angled USB-C plug
 (down or sideways) keeps it out of the picture.
