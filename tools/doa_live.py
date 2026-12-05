@@ -16,9 +16,14 @@ format as tools/record.py (-c 3), so its recordings can be replayed here too.
 Each recording gets a .json next to it with the exact sample and ADC rates.
 
 Geometry: mic angles are degrees counterclockwise in the plane of the mics, in
-channel order (A0, A1, A2). Default: 0, 120, 240 on a 7 cm radius; 0 deg =
-towards A0. These are test-rig values: pass --radius / --mics for other rigs.
-If a clap at A1 shows up at A2, the order is mirrored: use --mics 0,240,120.
+channel order (A0, A1, A2). Default: the upper deck (cad/upper-deck/upper_deck.scad:
+MIC_R = 150 mm to the MEMS element, MIC_ANGLES = 90, 210, 330, all at the same
+height), so bearings are in the deck's frame: 0 deg = +x, 90 deg = the mic at
+90 deg, and the camera looks along -y = 270 deg. The CAD doesn't say which mic is
+wired to which input; the default assumes A0 = 90, A1 = 210, A2 = 330 deg. If a
+clap at the 210 deg mic shows up at 330 deg, the order is mirrored: use
+--mics 90,330,210. Old test rig (recordings/doa_claps_quiet_7cm.wav and other
+recordings before the upper deck): --radius 0.07 --mics 0,120,240.
 
 Method: the direction comes from the arrival-time differences between the mic
 pairs (TDOA), via SRP-PHAT: the cross-spectrum of each pair is compared with
@@ -34,9 +39,10 @@ Timing model, per channel:
   - Optional extra delay per channel (mic and amplifier differences), measured
     with tools/doa_compare.py --save-cal and loaded with --cal.
   - Near field: the model assumes a source --range m from the array centre
-    (default 1 m; 0 = far field). With a 7 cm radius the far-field model is off
-    by up to 1 deg at 1 m and 2 deg at 0.5 m; range itself is not measurable
-    from the wavefront at this size (see --selftest).
+    (default 1 m; 0 = far field). With the 15 cm radius the far-field model is
+    off by about 1-2 deg at 1 m and 2.5-4 deg at 0.5 m; the 1 m near-field model
+    stays within ~2 deg from 0.5 to 3 m. Sources closer than ~0.5 m (only a hand's
+    width outside the mics) give large errors (see --selftest).
 
 Detection: a sound counts when its level jumps (rise_db within 50 ms) above a
 tracked noise floor, so room echoes, which only decay, don't trigger it. The
@@ -876,9 +882,11 @@ def main():
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
     p.add_argument("--oversample", type=int, default=0,
                    help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")
-    p.add_argument("--radius", type=float, default=0.07, help="mic radius in m")
-    p.add_argument("--mics", type=parse_mics, default=[0.0, 120.0, 240.0],
-                   help="mic angles in deg, CCW, order A0,A1,A2")
+    p.add_argument("--radius", type=float, default=0.15,
+                   help="mic radius in m (default: upper deck, 0.15; old test rig: 0.07)")
+    p.add_argument("--mics", type=parse_mics, default=[90.0, 210.0, 330.0],
+                   help="mic angles in deg, CCW, order A0,A1,A2 (default: upper deck, "
+                        "90,210,330; old test rig: 0,120,240)")
     p.add_argument("--range", type=float, default=1.0,
                    help="assumed source distance in m for the near-field model (0 = far field)")
     p.add_argument("--cal", metavar="CAL.json", help="per-channel delays (tools/doa_compare.py --save-cal)")
