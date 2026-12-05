@@ -27,7 +27,7 @@ camera ─► Pi: rpicam-vid (hardware H.264) ─► camera_sender.py ══Wi-F
 
 With the Jetson on USB-C:
 
-- **Browser:** <http://192.168.55.1:8080/> shows the live view with YOLO boxes drawn over it, status lights (Pi camera, YOLO, mics, Whisper), a compass of where sounds come from, a list of what's detected, the last things said, and link stats. Switches under the video turn the heatmap, the 360° bar, the boxes and the speech bubbles on and off, and **People only** keeps just the person detections (boxes, list and the "♪ sound" source); the page remembers them, and `/?people` opens it in that mode. The view is 1280 px MJPEG, about 16 Mbit/s over USB. `/snapshot.jpg` gives a single frame, and `/stats.json` the numbers.
+- **Browser:** <http://192.168.55.1:8080/> shows the live view with YOLO boxes drawn over it, a status line in the header (camera, detector, mics, speech), one line saying where the loudest sound comes from ("Sound from the person (11° left)", "Sound from behind"), the transcript, the detections and, folded away, link stats. Checkboxes under the video turn the heatmap, the 360° strip, the boxes and the speech bubbles on and off, and **People only** keeps just the person detections (boxes, list and the sound source); the page remembers them, and `/?people` opens it in that mode. The view is 1280 px MJPEG, about 16 Mbit/s over USB. `/snapshot.jpg` gives a single frame, and `/stats.json` the numbers.
 - **Full quality, no re-encode:**
   ```
   ffplay -fflags nobuffer -flags low_delay -framedrop -f h264 tcp://192.168.55.1:8554
@@ -37,12 +37,12 @@ With the Jetson on USB-C:
 
 The browser view draws where sounds come from on top of the video:
 - a **heatmap**: a band at each sound's bearing;
-- a **360° bar** along the bottom, covering all around the deck, with the picture's span marked;
-- a dashed line with the bearing for each sound onset (clap, knock, a word's start);
-- an **orange, glowing box** around the YOLO detection under the hottest part of the heatmap, labelled "♪ sound" (also tagged in the detections list);
+- a **360° strip** under the picture (behind, left, front, right, behind), covering all around the deck, with the picture's edges marked;
+- a dashed line for each sound onset (clap, knock, a word's start);
+- a **thick white box** around the YOLO detection under the hottest part of the heatmap, labelled "– sound" (also in the detections list);
 - a **speech bubble** with Whisper's text on the person who is talking.
   - The text comes from the deck mics only (transcriber input `tcp:5701`), not the laptop mic. Partial text is grey italics; the final text stays 6 s.
-  - The speaker is the person box that was last marked "♪ sound". The page keeps following that box from frame to frame while they talk, since the heat dips between words. It drops them 6 s after their box was last hot, or as soon as their box is out of view for 1 s.
+  - The speaker is the person box that was last marked "sound source". The page keeps following that box from frame to frame while they talk, since the heat dips between words. It drops them 6 s after their box was last hot, or as soon as their box is out of view for 1 s.
   - The receiver relays the transcriber's events (`http://127.0.0.1:8081/events`) as `/speech` on its own port, because some browsers block a page from reading another port (`--speech-url`, `--speech-source`).
 
 **Where the data comes from:**
