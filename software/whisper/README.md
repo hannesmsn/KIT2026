@@ -232,6 +232,50 @@ Results (2026-12-05, whisper large-v3-turbo; the Jetson's VAD settings, 7 dB, 50
   - The map shows the second talker as a separate source only after 1–3 s at that spacing; the 3 s look-back covers most, but not all, of that.
   - When Whisper writes both talkers into one segment, that segment goes to one of them.
 
+### MVDR and frame length (2026-12-06)
+
+**Question:** the filter only turns bins down on one mic. Would cancelling the other talker with all three mics do better? The test is a mask-driven MVDR (`doa_live.PairMvdr`):
+- **Covariances:** the filter's two-talker mask picks the bins that clearly belong to each talker (mask > 0.8, < 0.2). From those, it keeps a running 3×3 spatial covariance per frequency for each talker (about 0.8 s).
+- **Weights:** Souden's MVDR. It needs no steering vector, so a wrong height or mic mismatch can't cancel the target. Diagonal loading is stronger below 500 Hz.
+- **Afterwards:** the mask goes on the MVDR's output too, at the pair floor.
+
+**Bench additions** (`separation_bench.py`):
+- **New methods:**
+  - `oracle_mvdr`: the best fixed linear 3-mic filter, from the separate recordings; the ceiling for any beamformer.
+  - `mask_mvdr`: `PairMvdr` driven by `pair_mask`'s mask.
+  - `filter_pair_live`, `filter_mvdr`: the live `SpatialFilter` with the two-talker settings (sharp 8, −30 dB), with the mask or with MVDR.
+- **New inputs and options:**
+  - `--tts DIR`: Windows' Zira/Hedda reading the prompts, placed in the simulated room.
+  - `--score-hp 300`: scores SI-SDR above 300 Hz only. TTS voices put 40–50% of their energy at 100–300 Hz, where wavelengths are over 1 m and no 26 cm array separates anything, so full-band SI-SDR measures almost only that band. Whisper's mel features lean on 300–4000 Hz.
+  - `--live k=v,...` / `--mvdr k=v,...`: settings for those methods.
+
+**Results** (TTS voices in the simulated room, 10 pairs = 20 cases each, median SI-SDR improvement above 300 Hz):
+
+| Method | 20–40° apart | 45–120° apart |
+|---|---|---|
+| Live filter, two-talker settings, nfft 1024 (now) | +2.6 dB | +3.7 dB |
+| Same with MVDR (`--speech-pair-base mvdr`) | +2.0 dB | +2.9 dB |
+| Live filter, nfft 4096 (`--speech-filter-nfft 4096`) | **+3.6 dB** | **+5.1 dB** |
+| Same with MVDR | +3.5 dB | +5.0 dB |
+| `pair_mask`, nfft 1024 | +2.6 dB | +3.5 dB |
+| `pair_mask`, nfft 4096, sharp 12 | +4.5 dB | +6.5 dB |
+| `mask_mvdr`, nfft 4096, sharp 12 | +4.3 dB | +6.4 dB |
+| `oracle_mvdr` (ceiling for any 3-mic linear filter) | +5.1 dB | +5.7 dB |
+| `oracle_irm` (ceiling for masks) | +10.8 dB | +10.5 dB |
+
+- **MVDR doesn't beat the mask.** At the same settings they are within 0.2 dB. Even the oracle MVDR gets only about +5 dB: in a reverberant room, three mics can't null one talker much deeper.
+- **The mask is the bottleneck.** With the ideal mask driving it, the same MVDR estimator gives +3 dB on its own and +7.8 dB with the mask afterwards (steady synthetic voices). With the phase mask it gives +0.5 dB on its own.
+- **Without a mask it fails.** MPDR steered from the bearing cancels the target (−0.9 to −2.7 dB). A null steered at the other bearing (LCMV) gains about 0 dB, because the room's reflections arrive from everywhere else.
+- **Longer frames help most.** 4096 samples (85 ms) instead of 1024 (21 ms) add 1–3 dB. With finer frequency resolution, more bins hold only one voice, and the narrowband model fits the room's reflections better. The cost is 64 ms more delay, which Whisper doesn't notice, and about twice the CPU (6% of a laptop core per stream; 8% with MVDR).
+- **Not yet known: what Whisper makes of it.** MVDR's output is linear and has no masking artifacts, so it may still transcribe better at equal SI-SDR.
+- **Next:** check both switches with Whisper on the Jetson, then set them in `kit2026-doa.service`:
+  ```
+  python software/whisper/two_talker_bench.py --tts DIR                          # as live
+  python software/whisper/two_talker_bench.py --tts DIR --nfft 4096
+  python software/whisper/two_talker_bench.py --tts DIR --nfft 4096 --pair-base mvdr
+  ```
+  The live filter at 4096 is still about 1 dB below `pair_mask` at 4096. A looser sector (`tol`) doesn't close the gap; its smoothing over frequency and time is the next suspect.
+
 **Still open:**
 - **Neural separation** on the GPU would go further than three mics 26 cm apart can: a 2-speaker model on the closest mic, its outputs assigned to the two bearings by direction. Candidates: SepFormer, Conv-TasNet, MossFormer2. The ideal mask above shows the room for it; real time next to Whisper and YOLO is the question.
 - **Real data:** two people recording with `record_prompts.py`, each alone from their seats; `separation_bench.py --sessions A B` then gives mixes with clean references.

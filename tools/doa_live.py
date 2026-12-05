@@ -644,6 +644,61 @@ class AudioTap(threading.Thread):
             print(f"audio tap: {peer} left", flush=True)
 
 
+class PairMvdr:
+    """Mask-driven MVDR for two talkers: cancels the other talker with all three mics instead
+    of only turning bins down on one mic.
+
+    Per frequency bin it keeps two running spatial covariances (3 x 3), one from the frames
+    the mask gives clearly to the target (mask > hi) and one from those clearly the other
+    talker's (mask < lo). The undecided bins (silence, aliasing) go into neither, as target
+    speech in the other's covariance makes MVDR cancel the target. Weights (Souden's MVDR,
+    no steering vector, so a wrong bearing, height or mic mismatch can't cancel the target):
+        w = (Phi_o + load I)^-1 Phi_t u_ref / trace((Phi_o + load I)^-1 Phi_t),   y = w^H x
+    load = `load` x the mean mic power of all frames (more, `load_low`, below `f_low`: there
+    the two talkers look almost alike to the array and cancelling one would mostly amplify
+    mic noise). Below `f_min`, and while a bin has seen fewer than `n_min` target frames,
+    it passes the reference mic. Covariances average over about `tau_s` (exponential).
+    With no other-talker frames yet the weights are a matched filter toward the target.
+    The caller resets it when a talker or the deck moves: the covariances belong to
+    where the two were."""
+
+    def __init__(self, freqs, hop_s, tau_s=0.8, hi=0.8, lo=0.2, load=0.01, load_low=0.1,
+                 f_low=500.0, f_min=200.0, n_min=5.0):
+        self.freqs = np.asarray(freqs, float)
+        self.a = float(np.exp(-hop_s / tau_s))
+        self.hi, self.lo, self.n_min = hi, lo, n_min
+        self.load = np.where(self.freqs < f_low, load_low, load).astype(np.float32)
+        self.bypass = self.freqs < f_min
+        self.eye = np.eye(3, dtype=np.complex64)
+        self.reset()
+
+    def reset(self):
+        B = len(self.freqs)
+        self.S = np.zeros((3, B, 3, 3), np.complex64)   # all frames, target, other
+        self.N = np.zeros((3, B), np.float32)
+
+    def process(self, X, m, ref):
+        """X: (F, 3, B) STFT frames of the three mics, m: (F, B) target mask in 0..1 (before
+        any floor), ref: the mic whose view of the target is kept. Returns (F, B)."""
+        a, out = self.a, np.empty((X.shape[0], X.shape[2]), np.complex64)
+        for k in range(X.shape[0]):
+            x = X[k].T                                                  # (B, 3)
+            xx = x[:, :, None] * x.conj()[:, None, :]                   # (B, 3, 3)
+            wts = np.stack([np.ones_like(m[k]), m[k] > self.hi, m[k] < self.lo]).astype(np.float32)
+            self.S = a * self.S + wts[:, :, None, None] * xx[None]
+            self.N = a * self.N + wts
+            phi = self.S / np.maximum(self.N, 1e-6)[:, :, None, None]
+            p_all = np.trace(phi[0], axis1=1, axis2=2).real / 3            # (B,) mean mic power
+            load = self.load * p_all + 1e-6 * p_all.mean() + 1e-20
+            num = np.linalg.solve(phi[2] + load[:, None, None] * self.eye, phi[1])
+            w = num[:, :, ref] / (np.trace(num, axis1=1, axis2=2)[:, None] + 1e-20)
+            y = np.einsum("bm,bm->b", w.conj(), x)
+            beta = np.clip(self.N[1] / self.n_min, 0, 1)
+            beta[self.bypass] = 0
+            out[k] = beta * y + (1 - beta) * x[:, ref]
+        return out
+
+
 class SpatialFilter:
     """Direction filter for the speech sent to Whisper: keeps what comes from a sector
     around the target bearing, turns everything else down.
@@ -671,12 +726,20 @@ class SpatialFilter:
     their directions fit almost equally; asking "which of the two fits better" doesn't
     (simulated close pairs, software/whisper/separation_bench.py --sim: +0.3 dB SI-SDR for
     the sector alone, about +2 dB with both).
+    pair_base="mvdr": while there is a second talker, the mask doesn't go on mic `ch` alone
+    but drives PairMvdr (all three mics, the other talker cancelled), and goes on its output
+    at `floor`. Reset whenever either bearing moves by more than `mvdr_move` deg (a talker
+    or the deck turned). Simulated close pairs: no better than the mask in SI-SDR (see
+    software/whisper/separation_bench.py); linear, so possibly kinder to Whisper.
+    nfft: 1024 (21 ms) by default. Longer frames separate two voices better in simulation
+    (4096: +4.5 instead of +2.6 dB above 300 Hz, 20-40 deg apart), at nfft samples' delay.
     With no target the output is mic `ch` alone through the same transform (same delay:
-    output sample i is input sample i, ready nfft samples = 21 ms later), so switching on
-    and off doesn't glitch."""
+    output sample i is input sample i, ready nfft samples = 21 ms later at 1024), so
+    switching on and off doesn't glitch."""
 
     def __init__(self, fs, adc_rate, radius, mic_deg, nfft=1024, fmax=8000.0, range_m=1.5,
-                 floor_db=-20.0, tol=0.6, ch=0, base="sum", pair_sharp=4.0):
+                 floor_db=-20.0, tol=0.6, ch=0, base="sum", pair_sharp=4.0, pair_base="mask",
+                 mvdr_kw=None, mvdr_move=8.0):
         self.N, self.H, self.ch, self.base = nfft, nfft // 2, ch, base
         self.win = np.sqrt(np.hanning(nfft + 1)[:-1]).astype(np.float32)   # periodic
         f = np.fft.rfftfreq(nfft, 1 / fs)
@@ -691,6 +754,8 @@ class SpatialFilter:
         self.floor = 10 ** (floor_db / 20)
         self.tol = tol
         self.pair_sharp = pair_sharp
+        self.mvdr = PairMvdr(f[self.kb], self.H / fs, **(mvdr_kw or {})) if pair_base == "mvdr" else None
+        self.mvdr_move = mvdr_move
         self.reset()
         self.last_mask = None
 
@@ -714,6 +779,9 @@ class SpatialFilter:
         self.beam_score = None
         self.sector = None
         self.osector = None
+        self.mvdr_at = None          # (target, other) bearings the MVDR's covariances belong to
+        if getattr(self, "mvdr", None) is not None:
+            self.mvdr.reset()
 
     def _sector(self, deg, half):
         return np.flatnonzero(np.abs((self.az_f - deg + 180) % 360 - 180) <= half)
@@ -737,6 +805,9 @@ class SpatialFilter:
         if target is None:
             Y = X[:, self.ch]
             self.mprev = self.last_mask = self.beam_score = None
+            if self.mvdr_at is not None:
+                self.mvdr.reset()
+                self.mvdr_at = None
         else:
             deg, half = target
             sel = self._sector(deg, half)
@@ -765,9 +836,23 @@ class SpatialFilter:
                 self.mprev = m[k]
                 self.beam_score = bs[k] if self.beam_score is None else 0.6 * self.beam_score + 0.4 * bs[k]
                 d[k] = sel[int(np.argmax(self.beam_score))]
+            pair = osel is not None and len(osel) and self.mvdr is not None
+            if pair:
+                at = self.mvdr_at
+                if at is None or max(abs((deg - at[0] + 180) % 360 - 180),
+                                     abs((other - at[1] + 180) % 360 - 180)) > self.mvdr_move:
+                    self.mvdr.reset()
+                    self.mvdr_at = (deg, other)
+                B = self.mvdr.process(X, m, self.ch)
+            elif self.mvdr_at is not None:
+                self.mvdr.reset()
+                self.mvdr_at = None
             m = self.floor + (1 - self.floor) * m
-            align = np.exp(-1j * self.w[None, None, :] * self.tau_f[d][:, :, None])  # (F, 3, B)
-            Y = ((X * align).mean(1) if self.base == "sum" else X[:, self.ch]) * m
+            if pair:
+                Y = B * m
+            else:
+                align = np.exp(-1j * self.w[None, None, :] * self.tau_f[d][:, :, None])  # (F, 3, B)
+                Y = ((X * align).mean(1) if self.base == "sum" else X[:, self.ch]) * m
             self.last_mask, self.last_beam = m, d
         full = np.zeros((len(Y), self.N // 2 + 1), np.complex64)
         full[:, self.kb] = Y
@@ -878,7 +963,9 @@ class SpeechSender(threading.Thread):
         self.control = control
         self.hit = None              # (time, bearing) of the last sound onset
         self.filt = SpatialFilter(st.rate, st.adc_rate, args.radius, args.mics, ch=self.ch,
-                                  floor_db=args.speech_filter_floor, base=args.speech_filter_base)
+                                  floor_db=args.speech_filter_floor, base=args.speech_filter_base,
+                                  nfft=getattr(args, "speech_filter_nfft", 1024),
+                                  pair_base=getattr(args, "speech_pair_base", "mask"))
         self.floor_db = args.speech_filter_floor
         # While there is a second talker (both streams running) both filters work harder:
         # each band is weighed more sharply between the two talkers and the rest is turned
@@ -1528,6 +1615,13 @@ def main():
     p.add_argument("--speech-pair-sharp", type=float, default=8.0,
                    help="how sharply each band is weighed between two talkers while both "
                         "streams run (SpatialFilter pair_sharp; default 8, else 4)")
+    p.add_argument("--speech-pair-base", choices=("mask", "mvdr"), default="mask",
+                   help="while there is a second talker: mask the closest mic (default) or let "
+                        "the mask drive an MVDR beamformer that cancels the other talker with all "
+                        "three mics (SpatialFilter pair_base, PairMvdr)")
+    p.add_argument("--speech-filter-nfft", type=int, default=1024,
+                   help="direction filter frame length in samples (default 1024 = 21 ms; 4096 "
+                        "separated two talkers better in simulation, at 85 ms delay)")
     p.add_argument("--speech-raw", action="store_true",
                    help="send plain s16le without timestamps and bearings (an older transcriber)")
     p.add_argument("--speech-filter", type=int, metavar="PORT",

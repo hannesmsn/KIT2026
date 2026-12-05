@@ -76,7 +76,7 @@ def closest_mic(deg, mics):
 
 
 def run_system(mix, fs, meta, talkers_deg, two, url, language, pair_sharp=8.0, floor_db=-30.0,
-               tol=0.6, snr_db=7.0, hang_ms=500):
+               tol=0.6, snr_db=7.0, hang_ms=500, nfft=1024, pair_base="mask"):
     """The live chain on mix (3, n), load() scale. Returns (finals kept, control log)."""
     mics, radius, adc = meta["mics"], meta.get("radius", D.MIC_RADIUS), meta.get("adc_rate")
     clock = [0.0]
@@ -114,7 +114,7 @@ def run_system(mix, fs, meta, talkers_deg, two, url, language, pair_sharp=8.0, f
     # as SpeechSender: -20 dB and pair_sharp 4 with one talker; floor_db and pair_sharp while
     # there is a second (both streams running)
     mk_f = lambda: D.SpatialFilter(fs, adc, radius, mics, floor_db=-20.0, base="mic", tol=tol,
-                                   pair_sharp=4.0)
+                                   pair_sharp=4.0, nfft=nfft, pair_base=pair_base)
     f1, f2 = mk_f(), mk_f()
 
     def mode(two_on):
@@ -311,6 +311,10 @@ def main():
     ap.add_argument("--floor-db", type=float, default=-30.0,
                     help="SpatialFilter floor while there are two talkers (live: -30; else -20)")
     ap.add_argument("--tol", type=float, default=0.6, help="SpatialFilter tol (live: 0.6)")
+    ap.add_argument("--nfft", type=int, default=1024,
+                    help="SpatialFilter frame length (doa_live --speech-filter-nfft; live: 1024)")
+    ap.add_argument("--pair-base", choices=("mask", "mvdr"), default="mask",
+                    help="SpatialFilter pair_base (doa_live --speech-pair-base; live: mask)")
     ap.add_argument("--snr-db", type=float, default=7.0, help="VAD threshold (the Jetson's setting: 7)")
     ap.add_argument("--hang-ms", type=int, default=500, help="VAD hang (the Jetson's setting: 500)")
     args = ap.parse_args()
@@ -335,7 +339,8 @@ def main():
             if name not in args.systems.split(","):
                 continue
             finals, log = run_system(mix, fs, meta, degs, two, args.asr, args.language,
-                                     args.pair_sharp, args.floor_db, args.tol, args.snr_db, args.hang_ms)
+                                     args.pair_sharp, args.floor_db, args.tol, args.snr_db, args.hang_ms,
+                                     args.nfft, args.pair_base)
             res, extra = score(finals, refs, degs)
             acc[kind][name].append((res, extra))
             row[name] = {"heard": [round(h, 2) for h, _ in res], "own": [round(o, 2) for _, o in res],

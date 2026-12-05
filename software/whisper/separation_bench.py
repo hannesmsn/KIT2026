@@ -69,14 +69,25 @@ import sim_room as SR             # noqa: E402
 import transcriber as T           # noqa: E402
 
 METHODS = ["closest", "filter_mic", "filter_cap", "filter_pair", "filter_strict", "pair_mask",
-           "oracle_irm"]
+           "filter_pair_live", "filter_mvdr", "mask_mvdr", "oracle_irm", "oracle_mvdr"]
 
 
 def wrap(a):
     return (a + 180) % 360 - 180
 
 
+SCORE_HP = 0.0      # --score-hp: score only above this frequency (Hz)
+
+
+def highpass(x, hz, fs=48000.0):
+    X = np.fft.rfft(x)
+    X[np.fft.rfftfreq(len(x), 1 / fs) < hz] = 0
+    return np.fft.irfft(X, len(x))
+
+
 def si_sdr(y, s):
+    if SCORE_HP > 0:
+        y, s = highpass(y, SCORE_HP), highpass(s, SCORE_HP)
     y, s = y - y.mean(), s - s.mean()
     a = np.dot(y, s) / max(np.dot(s, s), 1e-12)
     e = y - a * s
@@ -101,9 +112,10 @@ def istft(X, n, N=1024):
     return out[N:N + n]
 
 
-def pair_mask(x, fs, adc, mics, radius, deg_t, deg_o, ch, sharp=4.0, floor_db=-25.0, N=1024):
-    """Soft mask on mic ch: per bin, how much better bearing deg_t fits its three phase
-    differences than deg_o (best of elevations 0-40 deg each)."""
+def pair_soft(x, fs, adc, mics, radius, deg_t, deg_o, sharp=4.0, N=1024):
+    """The STFT (3, T, F) and the soft two-talker mask (T, F) in 0..1: per bin, how much
+    better bearing deg_t fits its three phase differences than deg_o (best of elevations
+    0-40 deg each)."""
     X = stft(x, N)                                                    # (3, T, F)
     f = np.fft.rfftfreq(N, 1 / fs)
     pos = np.c_[D.mic_positions(radius, mics), np.zeros(3)]
@@ -125,10 +137,47 @@ def pair_mask(x, fs, adc, mics, radius, deg_t, deg_o, ch, sharp=4.0, floor_db=-2
     d = fit(deg_t) - fit(deg_o)
     k = np.ones(5) / 5                                                 # smooth over frequency
     d = np.apply_along_axis(lambda r: np.convolve(r, k, "same"), 1, d)
-    m = 1 / (1 + np.exp(-sharp * d))
+    return X, 1 / (1 + np.exp(-sharp * d))
+
+
+def pair_mask(x, fs, adc, mics, radius, deg_t, deg_o, ch, sharp=4.0, floor_db=-25.0, N=1024):
+    """Soft two-talker mask (pair_soft) on mic ch."""
+    X, m = pair_soft(x, fs, adc, mics, radius, deg_t, deg_o, sharp, N)
     fl = 10 ** (floor_db / 20)
-    m = fl + (1 - fl) * m
-    return istft(X[ch] * m, x.shape[1], N)
+    return istft(X[ch] * (fl + (1 - fl) * m), x.shape[1], N)
+
+
+# filter_pair_live / filter_mvdr: the live filter with SpeechSender's two-talker settings
+# (--live k=v,...; nfft is --speech-filter-nfft)
+LIVE = {"floor_db": -30.0, "pair_sharp": 8.0, "nfft": 1024, "tol": 0.6}
+MVDR = {"sharp": 4.0, "post_db": -12.0, "N": 1024}   # mask_mvdr's settings (--mvdr k=v,...)
+MVDR_CORE = {}                                        # D.PairMvdr's (tau_s, hi, lo, load, ...)
+
+
+def mask_mvdr(x, fs, adc, mics, radius, deg_t, deg_o, ch):
+    """D.PairMvdr (the live filter's MVDR) driven by pair_soft's mask, then that mask
+    again, mildly (post_db), on its output."""
+    N = int(MVDR["N"])
+    X, m = pair_soft(x, fs, adc, mics, radius, deg_t, deg_o, MVDR["sharp"], N)
+    f = np.fft.rfftfreq(N, 1 / fs)
+    bf = D.PairMvdr(f, (N // 2) / fs, **MVDR_CORE)
+    Y = bf.process(X.transpose(1, 0, 2), m, ch)                       # (T, F)
+    fl = 10 ** (MVDR["post_db"] / 20)
+    return istft(Y * (fl + (1 - fl) * m), x.shape[1], N)
+
+
+def oracle_mvdr(s_t, s_o, ch, load=1e-3, N=2048):
+    """The best fixed linear 3-mic filter for this pair: Souden MVDR from each talker's own
+    recording, covariances over the whole take, no mask. Not achievable live; the ceiling
+    for mask_mvdr as oracle_irm is for masks."""
+    A, B = stft(s_t, N), stft(s_o, N)                                 # (3, T, F)
+    pt = np.einsum("itf,jtf->fij", A, A.conj()) / A.shape[1]
+    po = np.einsum("itf,jtf->fij", B, B.conj()) / B.shape[1]
+    lo = load * np.trace(pt + po, axis1=1, axis2=2).real / 3 + 1e-20
+    num = np.linalg.solve(po + lo[:, None, None] * np.eye(3), pt)
+    w = num[:, :, ch] / (np.trace(num, axis1=1, axis2=2)[:, None] + 1e-20)   # (F, 3)
+    Y = np.einsum("fm,mtf->tf", w.conj(), A + B)
+    return istft(Y, s_t.shape[1], N)
 
 
 def oracle_irm(s_t, s_o, ch, N=1024):
@@ -155,8 +204,17 @@ def separate(method, mix, s_t, s_o, fs, meta, mics, radius, deg_t, deg_o):
         return M.run_filter(mix, fs, meta, mics, radius, (deg_t, 20.0), "mic", -30.0, ch, 0.3), ch
     if method == "pair_mask":
         return pair_mask(mix, fs, meta.get("adc_rate"), mics, radius, deg_t, deg_o, ch), ch
+    if method == "mask_mvdr":
+        return mask_mvdr(mix, fs, meta.get("adc_rate"), mics, radius, deg_t, deg_o, ch), ch
+    if method in ("filter_pair_live", "filter_mvdr"):
+        half = min(20.0, max(5.0, abs(wrap(deg_t - deg_o)) / 2))
+        return M.run_filter(mix, fs, meta, mics, radius, (deg_t, half), "mic", LIVE["floor_db"], ch,
+                            LIVE["tol"], other=deg_o, pair_sharp=LIVE["pair_sharp"], nfft=int(LIVE["nfft"]),
+                            pair_base="mvdr" if method == "filter_mvdr" else "mask"), ch
     if method == "oracle_irm":
         return oracle_irm(s_t, s_o, ch), ch
+    if method == "oracle_mvdr":
+        return oracle_mvdr(s_t, s_o, ch), ch
     raise ValueError(method)
 
 
@@ -207,6 +265,33 @@ def utterances_sim(n, kinds, seconds, seed=0):
     return out, float(SR.FS), meta
 
 
+def utterances_tts(folder, n, seconds, seed=0):
+    """n takes of real (synthetic) speech: DIR/NN_zira.wav or NN_hedda.wav (48 kHz mono,
+    two_talker_bench.py's --tts files), voices alternating, placed in sim_room.py's room
+    like utterances_sim. Unlike --sim's steady pitches these move like a voice does."""
+    import wave
+    rng = np.random.default_rng(seed)
+    files = {who: sorted(glob.glob(os.path.join(folder, f"*_{who}.wav"))) for who in ("zira", "hedda")}
+    out = []
+    for k in range(n):
+        who = ("zira", "hedda")[k % 2]
+        parts = []
+        for path in rng.choice(files[who], 2, replace=False):
+            with wave.open(path) as w:
+                v = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float64)
+            v -= np.median(v)                     # SAPI's files carry a DC offset of ~500
+            nz = np.flatnonzero(np.abs(v) > 300)
+            parts += [v[nz[0]:nz[-1] + 1], np.zeros(int(0.3 * SR.FS))]
+        s = np.concatenate(parts)[:int(seconds * SR.FS)]
+        deg = float(rng.uniform(180, 360))
+        x, _ = SR.scene([(s, deg, 0.0, float(rng.uniform(1.2, 2.0)), float(rng.uniform(1.2, 1.6)))],
+                        len(s) / SR.FS, seed=seed * 1000 + k)
+        out.append({"x": (x / np.abs(x).max() * 0.3).astype(np.float32), "deg": deg,
+                    "who": f"tts{k}:{who}", "t0": None})
+    meta = {"rate": SR.FS, "adc_rate": SR.ADC_RATE, "mics": list(SR.MIC_DEG), "radius": SR.RADIUS}
+    return out, float(SR.FS), meta
+
+
 def pairs_of(utts, min_sep, n_max, seed=1, max_sep=180.0):
     rng = np.random.default_rng(seed)
     cand = [(a, b) for a, b in itertools.combinations(range(len(utts)), 2)
@@ -223,6 +308,8 @@ def main():
     ap.add_argument("--rows", help="utterance list for --room (compare_mics.py JSONL)")
     ap.add_argument("--sessions", nargs="+", help="record_prompts.py session folders")
     ap.add_argument("--sim", type=int, metavar="N", help="N simulated takes instead (sim_room.py)")
+    ap.add_argument("--tts", metavar="DIR", help="takes of TTS speech instead (utterances_tts), "
+                    "with --sim N giving their number")
     ap.add_argument("--sim-kinds", default="voice,voice_hi",
                     help=f"kinds for --sim, from {','.join(SR.KINDS)}")
     ap.add_argument("--pairs", type=int, default=30)
@@ -235,9 +322,27 @@ def main():
     ap.add_argument("--asr", help="whisper-server URL for word distances")
     ap.add_argument("--language", default="de")
     ap.add_argument("--out", help="write per-mix results here (JSONL)")
+    ap.add_argument("--mvdr", default="",
+                    help="mask_mvdr settings, k=v,...: sharp, post_db, N, and doa_live.PairMvdr's "
+                         "tau_s, hi, lo, load, load_low, f_low, f_min, n_min")
+    ap.add_argument("--live", default="", help="filter_pair_live / filter_mvdr settings, k=v,...: "
+                    "floor_db, pair_sharp, nfft, tol")
+    ap.add_argument("--score-hp", type=float, default=0.0, metavar="HZ",
+                    help="score SI-SDR only above HZ (e.g. 300: the band Whisper leans on; voices "
+                         "put much of their energy at 100-300 Hz, where no 26 cm array separates)")
     args = ap.parse_args()
+    global SCORE_HP
+    SCORE_HP = args.score_hp
+    for kv in filter(None, args.live.split(",")):
+        k, v = kv.split("=")
+        LIVE[k] = float(v)
+    for kv in filter(None, args.mvdr.split(",")):
+        k, v = kv.split("=")
+        (MVDR if k in MVDR else MVDR_CORE)[k] = float(v)
 
-    if args.sim:
+    if args.tts:
+        utts, fs, meta = utterances_tts(args.tts, args.sim or 20, args.seconds)
+    elif args.sim:
         utts, fs, meta = utterances_sim(args.sim, args.sim_kinds.split(","), args.seconds)
     elif args.sessions:
         utts, fs, meta = utterances_sessions(args.sessions, 2.0, 30.0)
