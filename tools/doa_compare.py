@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Compare direction-finding methods on a recording with known clap directions.
 
-  python compare_methods.py recordings/test3_quiet.npz \
-      --labels "13-19:0,27-34:120,40-46:240,52-58:60,64-70:180,74-80:300"
+  python3 tools/doa_compare.py recordings/doa_claps_quiet_7cm.wav \
+      --labels "3-9:0,17-24:120,30-36:240,42-48:60,54-60:180,64-70:300"
+
+The recording is a 3-channel WAV (tools/doa_live.py --record, or
+tools/record.py -c 3).
 
 --labels: time windows (s) and the true direction (deg, same frame as --mics)
 of the claps in them. Claps are found automatically (impulsive onsets).
@@ -35,6 +38,8 @@ import numpy as np
 
 import doa_live as d
 
+ADC_RATE = None   # conversions/s of all channels together, set from the WAV
+
 
 def bandpass(x, fs, lo=300.0, hi=7000.0):
     X = np.fft.rfft(x - x.mean(axis=1, keepdims=True), axis=1)
@@ -43,9 +48,14 @@ def bandpass(x, fs, lo=300.0, hi=7000.0):
     return np.fft.irfft(X, x.shape[1], axis=1)
 
 
-def find_onsets(y, fs, k=25.0, dead=0.4):
+def find_onsets(y, fs, k=30.0, dead=0.15, rearm=0.05):
+    """Impulsive onsets: envelope rises above k x the quiet level (20th
+    percentile). A new onset only counts after the envelope has stayed below a
+    third of the threshold for `rearm` s, so a clap's echo tail is not taken
+    for a new clap."""
     env = np.convolve(np.abs(y).max(0), np.ones(48) / 48, "same")
-    thr = k * np.median(env)
+    thr = k * np.percentile(env, 20)
+    quiet = np.convolve(env < thr / 3, np.ones(int(rearm * fs)), "same") >= int(rearm * fs) - 1
     ons, i, N = [], 0, y.shape[1]
     while i < N:
         j = int(np.argmax(env[i:] > thr))
@@ -53,6 +63,10 @@ def find_onsets(y, fs, k=25.0, dead=0.4):
             break
         ons.append(i + j)
         i += j + int(dead * fs)
+        q = np.flatnonzero(quiet[i:])
+        if not len(q):
+            break
+        i += int(q[0])
     return ons
 
 
@@ -84,7 +98,7 @@ def fit_direction(tdoa, pos):
 
 
 def pair_tdoas(seg, fs, phat=False):
-    rr = np.arange(3) / d.ADC_RATE
+    rr = np.arange(3) / ADC_RATE
     return np.array([xcorr_lag(seg[i], seg[j], fs, phat) / fs - (rr[i] - rr[j])
                      for i, j in d.PAIRS])
 
@@ -99,7 +113,7 @@ def onset_times(seg, fs, frac=0.3):
             a, b = env[k, idx - 1], env[k, idx]
             th = frac * env[k].max()
             idx = idx - 1 + (th - a) / (b - a + 1e-12)
-        t.append(idx / fs + k / d.ADC_RATE)
+        t.append(idx / fs + k / ADC_RATE)
     t = np.array(t)
     return np.array([t[i] - t[j] for i, j in d.PAIRS])
 
@@ -124,19 +138,20 @@ def calibrate(tdoas, truths):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("recording")
+    p.add_argument("recording", help="3-channel WAV")
     p.add_argument("--labels", required=True)
     p.add_argument("--radius", type=float, default=0.07)
     p.add_argument("--mics", type=d.parse_mics, default=[0.0, 120.0, 240.0])
-    p.add_argument("--onset-k", type=float, default=25.0,
-                   help="clap threshold, multiples of the median envelope")
+    p.add_argument("--onset-k", type=float, default=30.0,
+                   help="clap threshold, multiples of the quiet envelope level")
     args = p.parse_args()
 
-    z = np.load(args.recording)
-    raw = z["data"].T
-    x = raw.astype(float)
-    fs = float(z["fs"])
+    global ADC_RATE
+    x, fs = d.read_wav(args.recording)
+    x = x.astype(float)
+    ADC_RATE = fs * 3
     y = bandpass(x, fs)
+    lo, hi = x.min(axis=1, keepdims=True), x.max(axis=1, keepdims=True)
     labels = []
     for item in args.labels.split(","):
         span, ang = item.split(":")
@@ -152,9 +167,11 @@ def main():
     if not claps:
         sys.exit("no claps inside the labelled windows")
     pre = int(0.001 * fs)
-    clipped = sum(bool(((raw[:, o - pre:o + 480] <= 2) | (raw[:, o - pre:o + 480] >= 4093)).any())
-                  for o, _, _ in claps)
-    print(f"{len(claps)} claps in {len(labels)} groups ({clipped} with clipped samples)")
+    def is_clipped(o):   # flat tops: >= 3 samples at the channel's extreme value
+        w = x[:, o - pre:o + 480]
+        return bool((((w <= lo + 8) | (w >= hi - 8)).sum(axis=1) >= 3).any())
+    clipped = sum(is_clipped(o) for o, _, _ in claps)
+    print(f"{len(claps)} claps in {len(labels)} groups ({clipped} probably clipped)")
 
     pos = geometry(args.radius, args.mics)
     windows_ms = [5, 10, 20, 40]
@@ -170,7 +187,7 @@ def main():
         segs_x = [x[:, o - pre:o - pre + n] for o, _, _ in claps]
         nfft = 1 << int(np.ceil(np.log2(n)))
         for beta, name in ((1.0, "srp-phat"), (0.7, "srp-b0.7"), (0.0, "srp-xcorr")):
-            doa = d.Doa(args.radius, args.mics, nfft=nfft, beta=beta)
+            doa = d.Doa(args.radius, args.mics, fs=fs, nfft=nfft, beta=beta)
             est = []
             for s in segs_x:
                 fr = np.zeros((3, nfft))
