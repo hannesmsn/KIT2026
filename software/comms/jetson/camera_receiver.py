@@ -494,450 +494,433 @@ PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KIT2026 acoustic camera</title>
 <style>
- body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222;background:#fff}
- header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 24px;padding:10px 16px;border-bottom:1px solid #ddd}
- h1{margin:0;font-size:16px;font-weight:600}
- #status{margin-left:auto;color:#555}
- #status b{font-weight:500;color:#888} #status b.ok{color:#1a7f37} #status b.bad{color:#cf222e}
- main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px 28px;padding:16px;align-items:start}
- @media (max-width:1000px){main{grid-template-columns:minmax(0,1fr)}}
- #stage{position:relative;background:#000;display:flex;justify-content:center;line-height:0}
- #frame{max-width:100%}
- #wrap{position:relative}
- #wrap img{display:block;max-width:100%;max-height:calc(100vh - 190px);min-height:200px;width:auto;height:auto;aspect-ratio:4/3;color:transparent}
- #ov{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
- #tape{display:block;width:100%;height:34px}
- #tape.off{display:none}
- #wait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;line-height:1.4;color:#aaa;text-align:center;padding:16px}
- .opts{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}
- .opts label{display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
- .opts input{margin:0}
- #where{margin:8px 0 2px;font-size:16px}
- .hint{margin:0;color:#777;font-size:13px}
- h2{margin:0 0 6px;font-size:14px;font-weight:600}
- h2 small{font-weight:400;color:#777;margin-left:6px}
- aside section{margin-bottom:22px}
- ul{list-style:none;margin:0;padding:0}
- aside li{display:flex;gap:10px;padding:4px 0;border-bottom:1px solid #eee}
- aside li .r{margin-left:auto;color:#777;font-variant-numeric:tabular-nums}
- #log time{flex:none;color:#888;font-variant-numeric:tabular-nums}
- #log .partial{color:#888;font-style:italic}
- .none{color:#888}
- summary{cursor:pointer;font-weight:600}
- table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:tabular-nums}
- td{padding:3px 0;border-bottom:1px solid #eee} td:last-child{text-align:right}
- .dev{color:#666;font-size:13px} .dev p{margin:8px 0}
- code{font:12px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
- h2 small.ok{color:#1a7f37} h2 small.bad{color:#cf222e}
- .lang{float:right;display:inline-flex}
- .lang button{border:1px solid #ccc;background:#fff;color:#555;padding:0 8px;font:12px/1.6 system-ui,sans-serif;cursor:pointer}
- .lang button+button{border-left:0}
- .lang button.on{background:#222;color:#fff;border-color:#222}
- label.sw{display:flex;gap:6px;align-items:center;cursor:pointer;user-select:none}
- .state{margin:2px 0 8px;color:#777;font-size:13px}
- .empty{color:#888}
- .note{margin:6px 0 0;color:#777;font-size:13px}
- /* bottom: raw Whisper output, settings */
- .bottom{padding:0 16px 40px;display:grid;gap:28px}
- .rawbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px 18px;margin:6px 0 8px}
- .rawbar label{display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
- .rawbar input{margin:0}
- .vad{margin-left:auto;display:flex;align-items:center;gap:8px;color:#777;font-size:13px;font-variant-numeric:tabular-nums}
- .vadm{position:relative;width:160px;height:8px;background:#eee;overflow:hidden}
- .vadm i{position:absolute;left:0;top:0;bottom:0;width:0;background:#1a7f37;transition:width .15s}
- .vadm.on i{background:#cf222e}
- .vadm s{position:absolute;top:0;bottom:0;width:2px;background:#222}
- #raw{max-height:440px;overflow:auto;font-size:13.5px;border-top:1px solid #ddd}
- #raw li{display:grid;grid-template-columns:72px 54px 74px minmax(0,1fr);gap:2px 10px;padding:5px 2px;border-bottom:1px solid #eee}
- #raw time,#raw .src{color:#888;font-size:12px;font-variant-numeric:tabular-nums}
- #raw .kind{font-size:12px;color:#777}
- #raw .k-final .kind{color:#1a7f37}
- #raw .k-final.none .kind{color:#cf222e}
- #raw .k-vad_drop .kind,#raw .k-error .kind{color:#9a6700}
- #raw .k-partial{color:#888}
- #raw .seg{margin-right:6px} #raw .seg small{color:#888;font-size:11px;margin-left:4px;font-variant-numeric:tabular-nums}
- #raw .seg.drop{text-decoration:line-through} #raw .seg.drop small{text-decoration:none;display:inline-block;color:#cf222e}
- #raw .meta{grid-column:4;color:#888;font-size:12px;font-variant-numeric:tabular-nums}
- #raw .why{color:#9a6700}
- #sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px 28px}
- .sgrp h3{margin:0 0 4px;font-size:13px;font-weight:600}
- .set{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:2px 10px;align-items:center;padding:5px 0;border-bottom:1px solid #eee}
- .set label{font-size:13px} .set.changed label:after{content:" (changed)";color:#9a6700;font-size:11px}
- .set p{grid-column:1/3;margin:0;color:#888;font-size:12px;line-height:1.35}
+ :root{--bg:#18191c;--panel:#1e1f23;--line:#2e3036;--ink:#e9e9ea;--mut:#8a8f98;--or:#ff7a1a;--red:#ff5a4f;--ok:#3ecf8e;
+  --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;color-scheme:dark}
+ *{box-sizing:border-box;min-width:0}
+ html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+ button{font:inherit;color:inherit}
+ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--or);outline-offset:2px}
+ header{display:flex;align-items:center;gap:8px 22px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+ h1{margin:0;font-size:14px;font-weight:600}
+ h1 span{color:var(--mut);font-weight:400;margin-left:6px}
+ .leds{display:flex;gap:4px 16px;flex-wrap:wrap;margin:0 0 0 auto;padding:0;list-style:none;font:12px var(--mono);color:var(--mut)}
+ .led{display:flex;align-items:center;gap:6px;white-space:nowrap}
+ .led i{width:6px;height:6px;background:#4a4d55}
+ .led b{font-weight:400}
+ .led.ok{color:var(--ink)} .led.ok i{background:var(--ok)}
+ .led.bad{color:var(--red)} .led.bad i{background:var(--red)}
+ #benchBtn{font-size:13px;color:var(--mut);background:none;border:1px solid var(--line);padding:5px 12px;cursor:pointer}
+ #benchBtn:hover{color:var(--ink)}
+ #benchBtn[aria-pressed=true]{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+ main{display:grid;grid-template-columns:minmax(0,1fr) 330px;grid-template-areas:"video inst";gap:16px 20px;padding:16px;align-items:start}
+ #stage{grid-area:video;position:relative;display:flex;justify-content:center;line-height:0}
+ #wrap{position:relative;background:#000}
+ #wrap img{display:block;max-width:100%;max-height:calc(100vh - 84px);min-height:180px;width:auto;height:auto;aspect-ratio:4/3;color:transparent}
+ #ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+ #wait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mut);font:13px/1.4 var(--mono)}
+ #wait[hidden]{display:none}
+ #inst{grid-area:inst;display:flex;flex-direction:column;gap:16px}
+ #scope{display:block;width:100%;aspect-ratio:1}
+ .rd{border-top:1px solid var(--line);padding-top:14px}
+ #rdName{display:block;font-size:26px;font-weight:600;line-height:1.15}
+ #rdDir{display:block;font:500 22px/1.3 var(--mono);color:var(--or);white-space:nowrap}
+ #rdDir:empty{display:none}
+ #sub{margin:10px 0 0;font-size:16px;line-height:1.35}
+ #sub small{display:block;font:12px var(--mono);color:var(--mut)}
+ #sub[hidden]{display:none}
+ .act{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px}
+ .sw{display:inline-flex;align-items:center;gap:10px;height:40px;padding:0 14px 0 10px;background:none;border:1px solid var(--line);font-weight:500;cursor:pointer}
+ .sw:hover{border-color:var(--mut)}
+ .sw .k{width:28px;height:16px;border:1px solid var(--mut);position:relative;flex:none}
+ .sw .k:after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;background:var(--mut);transition:left .15s}
+ .sw[aria-checked=true]{border-color:var(--or)}
+ .sw[aria-checked=true] .k{border-color:var(--or);background:var(--or)}
+ .sw[aria-checked=true] .k:after{left:14px;background:var(--bg)}
+ #folState{font:12px var(--mono);color:var(--mut)} #folState.bad{color:var(--red)}
+ .lang{display:inline-flex;border:1px solid var(--line);margin-left:auto}
+ .lang button{font:500 13px var(--mono);background:none;border:0;color:var(--mut);padding:0 12px;height:38px;cursor:pointer}
+ .lang button.on{background:var(--ink);color:var(--bg)}
+ /* bench */
+ #panel{display:none}
+ body.bench main{grid-template-columns:minmax(0,1fr) minmax(380px,560px);grid-template-rows:auto 1fr;grid-template-areas:"video panel" "inst panel"}
+ body.bench #panel{display:block;grid-area:panel;max-height:calc(100vh - 84px);overflow:auto;border-left:1px solid var(--line);padding-left:20px}
+ body.bench #wrap img{max-height:56vh}
+ body.bench #inst{display:grid;grid-template-columns:240px minmax(0,1fr);align-items:start}
+ body.bench #scope{grid-row:1/3}
+ body.bench .rd,body.bench .act{border:0;padding:0}
+ #panel section{padding:14px 0;border-bottom:1px solid var(--line)}
+ #panel section:first-child{padding-top:0}
+ h2{margin:0 0 8px;font-size:13px;font-weight:600;display:flex;align-items:baseline;gap:10px}
+ h2 small{font:12px var(--mono);color:var(--mut);font-weight:400;margin-left:auto}
+ .chips{display:flex;flex-wrap:wrap;gap:6px}
+ .chips label{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1px solid var(--line);cursor:pointer;user-select:none;color:var(--mut)}
+ .chips input{appearance:none;-webkit-appearance:none;width:10px;height:10px;margin:0;border:1px solid var(--mut)}
+ .chips input:checked{background:var(--ink);border-color:var(--ink)}
+ .chips label:has(input:checked){color:var(--ink);border-color:var(--mut)}
+ .state{margin:6px 0 0;font:12px/1.4 var(--mono);color:var(--mut)}
+ table{border-collapse:collapse;width:100%;font:12px var(--mono)}
+ td{padding:3px 0;border-bottom:1px solid var(--line);color:var(--mut)} td:last-child{text-align:right;color:var(--ink)}
+ #onsets{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px;font:12px var(--mono);color:var(--mut)}
+ #onsets b{color:var(--ink);font-weight:500}
+ .rawbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+ .vad{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;margin:0 0 10px;font:12px var(--mono);color:var(--mut)}
+ .vadm{position:relative;height:8px;background:#2a2c31;overflow:hidden}
+ .vadm i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--mut);transition:width .15s}
+ .vadm.on i{background:var(--or)}
+ .vadm s{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink)}
+ #raw{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto;font-size:13px}
+ #raw li{display:grid;grid-template-columns:62px 44px 62px minmax(0,1fr);gap:2px 8px;padding:5px 0;border-bottom:1px solid var(--line)}
+ #raw time,#raw .src,#raw .kind,#raw .meta{font:11.5px var(--mono);color:var(--mut)}
+ #raw .k-final .kind{color:var(--ok)} #raw .k-final.none .kind{color:var(--red)}
+ #raw .k-vad_drop .kind{color:var(--or)} #raw .k-partial{color:var(--mut)}
+ #raw .seg small{font:11px var(--mono);color:var(--mut);margin-left:4px}
+ #raw .seg.drop{text-decoration:line-through;color:var(--mut)} #raw .seg.drop small{text-decoration:none;display:inline-block;color:var(--red)}
+ #raw .meta{grid-column:4} #raw .why{color:var(--or)} #raw .empty{display:block;color:var(--mut)}
+ #sets{display:grid;gap:14px}
+ .sgrp h3{margin:0 0 2px;font-size:12px;font-weight:600;color:var(--mut)}
+ .set{display:grid;grid-template-columns:minmax(0,1fr) 170px;gap:2px 10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)}
+ .set label{font-size:13px} .set.changed label:after{content:" \2022";color:var(--or)}
+ .set p{grid-column:1/3;margin:0;color:var(--mut);font-size:12px;line-height:1.35}
  .set .ctl{display:flex;gap:6px;align-items:center}
- .set input[type=range]{flex:1;min-width:0}
- .set input[type=number],.set input[type=text],.set select{width:100%;box-sizing:border-box;font:inherit;font-size:13px}
- .set input[type=number]{width:64px;flex:none;font-variant-numeric:tabular-nums}
- .setbar{display:flex;align-items:center;gap:12px;margin-top:10px}
- .setbar .note{margin:0}
+ .set input[type=range]{flex:1;min-width:0;accent-color:var(--or)}
+ .set input[type=number],.set input[type=text],.set select{width:100%;font:12px var(--mono);background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:3px 5px}
+ .set input[type=number]{width:62px;flex:none}
+ .setbar{display:flex;align-items:center;gap:12px;margin-top:10px;font:12px var(--mono);color:var(--mut)}
+ .setbar button{background:none;border:1px solid var(--line);padding:5px 10px;cursor:pointer}
+ @media (max-width:900px){
+  main{grid-template-columns:minmax(0,1fr);grid-template-areas:"video" "inst"}
+  #inst,body.bench #inst{display:grid;grid-template-columns:minmax(0,42%) minmax(0,1fr);align-items:start;gap:12px 16px}
+  #scope{grid-row:1/3} .rd,.act{border:0;padding:0}
+  body.bench main{grid-template-columns:minmax(0,1fr);grid-template-areas:"video" "inst" "panel"}
+  body.bench #panel{max-height:none;border:0;padding:0}
+  .leds{margin-left:0;order:3;width:100%}
+  #benchBtn{margin-left:auto}}
 </style></head><body>
 <header>
- <h1>KIT2026 acoustic camera</h1>
- <span id="status">Camera <b id="sPi">waiting</b> &middot; Detector <b id="sDet">waiting</b> &middot; Mics <b id="sMic">waiting</b> &middot; Speech <b id="sWsp">waiting</b> &middot; Servo <b id="sFol">waiting</b></span>
+ <h1>KIT2026<span>acoustic camera</span></h1>
+ <ul class="leds">
+  <li class="led" id="lCam"><i></i>CAM <b></b></li><li class="led" id="lDet"><i></i>DET <b></b></li>
+  <li class="led" id="lMic"><i></i>MIC <b></b></li><li class="led" id="lAsr"><i></i>ASR <b></b></li>
+  <li class="led" id="lSrv"><i></i>SRV <b></b></li>
+ </ul>
+ <button id="benchBtn" aria-pressed="false" title="Debug and tuning (key D)">Bench</button>
 </header>
 <main>
- <section>
-  <div id="stage"><div id="frame">
-   <div id="wrap"><img id="img" src="/stream.mjpg" width="1280" height="960" alt=""><canvas id="ov"></canvas></div>
-   <canvas id="tape"></canvas>
-  </div><div id="wait">Waiting for the Pi camera (it connects to port 5600)</div></div>
-  <div class="opts">
-   <label><input type="checkbox" id="showHeat" checked>Heatmap</label>
-   <label><input type="checkbox" id="showRing" checked>360&deg; strip</label>
+ <div id="stage"><div id="wrap"><img id="img" src="/stream.mjpg" width="1280" height="960" alt=""><canvas id="ov"></canvas></div>
+  <div id="wait">No picture from the Pi camera</div></div>
+ <div id="inst">
+  <canvas id="scope"></canvas>
+  <div class="rd"><span id="rdName">No mics</span><span id="rdDir"></span>
+   <p id="sub" hidden><small id="subDir"></small><span id="subTxt"></span></p></div>
+  <div class="act">
+   <button class="sw" id="follow" role="switch" aria-checked="false"><span class="k"></span>Follow speaker</button>
+   <span id="folState"></span>
+   <span class="lang" title="Language Whisper listens for"><button data-lang="de">DE</button><button data-lang="en">EN</button></span>
+  </div>
+ </div>
+ <div id="panel">
+  <section><h2>View</h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
    <label><input type="checkbox" id="peopleOnly">People only</label>
-   <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
-  </div>
-  <p id="where">Mics not connected</p>
-  <p class="hint">Bright = loud. The strip under the picture covers all directions around the rig, with the camera's view in the middle between the two lines.</p>
- </section>
- <aside>
-  <section><h2>Transcript<span class="lang" title="Language Whisper listens for (no detection)"><button data-lang="de">DE</button><button data-lang="en">EN</button></span></h2>
-   <label class="sw"><input type="checkbox" id="speechFilter">Only the speaker's direction</label>
-   <p class="state" id="sfState">-</p>
-   <ul id="log"><li class="none">Nothing yet</li></ul></section>
-  <section><h2>Turn to the speaker<small id="folTag"></small></h2>
-   <label class="sw"><input type="checkbox" id="follow">Turn the camera to whoever is talking</label>
-   <p class="state" id="folState">-</p>
-   <p class="note">Or to the middle of several speakers. Green on the 360&deg; strip: the speakers, and the triangle where the camera is heading.</p></section>
-  <section><h2><span id="detTitle">Detections</span><small id="detN"></small></h2><ul id="dets"><li class="none">Waiting for the detector</li></ul></section>
-  <section><details><summary>Stats</summary>
-   <table id="t"></table>
-   <div class="dev">
-    <p>Full-quality H.264: <code id="ff">ffplay -fflags nobuffer -flags low_delay -framedrop -f h264 tcp://HOST:8554</code></p>
-    <p>Event streams <code>/detections</code>, <code>/sound</code>, <code>/speech</code>; latest values <code>/detections.json</code>, <code>/sound.json</code>, <code>/stats.json</code>; one frame <code>/snapshot.jpg</code>.</p>
-    <p>The mics lie in one plane, so they hear a sound's height only faintly; the heatmap's height is estimated from that, taking every sound to be above the mics.</p>
-   </div>
-  </details></section>
- </aside>
+   <label><input type="checkbox" id="showSpeech" checked>Speech</label>
+   <label><input type="checkbox" id="showHeat">Heatmap</label></div></section>
+  <section><h2>Onsets<small>+ = right of the camera</small></h2><ul id="onsets"><li>none yet</li></ul></section>
+  <section><h2>Servo<small id="folTag"></small></h2><p class="state" id="folDetail">-</p></section>
+  <section><h2>Speech filter</h2><div class="chips"><label><input type="checkbox" id="speechFilter">Only the speaker's direction</label></div>
+   <p class="state" id="sfState">-</p></section>
+  <section><h2>Whisper<small id="rawTag"></small></h2>
+   <div class="vad"><span class="vadm" id="vadM"><i id="vadLvl"></i><s id="vadThr"></s></span><span id="vadTxt">-</span></div>
+   <div class="rawbar chips">
+    <label><input type="checkbox" id="rawRejected" checked>Rejected</label>
+    <label><input type="checkbox" id="rawPartials">Partials</label>
+    <label><input type="checkbox" id="rawLaptop">Laptop mic</label></div>
+   <ul id="raw"><li class="empty">Waiting for Whisper</li></ul></section>
+  <section><h2>Settings<small id="setTag"></small></h2><div id="sets"><div class="state">Loading</div></div>
+   <div class="setbar"><button id="setReset">Reset all</button><span id="setNote"></span></div></section>
+  <section><h2>Stats</h2><table id="t"></table></section>
+ </div>
 </main>
-<div class="bottom">
- <section>
-  <h2>Whisper raw output<small id="rawTag"></small></h2>
-  <div class="rawbar">
-   <label><input type="checkbox" id="rawRejected" checked>Rejected &amp; VAD drops</label>
-   <label><input type="checkbox" id="rawPartials">Partials</label>
-   <label><input type="checkbox" id="rawLaptop">Laptop mic</label>
-   <span class="vad"><span>VAD</span><span class="vadm" id="vadM"><i id="vadLvl"></i><s id="vadThr"></s></span><span id="vadTxt">-</span></span>
-  </div>
-  <ul id="raw"><li class="empty">Waiting for Whisper</li></ul>
-  <p class="note">Every Whisper run in order, oldest at the top: what it returned, struck through when it was rejected (and why), with its confidence (avg logprob, 0 = sure) / no-speech probability per segment. "vad drop": too little speech, never sent to Whisper. If someone talks and nothing appears, the VAD meter didn't cross the black threshold line.</p>
- </section>
- <section>
-  <h2>Settings<small id="setTag"></small></h2>
-  <div id="sets"><div class="empty">Loading</div></div>
-  <div class="setbar"><button id="setReset">Reset all to defaults</button><span class="note" id="setNote"></span></div>
- </section>
-</div>
 <script>
+{
 const $=id=>document.getElementById(id);
-const ff=$('ff'); ff.textContent=ff.textContent.replace('HOST',location.hostname);
-const setStat=(id,state,word)=>{const el=$(id); el.className=state==null?'':state?'ok':'bad';
-  el.textContent=word||(state==null?'waiting':state?'ok':'off');};
-const FONT='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+const FONT='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif', MONO='ui-monospace,"Cascadia Mono",Consolas,monospace';
+const OR='#ff7a1a', INK='#e9e9ea', MUT='#8a8f98', LINE='#2e3036', BG='#18191c';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const led=(id,state,text)=>{const el=$(id); el.className='led'+(state==null?'':state?' ok':' bad'); el.querySelector('b').textContent=text??'';};
+// ---- demo / bench: button, key D, ?bench
+const bench=()=>document.body.classList.contains('bench');
+function setBench(on){document.body.classList.toggle('bench',on); $('benchBtn').setAttribute('aria-pressed',on);
+  const q=new URLSearchParams(location.search); on?q.set('bench',''):q.delete('bench');
+  history.replaceState(null,'',location.pathname+(q.toString()?'?'+q.toString().replace(/=(&|$)/g,'$1'):''));}
+$('benchBtn').onclick=()=>setBench(!bench());
+addEventListener('keydown',e=>{if((e.key==='d'||e.key==='D')&&!/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) setBench(!bench());});
+const Q=new URLSearchParams(location.search);
+if(Q.has('bench')||location.pathname==='/debug') setBench(true);
 // ---- link stats
 const rows=[["Pi connected","pi_connected"],["Resolution","res"],["Receive fps","receive_fps"],["Receive Mbit/s","receive_mbps"],
-["Capture &rarr; Jetson ms","capture_to_jetson_ms"],["Wi-Fi RTT ms","rtt_ms"],["Detector","detector"],
-["Detections / s","detect_fps"],["Inference ms (GPU)","infer_ms"],["Lost in transit","frames_lost_in_transit"],
-["Pi dropped (slow link)","pi_status.dropped"],["Pi CPU &deg;C","pi_status.cpu_temp_c"],["Pi power flags","pi_status.throttled"],
+["Capture → Jetson ms","capture_to_jetson_ms"],["Wi-Fi RTT ms","rtt_ms"],["Detector","detector"],
+["Detections / s","detect_fps"],["Inference ms","infer_ms"],["Lost in transit","frames_lost_in_transit"],
+["Pi dropped","pi_status.dropped"],["Pi CPU °C","pi_status.cpu_temp_c"],["Pi power flags","pi_status.throttled"],
 ["H.264 viewers","h264_viewers"],["Sound delay ms","sound_lag_ms"]];
 const get=(o,p)=>p.split('.').reduce((a,k)=>a==null?a:a[k],o);
-let piOn=false, lastSpeechT=-1e9;
+let piOn=false;
 async function tick(){try{const s=await (await fetch('/stats.json')).json();
- const set=(s.pi_status||{}).settings||{};s.res=set.width?set.width+'&times;'+set.height+' @ '+set.fps:null;
+ const set=(s.pi_status||{}).settings||{}; s.res=set.width?set.width+'×'+set.height+' @ '+set.fps:null;
  s.sound_lag_ms=snd&&snd.connected?snd.lag_ms:null;
- if(set.width&&set.height) $('img').style.aspectRatio=set.width+"/"+set.height;
- $('t').innerHTML=rows.map(([n,p])=>{const v=get(s,p);return `<tr><td>${n}</td><td>${v==null?'-':v}</td></tr>`}).join('');
- piOn=!!s.pi_connected; setStat('sPi',!!s.pi_connected,s.pi_connected?`${s.receive_fps} fps`:null); $('wait').style.display=s.pi_connected?'none':'flex';
- setStat('sDet',s.detector=='on'?s.detect_fps>0:null,s.detector=='on'?null:'not loaded');}
- catch(e){piOn=false; setStat('sPi',false,'Jetson not reachable');}
- setStat('sWsp',performance.now()-lastSpeechT<120000?true:null);
+ if(set.width&&set.height) $('img').style.aspectRatio=set.width+'/'+set.height;
+ $('t').innerHTML=rows.map(([n,p])=>{const v=get(s,p);return `<tr><td>${n}</td><td>${v==null?'-':esc(v)}</td></tr>`}).join('');
+ piOn=!!s.pi_connected; led('lCam',piOn,piOn?Math.round(s.receive_fps):'no Pi'); $('wait').hidden=piOn;
+ const don=s.detector=='on'; led('lDet',don?s.detect_fps>0:null,don?(s.detect_fps>0?'':'stalled'):'off');}
+ catch(e){piOn=false; led('lCam',false,'Jetson unreachable');}
  setTimeout(tick,1000)}
 tick();
-// ---- video watchdog. An <img> showing /stream.mjpg never reconnects by itself: when its
-// connection drops (receiver restarted, USB network blip) or the browser stops updating it
-// (some versions do after the tab was in the background), the last frame stays up until a
-// reload. Every 0.5 s a 64x48 copy of the picture is compared with the last one; sensor
-// noise makes every real frame differ. 3 s without a change while the Pi is sending, or
-// the tab coming back into view, reopens the stream.
-const vw={c:document.createElement('canvas'), h:null, t:performance.now(), n:0};
+// ---- video watchdog: an <img> on /stream.mjpg never reconnects by itself. Every 0.5 s a
+// 64x48 copy is compared with the last; 3 s without a change while the Pi sends, or the tab
+// coming back into view, reopens the stream.
+const vw={c:document.createElement('canvas'), h:null, t:performance.now()};
 vw.c.width=64; vw.c.height=48; vw.g=vw.c.getContext('2d',{willReadFrequently:true});
-function reopenStream(why){
-  vw.n++; vw.t=performance.now(); vw.h=null;
-  console.info('video: reopening the stream ('+why+', '+vw.n+')');
-  $('img').src='/stream.mjpg?r='+Date.now();}
-setInterval(()=>{
-  const im=$('img'); if(!im.complete||!im.naturalWidth) return;
+function reopenStream(why){vw.t=performance.now(); vw.h=null; console.info('video: reopening ('+why+')'); $('img').src='/stream.mjpg?r='+Date.now();}
+setInterval(()=>{const im=$('img'); if(!im.complete||!im.naturalWidth) return;
   try{vw.g.drawImage(im,0,0,64,48); const d=vw.g.getImageData(0,0,64,48).data; let h=0;
     for(let i=0;i<d.length;i+=5) h=(h*31+d[i])|0;
     if(h!==vw.h){vw.h=h; vw.t=performance.now(); return;}}catch(e){return;}
   if(piOn&&!document.hidden&&performance.now()-vw.t>3000) reopenStream('frozen');},500);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) reopenStream('tab visible');});
 $('img').addEventListener('error',()=>setTimeout(()=>reopenStream('error'),1000));
-// ---- overlay on the video
+// ---- sound (sound_overlay.py)
 const img=$('img'), cv=$('ov'), ctx=cv.getContext('2d');
-const PAL=['#5b8cff','#3ddc97','#ffd166','#c77dff','#4cc9f0','#ff7b72','#b5e48c','#f4a3d6'];
-const color=c=>c===0?PAL[0]:PAL[1+(c*3+Math.floor(c/8))%(PAL.length-1)];   // person keeps the first
-let last=null, lastT=0, srcName=null;
-// sound heatmap (sound_overlay.py): a small grid, coloured and scaled up smoothly
-const hc=document.createElement('canvas'), hctx=hc.getContext('2d');
+let last=null, lastT=0, srcName=null, HOT=0.5;
+const hc=document.createElement('canvas'), hctx=hc.getContext('2d');          // inferno heatmap (bench)
+const bc=document.createElement('canvas'), bctx=bc.getContext('2d'); bc.height=1; // the orange band: one row
 const stops=[[0,0,0,4],[.25,87,16,110],[.5,188,55,84],[.75,249,142,9],[1,252,255,164]];
 const LUT=[...Array(256)].map((_,i)=>{const t=i/255; let k=0; while(k<stops.length-2&&t>stops[k+1][0])k++;
-  const [t0,...a]=stops[k], [t1,...b]=stops[k+1], f=(t-t0)/(t1-t0);
-  const al=t<0.15?0:Math.min(1,(t-0.15)/0.45)*0.72;
+  const [t0,...a]=stops[k], [t1,...b]=stops[k+1], f=(t-t0)/(t1-t0), al=t<0.15?0:Math.min(1,(t-0.15)/0.45)*0.72;
   return [...a.map((v,j)=>Math.round(v+(b[j]-v)*f)), Math.round(al*255)];});
-const lutCss=(v,k=1.4)=>{const c=LUT[v]; return `rgba(${c[0]},${c[1]},${c[2]},${Math.min(1,c[3]/255*k)})`;};
-let snd=null, sndMap=null, sndRing=null;
+let snd=null, sndMap=null, sndRing=null, colMax=0, colAt=-1;
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const ses=new EventSource('/sound');
-ses.onmessage=e=>{snd=JSON.parse(e.data);
+new EventSource('/sound').onmessage=e=>{snd=JSON.parse(e.data);
   if(snd.map){sndMap=b64(snd.map); sndRing=b64(snd.ring);
-    if(hc.width!=snd.w||hc.height!=snd.h){hc.width=snd.w;hc.height=snd.h;}
-    const im=hctx.createImageData(snd.w,snd.h);
-    for(let i=0;i<sndMap.length;i++){const c=LUT[sndMap[i]]; im.data.set(c,i*4);}
-    hctx.putImageData(im,0,0);}
+    if(hc.width!=snd.w||hc.height!=snd.h){hc.width=snd.w; hc.height=snd.h; bc.width=snd.w;}
+    const im=hctx.createImageData(snd.w,snd.h), bm=bctx.createImageData(snd.w,1); colMax=0; colAt=-1;
+    for(let i=0;i<sndMap.length;i++){im.data.set(LUT[sndMap[i]],i*4);}
+    for(let x=0;x<snd.w;x++){let m=0; for(let y=0;y<snd.h;y++) m=Math.max(m,sndMap[y*snd.w+x]);
+      if(m>colMax){colMax=m; colAt=x;} const a=m<140?0:(m-140)/115;
+      bm.data.set([255,122,26,Math.round(a*a*120)],x*4);}
+    hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
   sndPanel();};
 const wrapDeg=a=>((a%360)+540)%360-180;
 const live=()=>snd&&snd.connected&&snd.map;
-// direction relative to the camera, + = right in the picture
-const rel=az=>snd&&snd.flipped?wrapDeg(az-(snd.yaw??270)):wrapDeg((snd&&snd.yaw!=null?snd.yaw:270)-az);
-// a direction in words: '15° right', 'straight ahead', 'behind'
-function dirText(az){const r=rel(az), a=Math.round(Math.abs(r));
-  return a<=8?'straight ahead':a>=165?'behind':`${a}° ${r<0?'left':'right'}`;}
-function heatAt(d){ // hottest heatmap cell inside a detection box, 0..1
-  if(!sndMap||!snd.connected) return 0; const [x1,y1,x2,y2]=d.box; let m=0;
+const rel=az=>snd&&snd.flipped?wrapDeg(az-(snd.yaw??270)):wrapDeg((snd&&snd.yaw!=null?snd.yaw:270)-az);  // + = right
+function dirText(az){const r=rel(az), a=Math.round(Math.abs(r)); return a<=5?'straight ahead':a>=175?'behind':`${a}° ${r<0?'left':'right'}`;}
+function heatAt(d){if(!sndMap||!snd.connected) return 0; const [x1,y1,x2,y2]=d.box; let m=0;
   for(let y=Math.max(0,Math.floor(y1*snd.h));y<Math.min(snd.h,Math.ceil(y2*snd.h));y++)
     for(let x=Math.max(0,Math.floor(x1*snd.w));x<Math.min(snd.w,Math.ceil(x2*snd.w));x++) m=Math.max(m,sndMap[y*snd.w+x]);
   return m/255;}
-function tag(g,text,x,y,bg,fg,fs){ // a label on a solid block
-  g.font=`500 ${fs}px ${FONT}`; const tw=g.measureText(text).width+fs*0.8, th=Math.round(fs*1.5);
-  g.fillStyle=bg; g.fillRect(x,y,tw,th);
-  g.fillStyle=fg; g.textBaseline='middle'; g.fillText(text,x+fs*0.4,y+th/2+0.5);}
+function tag(g,text,x,y,bg,fg,fs){g.font=`500 ${fs}px ${FONT}`; const tw=g.measureText(text).width+fs*0.8, th=Math.round(fs*1.5);
+  g.fillStyle=bg; g.fillRect(x,y,tw,th); g.fillStyle=fg; g.textBaseline='middle'; g.fillText(text,x+fs*0.4,y+th/2+0.5);}
 function fit(c,w,h){const dpr=window.devicePixelRatio||1;
   if(c.width!=Math.round(w*dpr)||c.height!=Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);}
   const g=c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h); return g;}
 function drawSound(w,h){
   if(!live()) return;
-  if($('showHeat').checked){
-    ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high'; ctx.drawImage(hc,0,0,w,h);}
-  for(const t of snd.hits.slice(-4)){ if(t.u==null||t.age>2.5) continue;   // the last few sound onsets, at their own height
-    const x=Math.round(t.u*w)+0.5, y0=t.v==null?0:Math.max(0,(t.v-0.12)*h), y1=t.v==null?h:Math.min(h,(t.v+0.12)*h);
-    ctx.globalAlpha=0.8*(1-t.age/2.5); ctx.strokeStyle='#fff'; ctx.lineWidth=1;
-    ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(x,y0); ctx.lineTo(x,y1); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1;}
+  ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+  if(bench()&&$('showHeat').checked) ctx.drawImage(hc,0,0,w,h);
+  else{ctx.drawImage(bc,0,0,w,h);                                   // the bearing band, opacity = energy
+    if(colAt>=0&&colMax>170){const x=Math.round((colAt+.5)/snd.w*w)+.5;
+      ctx.strokeStyle=OR; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}}
+  for(const t of snd.hits){if(t.u==null||t.age>0.8) continue;        // an onset: a short white pulse
+    const k=1-t.age/0.8, x=Math.round(t.u*w)+.5; ctx.strokeStyle=`rgba(255,255,255,${k})`; ctx.lineWidth=1+3*k;
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();}
 }
-// ---- 360° strip under the picture, the camera's direction in the middle
-const FOL='#3ecf8e';
-function drawTape(){
-  const c=$('tape'); c.className=$('showRing').checked?'':'off'; if(c.className) return;
-  const w=img.clientWidth, H=34, g=fit(c,w,H), X=az=>(0.5+rel(az)/360)*w, band=12;
-  g.fillStyle='#000'; g.fillRect(0,0,w,H);
-  if(live()){
-    for(let i=0;i<360;i++){const x=X(i), x2=X(i+1); if(Math.abs(x2-x)>w/2||!LUT[sndRing[i]][3]) continue;
-      g.fillStyle=lutCss(sndRing[i]); g.fillRect(Math.min(x,x2),0,Math.abs(x2-x)+0.6,band);}
-    const sf=snd.speech_filter; if(sf&&sf.enabled&&sf.deg!=null){   // the sector Whisper listens to
-      const s0=X(sf.deg-sf.half), s1=X(sf.deg+sf.half);
-      if(Math.abs(s1-s0)<w/2){g.fillStyle='rgba(90,200,250,.35)'; g.fillRect(Math.min(s0,s1),0,Math.abs(s1-s0),band);}}
-    const fo=folOn();
-    if(fo){g.fillStyle=FOL;
-      for(const s of fo.speakers_deck||[]) g.fillRect(X(s)-1.5,0,3,band);
-      if(fo.target_deck!=null){const x=X(fo.target_deck);
-        g.beginPath(); g.moveTo(x,band); g.lineTo(x-6,band+7); g.lineTo(x+6,band+7); g.closePath(); g.fill();}}
-  }
-  g.fillStyle='#999'; g.font=`11px ${FONT}`; g.textBaseline='alphabetic';
-  for(const [r,t] of [[-180,'behind'],[-90,'left'],[0,'front'],[90,'right'],[180,'behind']]){
-    const x=(0.5+r/360)*w; g.fillRect(Math.min(w-1,Math.round(x)),band,1,5);
-    g.textAlign=r==-180?'left':r==180?'right':'center'; g.fillText(t,x+(r==-180?3:r==180?-3:0),H-5);}
-  g.textAlign='start';
-  const fov=snd&&snd.fov?snd.fov:[318,222];   // the picture's edges
-  g.strokeStyle='#666'; g.lineWidth=1; g.beginPath();
-  for(const f of fov){const x=Math.round(X(f))+0.5; g.moveTo(x,0); g.lineTo(x,H);} g.stroke();
+// ---- the scope: the rig from above, camera up; ring energy as a curve (radius = level, not distance)
+const MICS=[330,210,90];   // deck mics A0..A2, deck degrees
+function drawScope(){
+  const c=$('scope'), S=c.clientWidth; if(!S) return;
+  const g=fit(c,S,S), cx=S/2, cy=S/2, small=S<240, R=S/2-(small?36:40), R0=R*0.3;
+  const A=r=>(r-90)*Math.PI/180, P=(r,rad)=>[cx+Math.cos(A(r))*rad, cy+Math.sin(A(r))*rad];
+  const fov=snd&&snd.fov?snd.fov:[318,222], f0=rel(fov[0]), f1=rel(fov[1]);
+  g.fillStyle='rgba(255,255,255,.045)'; g.beginPath(); g.moveTo(cx,cy); g.arc(cx,cy,R,A(Math.min(f0,f1)),A(Math.max(f0,f1))); g.closePath(); g.fill();
+  g.strokeStyle=LINE; g.lineWidth=1; g.beginPath(); g.arc(cx,cy,R,0,7); g.stroke(); g.beginPath(); g.arc(cx,cy,R0,0,7); g.stroke();
+  g.strokeStyle='#4a4d55'; g.beginPath();
+  for(let r=-180;r<180;r+=10){const big=r%90==0, mid=r%30==0, [x0,y0]=P(r,R), [x1,y1]=P(r,R+(big?7:mid?4:2)); g.moveTo(x0,y0); g.lineTo(x1,y1);}
+  for(const f of [f0,f1]){const [x,y]=P(f,R); g.moveTo(cx,cy); g.lineTo(x,y);} g.stroke();
+  g.fillStyle=MUT; g.font=`${small?10:11}px ${MONO}`; g.textAlign='center'; g.textBaseline='middle';
+  for(const [r,t] of [[0,'0°'],[90,'90°R'],[180,'180°'],[-90,'90°L']]){const [x,y]=P(r,R+(small?13:18));
+    g.textAlign=r==90?'left':r==-90?'right':'center'; g.fillText(t,x+(r==90?-4:r==-90?4:0),y);} g.textAlign='center';
+  const on=live(), fo=folOn();
+  if(on&&bench()){const sf=snd.speech_filter; if(sf&&sf.enabled&&sf.deg!=null){const r=rel(sf.deg);   // what Whisper listens to
+    g.fillStyle='rgba(255,255,255,.07)'; g.beginPath(); g.moveTo(cx,cy); g.arc(cx,cy,R,A(r-sf.half),A(r+sf.half)); g.closePath(); g.fill();}}
+  if(on){const pts=[]; for(let i=0;i<360;i++){const r=rel(i); pts.push([r,R0+(R-R0)*sndRing[i]/255]);}
+    pts.sort((a,b)=>a[0]-b[0]); g.beginPath(); pts.forEach(([r,rad],i)=>{const [x,y]=P(r,rad); i?g.lineTo(x,y):g.moveTo(x,y);}); g.closePath();
+    g.strokeStyle=OR; g.lineWidth=1.5; g.stroke(); g.moveTo(cx+R0,cy); g.arc(cx,cy,R0,0,Math.PI*2,true);
+    g.fillStyle='rgba(255,122,26,.16)'; g.fill('evenodd');
+    for(const t of snd.hits){if(t.age>4) continue; const [x0,y0]=P(rel(t.deg),R+2), [x1,y1]=P(rel(t.deg),R+(small?7:10));
+      g.globalAlpha=1-t.age/4; g.strokeStyle=INK; g.lineWidth=2; g.beginPath(); g.moveTo(x0,y0); g.lineTo(x1,y1); g.stroke(); g.globalAlpha=1;}
+    }
+  if(fo&&fo.target_deck!=null){const r=rel(fo.target_deck);           // where the servo is turning the camera
+    if(fo.moving&&Math.abs(r)>3){g.strokeStyle=INK; g.lineWidth=1; g.setLineDash([3,3]); g.beginPath();
+      g.lineWidth=1.5; g.arc(cx,cy,R-16,A(Math.min(0,r)),A(Math.max(0,r))); g.stroke(); g.setLineDash([]);}
+    const [x,y]=P(r,R-1), [xl,yl]=P(r-3.5,R-11), [xr,yr]=P(r+3.5,R-11);
+    g.fillStyle=INK; g.beginPath(); g.moveTo(x,y); g.lineTo(xl,yl); g.lineTo(xr,yr); g.closePath(); g.fill();}
+  // the deck: three mics (lit when the mics send), the camera at the top
+  const dr=R0*0.62; g.strokeStyle='#5a5e66'; g.lineWidth=1; g.beginPath();
+  MICS.forEach((m,i)=>{const [x,y]=P(rel(m),dr); i?g.lineTo(x,y):g.moveTo(x,y);}); g.closePath(); g.stroke();
+  for(const m of MICS){const [x,y]=P(rel(m),dr); g.fillStyle=on?INK:'#4a4d55'; g.fillRect(x-3,y-3,6,6);}
+  g.fillStyle=piOn?INK:'#4a4d55'; g.fillRect(cx-6,cy-dr*0.55-5,12,8); g.fillRect(cx-2.5,cy-dr*0.55-8,5,3);
 }
-function where(){
-  const s=snd||{};
-  if(s.off) return 'Sound map is off';
-  if(!s.connected) return 'Mics not connected';
-  if(s.peak_deg==null) return 'Quiet';
-  if(srcName) return `Sound from the ${srcName} (${dirText(s.peak_deg)})`;
-  if(s.sources&&s.sources.length>1) return `Sound from ${s.sources.length} directions: `+s.sources.map(v=>dirText(v.deg)).join(', ');
-  const r=rel(s.peak_deg), a0=rel(s.fov[0]), a1=rel(s.fov[1]);
-  const inside=r>=Math.min(a0,a1)&&r<=Math.max(a0,a1);
-  return `Sound from ${dirText(s.peak_deg)}${inside?'':', outside the picture'}`;
-}
-function sndPanel(){const s=snd||{}; setStat('sMic',s.off?null:!!s.connected,s.off?'off':null); $('where').textContent=where(); sfShow(); folShow();}
-// ---- speech direction filter: the switch sets it on the server (POST /speech_filter), /sound reports it back
+addEventListener('resize',drawScope);
+// ---- the readout: what and where
+const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
+function readout(){const s=snd||{};
+  if(s.off) return ['Sound map off',''];
+  if(!s.connected) return ['No mics',''];
+  if(s.peak_deg==null) return ['Quiet',''];
+  const n=s.sources&&s.sources.length>1?s.sources.length+' sources':'Sound';
+  return [srcName?cap(srcName):n, dirText(s.peak_deg)];}
+function sndPanel(){const s=snd||{};
+  led('lMic',s.off?null:!!s.connected,s.off?'off':s.connected?'':'no data');
+  const [a,b]=readout(); $('rdName').textContent=a; $('rdDir').textContent=b;
+  sfShow(); folShow(); onsetList();}
+function onsetList(){if(!bench()) return; const h=(snd&&snd.hits||[]).filter(t=>t.age<60).slice(-8).reverse();
+  $('onsets').innerHTML=h.length?h.map(t=>{const r=Math.round(rel(t.deg)); return `<li><b>${r>0?'+':''}${r}°</b> ${t.age.toFixed(1)} s</li>`;}).join(''):'<li>none yet</li>';}
+// ---- speech filter (POST /speech_filter; /sound reports it back)
 const sfBox=$('speechFilter'); let sfInit=false;
 sfBox.onchange=()=>fetch('/speech_filter',{method:'POST',body:JSON.stringify({enabled:sfBox.checked})});
-function sfShow(){ const f=snd&&snd.speech_filter, el=$('sfState');
-  if(!f){el.textContent='-'; return;}
+function sfShow(){const f=snd&&snd.speech_filter, el=$('sfState'); if(!f){el.textContent='-'; return;}
   if(!sfInit){sfBox.checked=f.enabled; sfInit=true;}
-  el.textContent=!f.enabled?'Off: Whisper hears the mic closest to the sound.'
-    :f.deg==null?'On, no speaker in view: Whisper hears the mic closest to the sound.'
-    :`On: Whisper hears ${dirText(f.deg)} ± ${f.half.toFixed(0)}° (blue on the 360° strip)`+
-     (f.other!=null?`, each sound weighed against the other one at ${dirText(f.other)}.`:'.');}
-// ---- turn to the speaker: the switch sets it on the server (POST /follow), /sound reports it back
-// together with what software/servo/follow_speaker.py is doing
-const folBox=$('follow'); let folClick=-1e9;
-folBox.onchange=()=>{folClick=performance.now();
-  fetch('/follow',{method:'POST',body:JSON.stringify({enabled:folBox.checked})});};
+  el.textContent=!f.enabled?'off: Whisper hears the mic closest to the sound'
+    :f.deg==null?'on, no speaker in view: closest mic':`on: Whisper hears ${dirText(f.deg)} ± ${f.half.toFixed(0)}° (light sector in the scope)`+
+     (f.other!=null?`, each sound weighed against the other one at ${dirText(f.other)}`:'');}
+// ---- follow the speaker (POST /follow; software/servo/follow_speaker.py reports via /sound)
+const folBtn=$('follow'); let folClick=-1e9;
+folBtn.onclick=()=>{const on=folBtn.getAttribute('aria-checked')!=='true'; folBtn.setAttribute('aria-checked',on); folClick=performance.now();
+  fetch('/follow',{method:'POST',body:JSON.stringify({enabled:on})});};
 const folOn=()=>{const f=snd&&snd.follow; return f&&f.running&&f.active&&!f.error?f:null;};
-function folShow(){ const f=snd&&snd.follow, el=$('folState'), tag=$('folTag');
-  if(!f){el.textContent='-'; tag.textContent=''; tag.className=''; return;}
-  if(performance.now()-folClick>1500) folBox.checked=f.enabled;
-  const dry=f.dry_run?' (dry run: simulated servo, nothing moves)':'';
-  let txt, t='', cls='';
-  if(!f.running){
-    t='not running'; cls=f.enabled?'bad':'';
-    txt='follow_speaker.py is not running on the Jetson: sudo systemctl start kit2026-follow-speaker';}
-  else if(f.error){t='servo error'; cls='bad'; txt='Servo: '+f.error;}
-  else if(!f.active){t='off'; txt='Off: the deck stays where it is and the servo port is free.';}
-  else{
-    t=f.moving?'turning':'on'; cls='ok';
-    const n=(f.speakers_deck||[]).length, r=f.target_deck==null?null:Math.round(rel(f.target_deck));
-    const what=n>1?`the middle of ${n} speakers`:n==1?'the speaker':'the target';
-    txt=r==null?'On, no speaker yet: holding.'
-      :`${f.moving?'Turning to':'Facing'} ${what}`+(Math.abs(r)>2?` (${r>0?'+':''}${r}°)`:'')+'.';
-    if(!f.web) txt+=' Started by hand: it follows whatever this switch says.';}
-  el.textContent=txt+dry; tag.textContent=t; tag.className=cls;
-  setStat('sFol',!f.running?null:f.error?false:f.active?true:null,t||null);}
+function folShow(){const f=snd&&snd.follow, st=$('folState');
+  if(!f){st.textContent=''; return;}
+  if(performance.now()-folClick>1500) folBtn.setAttribute('aria-checked',!!f.enabled);
+  let s, cls='', d;
+  if(!f.running){s=f.enabled?'not running':''; cls=f.enabled?'bad':'';
+    d='follow_speaker.py is not running on the Jetson: sudo systemctl start kit2026-follow-speaker';}
+  else if(f.error){s='servo error'; cls='bad'; d='Servo: '+f.error;}
+  else if(!f.active){s=''; d='Off: the deck stays where it is and the servo port is free.';}
+  else{const r=f.target_deck==null?null:Math.round(rel(f.target_deck)), n=(f.speakers_deck||[]).length;
+    s=r==null?'holding':f.moving?`turning ${r>0?'+':''}${r}°`:'facing speaker';
+    d=r==null?'On, no speaker yet: holding.':`${f.moving?'Turning to':'Facing'} ${n>1?`the middle of ${n} speakers`:'the speaker'}`+(Math.abs(r)>2?` (${r>0?'+':''}${r}°).`:'.');
+    if(!f.web) d+=' Started by hand: it follows this switch.';}
+  if(f.dry_run) d+=' Dry run: nothing moves.';
+  st.textContent=s; st.className=cls; $('folDetail').textContent=d; $('folTag').textContent=s;
+  led('lSrv',!f.running?null:f.error?false:f.active?true:null,!f.running?'off':f.error?'error':f.active?'':'idle');}
+// ---- draw loop: band, boxes, bubble, scope
 function draw(){
-  const w=img.clientWidth, h=img.clientHeight;
-  fit(cv,w,h); ctx.clearRect(0,0,w,h);
-  drawSound(w,h); drawTape();
-  const now=performance.now();
-  srcName=null;
-  if(last && last.detections && now-lastT<1500){
-    // the box with the most sound in it (if any is clearly hot) is the source
-    let best=null, bestHeat=HOT;
-    const dets=shown(last);
+  const w=img.clientWidth, h=img.clientHeight, now=performance.now();
+  fit(cv,w,h); drawSound(w,h); srcName=null;
+  if(last&&last.detections&&now-lastT<1500){
+    let best=null, bestHeat=HOT; const dets=shown(last);
     for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
-    trackSpeaker(best, now);
-    if(best) srcName=best.name;
-    const fs=w<700?11:12;
-    if($('showBoxes').checked) for(const d of dets){
+    trackSpeaker(best,now); if(best) srcName=best.name;
+    const fs=w<700?11:12, th=Math.round(fs*1.5), b=bench();
+    if(!b||$('showBoxes').checked) for(const d of dets){
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
-      const hot=d===best, col=hot?'#fff':color(d.cls), th=Math.round(fs*1.5), lw=hot?3:2;
-      ctx.lineWidth=lw; ctx.strokeStyle=col; ctx.strokeRect(X,Y,W,H);
-      tag(ctx,`${d.name} ${(d.conf*100).toFixed(0)}%${hot?' – sound':''}`,X-lw/2,Y>=th+lw?Y-th-lw/2:Y+lw/2,col,'#000',fs);
-    }
+      const txt=b?`${d.name} ${(d.conf*100).toFixed(0)}%`:d.name;
+      if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.strokeRect(X,Y,W,H); tag(ctx,txt,X-1.25,Y>=th+2?Y-th-1:Y+1,OR,'#111',fs);}
+      else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.strokeRect(X+.5,Y+.5,W,H);
+        tag(ctx,txt,X,Y>=th+1?Y-th:Y+1,'rgba(0,0,0,.55)','#fff',fs); ctx.globalAlpha=1;}}
   }
-  drawBubble(w,h,now);
+  drawBubble(w,h,now); drawScope();
   requestAnimationFrame(draw);
 }
-// ---- speech bubbles: Whisper's text from the deck mics on the person making the sound
-// The speaker is the person box that was last the hottest in the sound heatmap. While they
-// talk the heat can dip between words, so the speaker is followed from frame to frame by box
-// overlap and kept for SPEAKER_MS after their box was last hot.
+// ---- speech: a bubble on the speaker's head; with no speaker in view, a caption under the readout.
+// The speaker is the person box last hottest in the heatmap, followed by box overlap and kept
+// for SPEAKER_MS after it was last hot (the heat dips between words).
 const SPEAKER_MS=6000, FINAL_MS=6000;
-let speaker=null, speech=null;   // speaker {box, hotT, seenT}; speech {utt, text, final, t}
+let speaker=null, speech=null;
 const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
   const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
-function trackSpeaker(best, now){
+function trackSpeaker(best,now){
   if(best&&best.name==='person'){speaker={box:best.box, hotT:now, seenT:now}; return;}
-  if(!speaker) return;
-  let m=null, mv=0.3;
+  if(!speaker) return; let m=null, mv=0.3;
   for(const d of last.detections) if(d.name==='person'){const v=iou(d.box,speaker.box); if(v>mv){m=d; mv=v;}}
   if(m){speaker.box=m.box; speaker.seenT=now;}
-  if(now-speaker.hotT>SPEAKER_MS) speaker=null;
-}
-function wrapText(text, maxW){
-  const words=text.split(/\s+/), lines=[]; let cur='';
+  if(now-speaker.hotT>SPEAKER_MS) speaker=null;}
+function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur='';
   for(const wd of words){const t=cur?cur+' '+wd:wd; if(ctx.measureText(t).width>maxW&&cur){lines.push(cur); cur=wd;} else cur=t;}
-  if(cur) lines.push(cur);
-  return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;
-}
+  if(cur) lines.push(cur); return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;}
 function drawBubble(w,h,now){
-  if(!speech||!speech.text||!speaker||!$('showSpeech').checked) return;
-  if(now-speaker.seenT>1000) return;      // the speaker's box is gone (turned away, out of view)
-  if(now-speech.t>FINAL_MS) return;      // also a partial that never got its final
-  const fs=Math.max(14,Math.round(w/50)); ctx.font=`${speech.final?'':'italic '}${fs}px ${FONT}`;
-  const lines=wrapText(speech.text, Math.min(w*0.42, 460)), lh=fs*1.3, pad=fs*0.6;
+  const want=speech&&speech.text&&(!bench()||$('showSpeech').checked)&&now-speech.t<FINAL_MS;
+  const inView=want&&speaker&&now-speaker.seenT<=1000;
+  const sub=$('sub'), showSub=!!(want&&!inView);
+  if(sub.hidden===showSub){sub.hidden=!showSub;}
+  if(showSub&&$('subTxt').textContent!==speech.text){$('subTxt').textContent=speech.text;
+    $('subDir').textContent=snd&&snd.peak_deg!=null?'from '+dirText(snd.peak_deg):'';}
+  if(!inView) return;
+  const fs=Math.max(14,Math.round(w/52)); ctx.font=`${speech.final?'':'italic '}${fs}px ${FONT}`;
+  const lines=wrapText(speech.text,Math.min(w*0.42,460)), lh=fs*1.3, pad=fs*0.6;
   const bw=Math.max(...lines.map(l=>ctx.measureText(l).width))+2*pad, bh=lines.length*lh+2*pad-(lh-fs);
-  const [x1,y1,x2]=speaker.box, cx=(x1+x2)/2*w, top=y1*h, tail=fs*0.7;
-  let bx=Math.min(Math.max(cx-bw/2,6),w-bw-6), by=top-tail-bh-fs*1.8;        // above the box and its label
-  let below=false; if(by<6){by=Math.min(top+fs*2.2+tail, h-bh-12); below=true;}   // no room above: inside the box
+  const [x1,y1,x2]=speaker.box, cx=(x1+x2)/2*w, top=y1*h, tail=fs*0.6;
+  let bx=Math.min(Math.max(cx-bw/2,6),w-bw-6), by=top-tail-bh-fs*1.7, below=false;
+  if(by<6){by=Math.min(top+fs*2.2+tail,h-bh-12); below=true;}
   const tx=Math.min(Math.max(cx,bx+pad+tail),bx+bw-pad-tail);
-  ctx.globalAlpha=speech.final?Math.min(1,(FINAL_MS-(now-speech.t))/800):0.92;
-  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.roundRect?ctx.roundRect(bx,by,bw,bh,4):ctx.rect(bx,by,bw,bh);
+  ctx.globalAlpha=speech.final?Math.min(1,(FINAL_MS-(now-speech.t))/800):0.94;
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.rect(bx,by,bw,bh);
   if(below){ctx.moveTo(tx-tail*0.6,by); ctx.lineTo(tx,by-tail); ctx.lineTo(tx+tail*0.6,by);}
   else{ctx.moveTo(tx+tail*0.6,by+bh); ctx.lineTo(tx,by+bh+tail); ctx.lineTo(tx-tail*0.6,by+bh);}
-  ctx.fill();
-  ctx.fillStyle=speech.final?'#111':'#666'; ctx.textBaseline='top';
-  lines.forEach((l,i)=>ctx.fillText(l,bx+pad,by+pad+i*lh));
-  ctx.globalAlpha=1;
-}
-// Whisper (software/whisper/transcriber.py, port 8081), relayed by this server as /speech:
-// only the deck mics (input tcp:5701), not the laptop mic.
-const logEl=$('log'), heard=[];
-const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-function showLog(){
-  const p=speech&&!speech.final?`<li class="partial"><time>now</time><span>${esc(speech.text)}</span></li>`:'';
-  logEl.innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${esc(x.text)}</span></li>`).join('')||'<li class="none">Nothing yet</li>';}
-const wes=new EventSource('/speech?all');
-wes.onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
+  ctx.fill(); ctx.fillStyle=speech.final?'#111':'#666'; ctx.textBaseline='top';
+  lines.forEach((l,i)=>ctx.fillText(l,bx+pad,by+pad+i*lh)); ctx.globalAlpha=1;}
+// ---- Whisper (transcriber.py via /speech?all): finals and partials of the deck mics, raw runs for the bench
+let lastAsr=-1e9;
+new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}catch(_){return;}
   if(r&&r.type==='raw'){addRaw(r); return;}
   if(!r||(r.type!=='partial'&&r.type!=='final')||r.source!=='tcp:5701') return;
-  lastSpeechT=performance.now(); setStat('sWsp',true);
-  if(r.type==='final'&&!r.text){ if(speech&&speech.utt===r.utt&&!speech.final) speech=null; showLog(); return; }
-  if(r.type==='partial'&&speech&&speech.final&&speech.utt===r.utt) return;   // late partial
-  speech={utt:r.utt, text:r.text, final:r.type==='final', t:performance.now()};
-  if(r.type==='final'){
-    heard.unshift({text:r.text, t:new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})});
-    heard.length=Math.min(heard.length,8);}
-  showLog();};
-requestAnimationFrame(draw);
-// ---- Whisper raw output (transcriber raw events, relayed: /speech?all, /whisper/raw.json)
-let HOT=0.5;
+  lastAsr=performance.now();
+  if(r.type==='final'&&!r.text){if(speech&&speech.utt===r.utt&&!speech.final) speech=null; return;}
+  if(r.type==='partial'&&speech&&speech.final&&speech.utt===r.utt) return;
+  speech={utt:r.utt, text:r.text, final:r.type==='final', t:performance.now()};};
 const rawEl=$('raw'), rawAll=[], rawSeen=new Set();
 const srcLabel=s=>s==='tcp:5701'?'deck':s==='tcp:5700'?'laptop':s;
-const fmtT=w=>new Date(w*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const fmtT=w=>new Date(w*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function rawShown(r){
   if(r.source!=='tcp:5701'&&!$('rawLaptop').checked) return false;
   if(r.kind==='partial'&&!$('rawPartials').checked) return false;
   const kept=(r.segments||[]).some(x=>x.kept);
-  if(!kept&&r.kind!=='partial'&&!$('rawRejected').checked) return false;
-  return true;}
+  return kept||r.kind==='partial'||$('rawRejected').checked;}
 function rawItem(r){
-  const segs=r.segments||[], kept=segs.some(x=>x.kept);
-  const li=document.createElement('li');
+  const segs=r.segments||[], kept=segs.some(x=>x.kept), li=document.createElement('li');
   li.className='k-'+r.kind+(r.kind==='final'&&!kept?' none':'');
   const kind=r.kind==='vad_drop'?'vad drop':r.kind==='final'&&!kept?'rejected':r.kind;
   let body='';
-  if(segs.length) body=segs.map(x=>`<span class="seg ${x.kept?'kept':'drop'}"${x.why?` title="${esc(x.why)}"`:''}>${esc(x.text||'')}`+
+  if(segs.length) body=segs.map(x=>`<span class="seg ${x.kept?'kept':'drop'}">${esc(x.text||'')}`+
      `<small>${x.avg_logprob.toFixed(2)} / ${x.no_speech_prob.toFixed(2)}${x.why?' · '+esc(x.why):''}</small></span>`).join('');
   else if(r.kind==='final') body='<span class="why">Whisper returned nothing</span>';
   else if(r.why) body=`<span class="why">${esc(r.why)}</span>`;
   const meta=[r.audio_s!=null?r.audio_s.toFixed(1)+' s':null, r.peak_dbfs!=null?`peak ${r.peak_dbfs} dBFS`:null,
-    r.language?`lang ${r.language}${r.language_set&&r.language_set!=='auto'?' (set '+r.language_set+')':''}`:null,
-    r.infer_ms!=null?r.infer_ms+' ms':null].filter(Boolean).join(' · ');
+    r.language?`lang ${r.language}`:null, r.infer_ms!=null?r.infer_ms+' ms':null].filter(Boolean).join(' · ');
   li.innerHTML=`<time>${fmtT(r.wall_time)}</time><span class="src">${esc(srcLabel(r.source||''))}</span>`+
     `<span class="kind">${kind}</span><div>${body}</div>`+(meta?`<span class="meta">${meta}</span>`:'');
   return li;}
-function rawCount(){
-  const f=rawAll.filter(r=>r.kind==='final'), ok=f.filter(r=>(r.segments||[]).some(x=>x.kept)).length;
-  $('rawTag').textContent=`${f.length} runs · ${ok} kept · ${f.length-ok} rejected · ${rawAll.filter(r=>r.kind==='vad_drop').length} VAD drops`;}
-function addRaw(r, bulk){
+function rawCount(){const f=rawAll.filter(r=>r.kind==='final'), ok=f.filter(r=>(r.segments||[]).some(x=>x.kept)).length;
+  $('rawTag').textContent=`${ok} kept · ${f.length-ok} rejected · ${rawAll.filter(r=>r.kind==='vad_drop').length} VAD drops`;}
+function addRaw(r,bulk){
   const key=[r.source,r.utt,r.kind,r.wall_time].join('|'); if(rawSeen.has(key)) return; rawSeen.add(key);
   rawAll.push(r); if(rawAll.length>400) rawAll.shift();
   if(bulk) return;
-  if(r.source==='tcp:5701'){lastSpeechT=performance.now(); setStat('sWsp',true);}
+  if(r.source==='tcp:5701') lastAsr=performance.now();
   rawCount(); if(!rawShown(r)) return;
-  const stick=rawEl.scrollHeight-rawEl.scrollTop-rawEl.clientHeight<40;
-  const e=rawEl.querySelector('.empty'); if(e) e.remove();
+  const stick=rawEl.scrollHeight-rawEl.scrollTop-rawEl.clientHeight<40, e=rawEl.querySelector('.empty'); if(e) e.remove();
   rawEl.appendChild(rawItem(r)); while(rawEl.children.length>400) rawEl.firstChild.remove();
   if(stick) rawEl.scrollTop=rawEl.scrollHeight;}
-function rawRender(){
-  const items=rawAll.filter(rawShown).map(rawItem); rawEl.replaceChildren(...items);
-  if(!items.length) rawEl.innerHTML='<li class="empty">nothing yet</li>';
-  rawEl.scrollTop=rawEl.scrollHeight; rawCount();}
+function rawRender(){const items=rawAll.filter(rawShown).map(rawItem); rawEl.replaceChildren(...items);
+  if(!items.length) rawEl.innerHTML='<li class="empty">nothing yet</li>'; rawEl.scrollTop=rawEl.scrollHeight; rawCount();}
 for(const id of ['rawRejected','rawPartials','rawLaptop']) $(id).addEventListener('change',rawRender);
 fetch('/whisper/raw.json').then(r=>r.json()).then(a=>{a.forEach(r=>addRaw(r,true)); rawRender();}).catch(()=>{});
 const vpct=db=>Math.max(0,Math.min(100,(db+90)/80*100));
-async function vadPoll(){try{const s=await (await fetch('/whisper/stats.json')).json();
+async function vadPoll(){let ok=false; try{const s=await (await fetch('/whisper/stats.json')).json(); ok=true;
   $('vadLvl').style.width=vpct(s.level_db)+'%'; $('vadThr').style.left=vpct(s.threshold_db)+'%';
   $('vadM').className='vadm'+(s.speaking?' on':'');
-  $('vadTxt').textContent=`${s.level_db} dB · threshold ${s.threshold_db} (floor ${s.floor_db}) · ${srcLabel(s.source)}${s.speaking?' · speaking':''}`;}
+  $('vadTxt').textContent=`${s.level_db} dB / ${s.threshold_db}${s.speaking?' · speech':''}`;}
  catch(e){$('vadTxt').textContent='transcriber not reachable';}
- setTimeout(vadPoll,300)}
+ led('lAsr',ok,ok?'':'down');
+ setTimeout(vadPoll,ok&&!bench()?1000:300)}
 vadPoll();
 // ---- settings (live_settings.py): saved on the Jetson, applied at once
 let setDef=null;
@@ -946,50 +929,37 @@ for(const b of document.querySelectorAll('.lang button')) b.onclick=()=>{langSho
 function setRender(d){
   setDef=d; HOT=+d.values.hot; langShow(d.values.language);
   $('setTag').textContent=d.changed.length?`${d.changed.length} changed`:'defaults';
-  $('setNote').textContent=(d.whisper_error?d.whisper_error+' · ':'')+'saved in '+d.file;
+  $('setNote').textContent=d.whisper_error||'';
   const groups={}; for(const f of d.schema)(groups[f.group]=groups[f.group]||[]).push(f);
   $('sets').innerHTML=Object.entries(groups).map(([g,fs])=>`<div class="sgrp"><h3>${esc(g)}</h3>`+fs.map(f=>{
     const v=d.values[f.key], id='s_'+f.key; let ctl;
     if(f.kind==='num'){const [lo,hi,st]=f.options;
       ctl=`<input type="range" min="${lo}" max="${hi}" step="${st}" value="${v}" data-k="${f.key}">`+
           `<input type="number" id="${id}" min="${lo}" max="${hi}" step="${st}" value="${v}" data-k="${f.key}">`;}
-    else if(f.kind==='select') ctl=`<select id="${id}" data-k="${f.key}">`+f.options.map(o=>`<option${o===v?' selected':''}>${o}</option>`).join('')+'</select>';
-    else ctl=`<input type="text" id="${id}" value="${esc(String(v??''))}" data-k="${f.key}" placeholder="(none)">`;
-    return `<div class="set${d.changed.includes(f.key)?' changed':''}" title="default: ${esc(String(f.default))}"><label for="${id}">${esc(f.label)}</label>`+
+    else if(f.kind==='select') ctl=`<select id="${id}" data-k="${f.key}">`+f.options.map(o=>`<option${o===v?' selected':''}>${esc(o)}</option>`).join('')+'</select>';
+    else ctl=`<input type="text" id="${id}" value="${esc(v??'')}" data-k="${f.key}" placeholder="(none)">`;
+    return `<div class="set${d.changed.includes(f.key)?' changed':''}" title="default: ${esc(f.default)}"><label for="${id}">${esc(f.label)}</label>`+
       `<div class="ctl">${ctl}</div><p>${esc(f.help)}</p></div>`;}).join('')+'</div>').join('');}
-async function setSend(body){
-  try{const r=await fetch('/settings',{method:'POST',body:JSON.stringify(body)});
+async function setSend(body){try{const r=await fetch('/settings',{method:'POST',body:JSON.stringify(body)});
     if(!r.ok){$('setNote').textContent=await r.text(); return;} setRender(await r.json());}
   catch(e){$('setNote').textContent='not saved: '+e;}}
 $('sets').addEventListener('input',e=>{const k=e.target.dataset.k; if(!k||e.target.type==='text') return;
   for(const el of document.querySelectorAll(`#sets [data-k="${k}"]`)) if(el!==e.target) el.value=e.target.value;});
 $('sets').addEventListener('change',e=>{const k=e.target.dataset.k; if(k) setSend({[k]:e.target.value});});
 $('setReset').onclick=()=>{if(confirm('Reset every setting to its default?')) setSend({reset:true});};
-fetch('/settings').then(r=>r.json()).then(setRender).catch(()=>{$('sets').innerHTML='<div class="empty">settings not available</div>';});
+fetch('/settings').then(r=>r.json()).then(setRender).catch(()=>{$('sets').innerHTML='<div class="state">settings not available</div>';});
 setInterval(()=>{if(!document.querySelector('#sets :focus')) fetch('/settings').then(r=>r.json()).then(d=>{
   if(JSON.stringify(d.values)!==JSON.stringify(setDef&&setDef.values)||d.whisper_error!==(setDef&&setDef.whisper_error)) setRender(d);}).catch(()=>{});},5000);
-// ---- detections list. "People only": boxes, this list and the sound source keep only the person detections
-const peopleOnly=()=>$('peopleOnly').checked;
+// ---- detections: "People only" keeps just the person boxes (and the sound source among them)
+const peopleOnly=()=>bench()&&$('peopleOnly').checked||Q.has('people');
 const shown=r=>peopleOnly()?r.detections.filter(d=>d.name==='person'):r.detections;
-function list(r){
-  const ds=shown(r), po=peopleOnly();
-  const counts={}; for(const d of ds){(counts[d.name]=counts[d.name]||{n:0,c:d.cls,best:0}).n++; counts[d.name].best=Math.max(counts[d.name].best,d.conf);}
-  const names=Object.keys(counts).sort((a,b)=>counts[b].n-counts[a].n||counts[b].best-counts[a].best);
-  $('detTitle').textContent=po?'People':'Detections'; $('detN').textContent=ds.length||'';
-  $('dets').innerHTML=names.length?names.map(n=>{const k=counts[n];
-   return `<li><span style="color:${color(k.c)}">&#9632;</span><span>${n}${k.n>1?` &times;${k.n}`:''}${n===srcName?' <span class="none">&ndash; sound</span>':''}</span>`+
-    `<span class="r">${(k.best*100).toFixed(0)}%</span></li>`}).join('')
-   :`<li class="none">${po?'No people in view':'Nothing detected'}</li>`;
-}
-// the checkboxes keep their state over a reload
 for(const el of document.querySelectorAll('.opts input, .rawbar input')){
   const v=localStorage.getItem('kit2026.'+el.id); if(v!=null) el.checked=v==='1';
-  el.addEventListener('change',()=>{localStorage.setItem('kit2026.'+el.id,el.checked?'1':'0'); if(last) list(last);});}
-if(new URLSearchParams(location.search).has('people')) $('peopleOnly').checked=true;   // link: /?people
-let lastList=0;
-const es=new EventSource('/detections');
-es.onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();
-  if(last&&lastT-lastList>250){lastList=lastT; list(last);}};
+  el.addEventListener('change',()=>localStorage.setItem('kit2026.'+el.id,el.checked?'1':'0'));}
+if(Q.has('people')) $('peopleOnly').checked=true;
+new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();};
+requestAnimationFrame(draw);
+}
 </script></body></html>"""
 
 
@@ -1045,7 +1015,7 @@ def make_http_handler(rx: CameraReceiver, sound=None,
 
         def do_GET(self):
             path = self.path.split("?")[0]
-            if path == "/":
+            if path in ("/", "/debug"):
                 self._send(200, "text/html; charset=utf-8", PAGE.encode())
             elif path == "/stats.json":
                 self._send(200, "application/json", json.dumps(rx.stats()).encode())
