@@ -643,8 +643,8 @@ PAGE = r"""<!doctype html>
    <label><input type="checkbox" id="showTx">Transcript</label></div></section>
   <section><h2>Sound in the picture</h2>
    <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="off">Off</button></div>
-   <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" class="keep" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
-   <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" class="keep" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
+   <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
+   <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
    <div class="chips opts"><label><input type="checkbox" id="peakLine" checked>Peak line</label>
     <label><input type="checkbox" id="showOnsets" checked>Onset pulses</label></div></section>
   <section><h2>Translation<small id="trState"></small></h2>
@@ -734,15 +734,22 @@ const sndOp=()=>+$('sndOp').value, sndThr=()=>+$('sndThr').value*255;
 function buildSound(){if(!sndMap) return;
   const o=sndOp(), th=sndThr(), im=hctx.createImageData(snd.w,snd.h), bm=bctx.createImageData(snd.w,1), d=im.data; colMax=0; colAt=-1;
   for(let i=0;i<sndMap.length;i++){const v=sndMap[i], c=LUT[v]; d[i*4]=c[0]; d[i*4+1]=c[1]; d[i*4+2]=c[2];
-    d[i*4+3]=v<=th?0:Math.min(1,(v-th)/115)*200*o;}
+    d[i*4+3]=v<th?0:Math.min(1,(v-th)/114.75)*0.72*255*o;}
   for(let x=0;x<snd.w;x++){let m=0; for(let y=0;y<snd.h;y++) m=Math.max(m,sndMap[y*snd.w+x]);
     if(m>colMax){colMax=m; colAt=x;} const a=m<=th?0:(m-th)/(255-th);
     bm.data.set([255,122,26,Math.round(a*a*150*o)],x*4);}
   hctx.putImageData(im,0,0); bctx.putImageData(bm,0,0);}
 let sndStyle=localStorage.getItem('kit2026.sndStyle')||'band';
+// opacity and threshold are kept per style; the heatmap starts as Tim drew it (33a5b8d)
+const SND_DEF={band:{op:0.8,thr:0.45}, heat:{op:1,thr:0.15}, off:{op:0.8,thr:0.45}};
+function sliders(){const d=SND_DEF[sndStyle];
+  $('sndOp').value=localStorage.getItem('kit2026.sndOp.'+sndStyle)??d.op;
+  $('sndThr').value=localStorage.getItem('kit2026.sndThr.'+sndStyle)??d.thr;}
 function styleShow(){for(const b of document.querySelectorAll('#sndStyle button')) b.classList.toggle('on',b.dataset.v===sndStyle);}
-for(const b of document.querySelectorAll('#sndStyle button')) b.onclick=()=>{sndStyle=b.dataset.v; localStorage.setItem('kit2026.sndStyle',sndStyle); styleShow();};
-styleShow();
+for(const b of document.querySelectorAll('#sndStyle button')) b.onclick=()=>{sndStyle=b.dataset.v; localStorage.setItem('kit2026.sndStyle',sndStyle);
+  styleShow(); sliders(); rngShow(); buildSound();};
+for(const id of ['sndOp','sndThr']) $(id).addEventListener('input',()=>{localStorage.setItem(`kit2026.${id}.${sndStyle}`,$(id).value); rngShow(); buildSound();});
+styleShow(); sliders();
 const wrapDeg=a=>((a%360)+540)%360-180;
 const live=()=>snd&&snd.connected&&snd.map;
 const rel=az=>snd&&snd.flipped?wrapDeg(az-(snd.yaw??270)):wrapDeg((snd&&snd.yaw!=null?snd.yaw:270)-az);  // + = right
