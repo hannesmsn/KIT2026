@@ -6,21 +6,17 @@
 
 ## Try it out: version "Hannes test", for the Claude session connected to the device
 
-Two changes to test on the real deck, **in this order**. Write what you find under each part: what worked, what didn't, numbers.
+Two changes to test **directly on the real deck, in this order**. Don't run the simulations: they already passed on the laptop on 2026-12-05 (tracker self-test, `sim_people.py` bench below, `point_map_simtest.py`, `point_map.py --selftest`). Write what you find under each part: what worked, what didn't, numbers.
 
 ### Part 1: two-person tracking (this folder)
 
-1. **Simulation first** (laptop or Jetson, numpy only):
-   - `python software/tracking/person_tracker.py`: the self-test should print `all ok`.
-   - `python tools/sim_people.py --scenario table --scenario behind`: compare with the table under "Simulation" below.
-   - Optional, needs matplotlib: `python tools/sim_people.py --scenario behind --anim behind.gif` shows whether the ids stay on the right people.
-2. **Wire it in** (it isn't yet). In `software/comms/jetson/camera_receiver.py`, next to the sound overlay:
+1. **Wire it in** (it isn't yet). In `software/comms/jetson/camera_receiver.py`, next to the sound overlay:
    - each detection result: `tracker.camera(t, deck_angle, boxes_to_people(dets, overlay.cam, overlay._flipped()))`;
    - each ring: `tracker.sound(t, deck_angle, overlay.sources())`;
    - the deck angle is the second value of `overlay._deck_at(t_ns)`, from follow_speaker's feed; with the servo off, it is 0.
 
    Log `tracker.people(t)` and `tracker.events`, or serve them as `/people`. Deploy with `software/comms/deploy.sh`.
-3. **Two people on the deck:**
+2. **Two people on the deck:**
    - **a.** Both in the picture, taking turns talking. Does each keep one id, and is the speaker right?
    - **b.** Switch "Turn to the speaker" on and seat them about 90–150° apart, so the deck turns between them. When the camera comes back to someone, do they still have their id?
    - **c.** One person sits behind the deck and talks. Do they show up as `heard`, and become `seen` with the same id once the deck turns to them?
@@ -33,15 +29,14 @@ Two changes to test on the real deck, **in this order**. Write what you find und
 
 How these tools work is in the main README ("Distance map", "3D point map"). They read the Feather over USB, so plug it into the laptop, or stop the Pi's forwarder first: `ssh pi sudo systemctl stop kit2026-mic-forwarder`.
 
-1. **Simulation:** `python3 tools/point_map_simtest.py` (about 45 s; it should pass) and `python3 tools/point_map.py --selftest`.
-2. **Calibrate:** `python3 tools/point_map.py --calibrate`. Snap your fingers 12 times, 30–50 cm straight above the middle of the deck. This writes `recordings/level_cal.json`.
-3. **Measured spots:** run `python3 tools/point_map.py --save` and snap or clap at taped spots:
+1. **Calibrate:** `python3 tools/point_map.py --calibrate`. Snap your fingers 12 times, 30–50 cm straight above the middle of the deck. This writes `recordings/level_cal.json`.
+2. **Measured spots:** run `python3 tools/point_map.py --save` and snap or clap at taped spots:
    - 0.5, 1, 1.5 and 2 m from the deck's centre;
    - straight ahead of the camera and 90° to the side;
    - at mic height and about 30 cm above.
 
    Compare bearing, elevation and distance with the tape measure. The free-field distance (`dist_map.py`'s method) is printed alongside, for comparison.
-4. Expectation from simulation: distance usable up to about 1–1.5 m, and worse with echoes at 2 m. Note how far it really works, and whether claps clip (clipped sounds get no distance).
+3. Expectation from simulation: distance usable up to about 1–1.5 m, and worse with echoes at 2 m. Note how far it really works, and whether claps clip (clipped sounds get no distance).
 
 Afterwards start the forwarder again: `ssh pi sudo systemctl start kit2026-mic-forwarder`.
 
