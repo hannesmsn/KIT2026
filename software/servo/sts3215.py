@@ -225,11 +225,24 @@ class Bus:
         self.errors = 0
         self.lock = threading.RLock()      # one transaction at a time (tracker + commands)
         self.status_flags = 0              # protection flags from the newest reply
+        # Commands waiting for the bus. The tracker polls ~1800 times a second at real-time
+        # priority and takes the lock again ~200 us after releasing it; a Python lock isn't
+        # fair, so a command thread that needs longer than that to be scheduled could wait
+        # hundreds of ms (measured: up to 337 ms on the loaded Jetson; the deck then ran on
+        # with its old speed). The tracker lets waiting commands go first.
+        self.waiting = 0
+        self._waiting_lock = threading.Lock()
 
     def _transact(self, servo_id: int, instr: int, params: bytes = b"",
                   reply: bool = True):
-        with self.lock:
-            return self._transact_locked(servo_id, instr, params, reply)
+        with self._waiting_lock:
+            self.waiting += 1
+        try:
+            with self.lock:
+                return self._transact_locked(servo_id, instr, params, reply)
+        finally:
+            with self._waiting_lock:
+                self.waiting -= 1
 
     def _transact_locked(self, servo_id: int, instr: int, params: bytes, reply: bool):
         pkt = make_packet(servo_id, instr, params)
@@ -329,6 +342,7 @@ class STS3215:
         self.id = servo_id
         self.max_speed = max_speed_deg_s
         self.mode: Optional[int] = None
+        self._acc: Optional[int] = None    # acceleration register as last written
         self._port: Optional[Port] = None
         self._tracker: Optional["PositionTracker"] = None
 
@@ -412,14 +426,22 @@ class STS3215:
         speed actually commanded after clamping to max_speed."""
         deg_s = self._clamp(deg_s)
         self.set_mode(1)
-        self.bus.write(self.id, REG_ACC, bytes([max(0, min(254, acc))]))
+        self._set_acc(acc)
         self.bus.write_u16(self.id, REG_GOAL_SPEED, to_sm(deg_s_to_steps(deg_s)))
         return deg_s
 
     def stop(self, acc: int = 50) -> None:
         self.set_mode(1)
-        self.bus.write(self.id, REG_ACC, bytes([acc]))
+        self._set_acc(acc)
         self.bus.write_u16(self.id, REG_GOAL_SPEED, 0)
+
+    def _set_acc(self, acc: int) -> None:
+        """Write the acceleration register only when it changes: a speed controller that
+        re-commands 25 times a second then needs one bus write per command, not two."""
+        acc = max(0, min(254, int(acc)))
+        if acc != self._acc:
+            self.bus.write(self.id, REG_ACC, bytes([acc]))
+            self._acc = acc
 
     def goto(self, angle_deg: float, speed_deg_s: float = 90.0, acc: int = 50) -> int:
         """Position mode: move to an absolute angle 0..360 within one turn."""
@@ -429,6 +451,7 @@ class STS3215:
         params = bytes([max(0, min(254, acc))]) + target.to_bytes(2, "little") \
             + (0).to_bytes(2, "little") + speed.to_bytes(2, "little")
         self.bus.write(self.id, REG_ACC, params)
+        self._acc = params[0]
         return target
 
     def set_id(self, new_id: int) -> None:
@@ -552,6 +575,10 @@ class PositionTracker:
         port = self.bus.port
         fd = port.fd
         expect = 8 + (len(self._pkt) if self.bus.echo else 0)
+        if self.bus.waiting:                # a command wants the bus: let it go first
+            until = time.monotonic() + 0.05
+            while self.bus.waiting and time.monotonic() < until:
+                time.sleep(0.0001)
         with self.bus.lock:
             if self._dirty:                 # only after a failed read: costs a syscall
                 port.flush_input()
@@ -867,6 +894,7 @@ class Console(cmd.Cmd):
             print(data.hex(" "))
         elif a[0] == "write":
             self.servo.bus.write(self.servo.id, int(a[1], 0), bytes(int(x, 0) for x in a[2:]))
+            self.servo._acc = self.servo.mode = None   # may have changed behind their back
 
     def do_quit(self, arg):
         """quit: stop the servo and exit."""

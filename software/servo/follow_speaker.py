@@ -271,6 +271,7 @@ class Follower:
         self.recent = deque(maxlen=5)  # the last loud directions near the aim (median of 3)
         self.aligned = False           # the last ring came with the deck angle it is aligned to
         self.tag = "%d-" % os.getpid()
+        self.trace = None              # --trace: a deque of CSV lines for trace_writer
 
     def session_tag(self):
         """Names this servo session for the sound overlay (angle_sender, /sound "deck")."""
@@ -358,6 +359,8 @@ class Follower:
     # input: one /sound snapshot
     def on_sound(self, snap, t_rx_ns=None):
         t_rx_ns = self.clock() if t_rx_ns is None else t_rx_ns
+        if self.trace is not None:
+            self.trace.append("r,%d,%d,%s\n" % (t_rx_ns, self.session, snap.get("lag_ms")))
         fol = snap.get("follow")
         if fol is not None:
             self.page_enabled, self.page_t = bool(fol.get("enabled")), t_rx_ns
@@ -470,6 +473,8 @@ class Follower:
             self.aim_level += (level - self.aim_level) * (1 - math.exp(-max(t - self.aim_t, 0) / 2e9))
         self.aim_t = t
         self.loud = (t, self.aim % 360.0, level)
+        if self.trace is not None:
+            self.trace.append("m,%d,%d,%.2f,%.2f,%.2f\n" % (t, self.session, deg, self.aim, level))
         # its speed: a straight line through the last --vel-window s (so the deck keeps up
         # with a talker who walks, instead of stopping and starting again)
         self.aim_hist.append((t, self.aim))
@@ -580,6 +585,9 @@ class Follower:
             v = math.copysign(self.a.min_speed, err)
         v = max(-self.a.max_speed, min(self.a.max_speed, v))
         self.drive(round(v, 1) * self.sign)
+        if self.trace is not None:
+            self.trace.append("s,%d,%d,%.3f,%.2f,%.2f,%.1f,%.1f\n"
+                              % (now, self.session, theta, tgt, err, self.cmd, ff))
         self.check_stall(now, theta)
 
     def check_stall(self, now, theta):
@@ -617,10 +625,15 @@ class Follower:
                 self.error = None          # it moves again
             self.turn_from = None
         self.cmd = deg_s
+        if self.trace is not None:
+            self.trace.append("c,%d,%d,%.1f\n" % (self.clock(), self.session, deg_s))
+        t_w = time.monotonic_ns()
         if deg_s == 0.0:
             servo.stop(acc=self.a.acc)
         else:
             servo.spin(deg_s, acc=self.a.acc)
+        if self.trace is not None:
+            self.trace.append("w,%d,%d,%.2f\n" % (t_w, self.session, (time.monotonic_ns() - t_w) / 1e6))
 
     def rel_cw(self, room_deg, cam):
         """Bearing seen from the camera, clockwise from above (+ = right, like sound_map.py)."""
@@ -821,6 +834,9 @@ def build_parser():
                          "--sound-url, /follow/status; 'off' = don't)")
     ap.add_argument("--rate", type=float, default=25.0, help="control loop rate, Hz")
     ap.add_argument("--dry-run", action="store_true", help="simulated servo: nothing moves")
+    ap.add_argument("--trace", default=None,
+                    help="write servo angles, speed commands and control steps to this CSV")
+    ap.add_argument("--trace-minutes", type=float, default=20.0, help="--trace: for this long")
     ap.add_argument("--check", action="store_true",
                     help="turn the camera 30 deg to the left and back, to check the direction")
     ap.add_argument("--selftest", action="store_true", help="offline test, no servo or network")
@@ -884,6 +900,9 @@ def main():
         if args.mode == "speech":
             threading.Thread(target=sse_reader, args=(args.speech_url, f.on_speech, "speech", stop),
                              daemon=True).start()
+        if args.trace:
+            threading.Thread(target=trace_writer, args=(f, args.trace, args.trace_minutes, stop),
+                             daemon=True).start()
         if args.angle_to != "off" and not args.dry_run:
             threading.Thread(target=angle_sender, args=(f, args.angle_to, stop), daemon=True).start()
         status_url = args.status_url or args.sound_url.rsplit("/", 1)[0] + "/follow/status"
@@ -917,7 +936,10 @@ def main():
                     f.detach()
                     log.info("switched off: servo stopped and released")
                 f.error = None
+            t_a = time.monotonic_ns()
             f.step()
+            if f.trace is not None:
+                f.trace.append("L,%d,%d,%.2f\n" % (t_a, f.session, (time.monotonic_ns() - t_a) / 1e6))
             if now - last_status > 30:
                 last_status = now
                 log.info("status: %d rings, %d utterances used; servo %s",
@@ -956,6 +978,39 @@ def angle_sender(f, addr, stop, period=0.02):
             sock.sendto(json.dumps(msg).encode(), (host, int(port)))
         except OSError:
             pass
+
+
+def trace_writer(f, path, minutes, stop):
+    """--trace: what the deck did and what it was told, as CSV, for --trace-minutes.
+    Rows: kind, t_ns (Jetson monotonic), session, then per kind
+      a  servo angle sample (tracker, ~1 kHz): angle deg (unwrapped, servo frame)
+      c  speed command sent: deg/s (servo frame)
+      s  control step (--rate): angle, target (room), error, command, feed-forward
+      m  loud direction taken into the aim (--mode loudest): direction, aim, level
+      L  one control loop iteration: how long step() took, ms
+      w  one servo command: how long the bus write took, ms
+      r  a /sound event arrived: its lag_ms"""
+    f.trace = deque()
+    t_end = time.monotonic() + minutes * 60
+    log.info("trace: writing %s for %.0f min", path, minutes)
+    with open(path, "w") as out:
+        out.write("kind,t_ns,session,x1,x2,x3,x4,x5\n")
+        trk, last = None, 0
+        while not stop.wait(0.25) and time.monotonic() < t_end:
+            tr = f.tracker
+            if tr is not None and hasattr(tr, "samples"):
+                if tr is not trk:
+                    trk, last = tr, 0
+                for smp in list(tr.samples):
+                    if smp.t_ns > last:
+                        out.write("a,%d,%d,%.3f\n" % (smp.t_ns, f.session, smp.angle_deg))
+                        last = smp.t_ns
+            q = f.trace
+            while q:
+                out.write(q.popleft())
+            out.flush()
+    f.trace = None
+    log.info("trace: done (%s)", path)
 
 
 def status_poster(f, url, stop):
