@@ -1,4 +1,4 @@
-# Deck mount fit tests (mics and camera)
+# Deck mount fit tests (mics, camera, Pi and Feather pegs)
 
 Short OpenSCAD cut-outs of the mic posts and the camera mast on option 1's upper deck
 ([../option1-turntable/rig.py](../option1-turntable/rig.py): `make_mic_post()` and the mast in `make_upper_deck()`).
@@ -10,16 +10,18 @@ new upper deck ([../upper-deck/](../upper-deck/)) uses too: a fit changed there 
 |---|---|---|---|
 | Mic test | `out/stl/mic_test.stl` | 22 × 15 × 10 | One short mic post: board pocket (0.2 mm per side), 2 pilot holes of 2.2 mm for self-tapping screws (13 mm apart, matching the board's holes), ledge under the far long side and short ends. The pin side is fully open from the bed to the top |
 | Camera test | `out/stl/camera_test.stl` | 26 × 18 × 3.2 | Press fit, no screws: thin open frame (1.6 mm) with a Ø2.1 peg at each corner for the board's 4 corner holes (21 × 13.5 mm). No standoffs: the board sits right on the frame |
+| Peg test | `out/stl/peg_test.stl` | 53 × 53 × 11 | The press-fit pegs the upper deck uses for the Pi 4 and the Feather, 3 sizes each, labelled. Pi (short standoffs): Ø2.7 / 2.8 / 2.9 for its 2.7 mm holes. Feather (tall standoffs): Ø2.55 / 2.65 / 2.75 for its 2.54 mm holes. The deck uses the middle size of each |
 
 ```
 openscad -o out/stl/mic_test.stl    -D 'PART="mic"'    cad/deck-mount-tests/deck_mounts.scad
 openscad -o out/stl/camera_test.stl -D 'PART="camera"' cad/deck-mount-tests/deck_mounts.scad
+openscad -o out/stl/peg_test.stl    -D 'PART="pegs"'   cad/deck-mount-tests/deck_mounts.scad
 ```
 
 ## Print
 
-Both print as they lie, no supports. The mic post stands on the bed, pocket up; the camera frame lies flat, pegs
-up. PETG if you have it: the 2 mm pegs are less likely to snap off than in PLA.
+All print as they lie, no supports. The mic post stands on the bed, pocket up; the camera frame and the peg test
+lie flat, pegs up. PETG if you have it: the small pegs are less likely to snap off than in PLA.
 
 ## SEN0487 board
 
@@ -45,6 +47,13 @@ as 1.0 mm.
 >   (`CAM_HOLES_FROM_TOP = (2.0, 14.5)`). The board's holes are 13.5 mm apart (2.0 and 15.5), and the mount is now
 >   a press fit.
 
+## Pi 4 and Feather boards
+
+| | Holes | PCB |
+|---|---|---|
+| Raspberry Pi 4 | 4 × Ø2.7 on 58 × 49 mm, each in a Ø6 pad kept free of parts (official mechanical drawing) | 1.4 mm (typical) |
+| Feather RP2350 | 4 × 0.1" = Ø2.54, 45.72 × 17.78 mm apart (Adafruit's Feather spec) | 1.6 mm (assumed) |
+
 ## Fit test
 
 **Mics (SEN0487):** first test done: pocket and open pin side are good, but the 2.5 mm screw holes were just
@@ -55,3 +64,10 @@ thread and hold. Still too loose: 2.0; too hard to turn or the block splits: 2.3
 from the frame. It should need a firm push, sit flat on the frame, and not fall off when shaken. Too tight or
 a peg snaps: lower `PEG_D` to 2.05. Too loose: 2.15. If the pegs do not line up with the holes, measure the hole
 spacing and change `CAM_HOLE_DX` / `CAM_HOLE_DY`.
+
+**Pi 4 and Feather pegs:** not tested yet. Push one corner hole of the board onto each peg in turn, with the board
+lying off to the side of the row, not along it (the pegs sit on a diagonal so the board clears the others). The
+3 short pegs are for the Pi, the 3 tall ones for the Feather. Pick the size that needs a firm push and holds when
+you lift the board by its edge, without cracking the peg. Set it as `PI_PEG_D` / `FEA_PEG_D` in
+[../upper-deck/mounts.scad](../upper-deck/mounts.scad). If even the largest is loose, a drop of glue on each peg
+is fine.

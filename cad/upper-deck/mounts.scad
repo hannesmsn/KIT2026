@@ -1,4 +1,5 @@
-// Fit-tested mounts for the SEN0487 mic and the Joy-IT camera. Shared by
+// Fit-tested mounts for the SEN0487 mic and the Joy-IT camera, and the press-fit pegs for the Pi and Feather.
+// Shared by
 //   cad/deck-mount-tests/deck_mounts.scad   (the small test pieces)
 //   cad/upper-deck/upper_deck.scad          (the deck)
 // so a fit changed here changes both. Nothing is built at top level: `include` this file.
@@ -50,6 +51,22 @@ STANDOFF_L = 0.0;            // no offset: the board sits right on the frame (wa
 FRAME_T = 1.6;               // flat test frame thickness
 FRAME_W = 2.4;               // frame bar width
 
+/* [Pi 4 and Feather: press-fit pegs] */
+// Each standoff ends in a peg that goes up through the board's mounting hole, like the camera pegs.
+// Raspberry Pi 4, official mechanical drawing: 4 holes of 2.7 mm on 58 x 49 mm, each in a 6 mm pad kept free of
+// parts. PCB 1.4 mm (typical; not on the drawing).
+PI_HOLE = 2.7;
+PI_PCB_T = 1.4;
+PI_PAD_D = 6.0;              // standoff diameter = the board's free pad
+PI_PEG_D = 2.8;              // 0.1 over the hole, as the camera pegs. Pick from the peg test piece (2.7 / 2.8 / 2.9)
+// Adafruit Feather: "0.1 inch holes at each corner" (Adafruit's Feather spec), so 2.54 mm. PCB 1.6 mm (assumed).
+FEA_HOLE = 2.54;
+FEA_PCB_T = 1.6;
+FEA_PAD_D = 5.0;
+FEA_PEG_D = 2.65;            // 0.1 over. Pick from the peg test piece (2.55 / 2.65 / 2.75)
+BOARD_PEG_POKE = 0.8;        // peg tip above the board's top face
+BOARD_PEG_CHAMFER = 0.4;     // lead-in at the tip
+
 $fn = 64;
 eps = 0.01;
 
@@ -100,11 +117,14 @@ module mic_board(top) {
 // Camera: light frame through the 4 corner holes, a press-fit peg at each corner. Lies flat with the frame
 // on z = 0..t and the pegs pointing up (+z); the hole rectangle is centred on x = y = 0, top edge at +y.
 // ------------------------------------------------------------------------
-module peg() {
-    cylinder(d = PEG_D, h = PEG_H - PEG_CHAMFER + eps);
-    translate([0, 0, PEG_H - PEG_CHAMFER])
-        cylinder(d1 = PEG_D, d2 = PEG_D - 2 * PEG_CHAMFER, h = PEG_CHAMFER);
+// Press-fit peg: d wide, h tall, chamfered tip; base at z = 0
+module press_peg(d, h, chamfer) {
+    cylinder(d = d, h = h - chamfer + eps);
+    translate([0, 0, h - chamfer])
+        cylinder(d1 = d, d2 = d - 2 * chamfer, h = chamfer);
 }
+
+module peg() press_peg(PEG_D, PEG_H, PEG_CHAMFER);
 
 module camera_frame(t = FRAME_T) {
     pts = [for (sx = [-1, 1], sy = [-1, 1]) [sx * CAM_HOLE_DX / 2, sy * CAM_HOLE_DY / 2]];
@@ -133,4 +153,12 @@ module camera_board(z0, hole = CAM_HOLE) {
     }
     translate([-3.25, y_top - 12.0, z0 + CAM_PCB_T]) cube([6.5, 6.5, 4]);                  // lens block
     translate([-10.95, y_top - 22.8, z0 + CAM_PCB_T]) cube([21.9, 5.5, 2.5]);              // ribbon connector
+}
+
+// ------------------------------------------------------------------------
+// Board standoff: round post h tall (base at z = 0) with a press-fit peg on top for a board pcb_t thick
+// ------------------------------------------------------------------------
+module board_standoff(pad_d, h, peg_d, pcb_t) {
+    cylinder(d = pad_d, h = h);
+    translate([0, 0, h - eps]) press_peg(peg_d, pcb_t + BOARD_PEG_POKE + eps, BOARD_PEG_CHAMFER);
 }

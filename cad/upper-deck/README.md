@@ -11,7 +11,7 @@ camera mounts are the fit-tested ones from [../deck-mount-tests/](../deck-mount-
 | File | What |
 |---|---|
 | `upper_deck.scad` | The deck. Every dimension is a named constant at the top |
-| `mounts.scad` | Fit-tested mic holder and camera pegs, shared with the test pieces |
+| `mounts.scad` | Fit-tested mic holder, camera pegs and the Pi / Feather pegs, shared with the test pieces |
 | `out/stl/upper_deck.stl` | Printable part |
 | `out/preview_*.png` | Assembly (iso and top) and bare deck |
 
@@ -26,10 +26,10 @@ Rotation axis at x = y = 0. The camera looks along −y ("front"). Heights are a
 
 | Part | Where | Mount |
 |---|---|---|
-| 3 × SEN0487 mic | 90°, 210°, 330°. The MEMS sits on r = 70 mm (121 mm apart), board top 36 mm up. Pin side faces the axis | Fit-tested holder (pocket, 2 screws) on a U post open toward the axis. Leads drop down inside the U |
-| Camera | On the axis, lens 22 mm up, looking between the 210° and 330° mics (as the research notes ask), tilted up 8° (see below). The mic posts are 55° off its axis, just outside the roughly ±50° view | Fit-tested press-fit pegs on a frame leaning back 8° between two side towers |
-| Raspberry Pi 4 | Behind the camera, centre (10, 31). USB/Ethernet toward +x (free space for plugs), GPIO at the back, USB-C, HDMI and camera connector at the front | 4 standoffs, 6 mm |
-| Feather RP2350 | Left, centre (−49, 12), long side along y, USB-C toward the back | 4 standoffs, 7 mm, on ribs under its two short ends only |
+| 3 × SEN0487 mic | 90°, 210°, 330°. The MEMS sits on r = 150 mm (260 mm apart), board top 36 mm up. Pin side faces the axis | Fit-tested holder (pocket, 2 screws) on a U post open toward the axis. Leads drop down inside the U |
+| Camera | On the axis, lens 22 mm up, looking between the 210° and 330° mics (as the research notes ask), tilted up 8° (see below). The mic posts are 60° off its axis, outside the roughly ±50° view | Fit-tested press-fit pegs on a frame leaning back 8° between two side towers |
+| Raspberry Pi 4 | Behind the camera, centre (10, 31). USB/Ethernet toward +x (free space for plugs), GPIO at the back, USB-C, HDMI and camera connector at the front | 4 standoffs, 6 mm, each with a press-fit peg (Ø2.8 into the 2.7 mm holes) |
+| Feather RP2350 | Left, centre (−49, 12), long side along y, USB-C toward the back | 4 standoffs, 7 mm, with press-fit pegs (Ø2.65 into the 2.54 mm holes), on ribs under its two short ends only |
 | Leg pads | (±46.75, ±46.75) | Ø5.3 holes for the lower level's pegs |
 
 The deck plane is an X of ribs to the 4 legs, plus 3 mic arms from the centre. Each mic post is tied back into a
@@ -38,8 +38,8 @@ the ±2 mm the research asks for. Short ribs carry the Pi, Feather and camera to
 
 | | Old upper deck (rig.py) | v2 |
 |---|---|---|
-| Solid volume | 65 cm³ | 33 cm³ (deck plane 19, mic posts 11, camera stand 2, standoffs 1) |
-| Size | 154 × 155 × 97 mm | 144 × 130 × 40 mm |
+| Solid volume | 65 cm³ | 44 cm³ |
+| Size | 154 × 155 × 97 mm | 283 × 246 × 40 mm (mics on r = 150 mm) |
 | Camera | Mast, lens 80 mm up, screws | Stand on the axis, lens 22 mm up, tilted up 8°, press fit |
 | Mic mount | Pocket, no screws, pins on the wrong side | Fit-tested holder, 2 screws, pin side open |
 
@@ -77,13 +77,19 @@ keep the 4 leg positions.
 
 ## Print
 
-Underside on the bed, no supports, about 144 × 130 × 40 mm. It fits the Core One easily.
+Underside on the bed, no supports, about 283 × 246 × 40 mm. That needs the Core One L (300 × 300 mm bed); it does
+not fit the Core One. To print on the Core One, set `MIC_R` to 125 or less (about 240 × 210 mm).
 
 - PLA is fine; PETG is better for the camera pegs.
 - 0.2 mm layers, 3 walls. Most ribs then print solid; 15 % infill for the rest.
 - The camera pegs print lying sideways here, not standing up as in the flat test piece, so they come out slightly
   oval. If the camera is too tight or loose, change `PEG_D` in `mounts.scad` (2.05 / 2.15).
-- Overhangs: the mic screw blocks sit on 45° wedges, and the camera stand's bars bridge 26 mm between the towers.
+- The Pi and Feather pegs print standing up, as in the peg test piece. Print that first
+  ([../deck-mount-tests/](../deck-mount-tests/), `peg_test.stl`, a few minutes) and set `PI_PEG_D` / `FEA_PEG_D`
+  in `mounts.scad` to the size that held best.
+- Overhangs: the mic screw blocks sit on 45° wedges. The camera stand's two bars have a 45° chamfer underneath
+  instead of a flat 26 mm bridge (53° from horizontal with the tilt). What is left are the round undersides of the
+  camera pads and pegs.
   The camera frame leans back only 8°, so its back face prints without support.
 
 ## Hardware
@@ -91,8 +97,8 @@ Underside on the bed, no supports, about 144 × 130 × 40 mm. It fits the Core O
 | What | Screws |
 |---|---|
 | 3 mics | 2 each, the same self-tapping screws as in the mic fit test (2.2 mm holes) |
-| Raspberry Pi 4 | 4 × M2.5 × 10–12 self-tapping (2.2 mm holes, 10 mm of plastic under the board) |
-| Feather RP2350 | 4 × M2 × 6–8 self-tapping (1.7 mm holes) |
+| Raspberry Pi 4 | None: press it onto the 4 pegs |
+| Feather RP2350 | None: press it onto the 4 pegs |
 | Camera | None: press it onto the 4 pegs. Hold the frame from behind while pressing |
 | Ribbon | 15-pin Pi camera ribbon, 10 cm or longer |
 
@@ -104,7 +110,8 @@ Underside on the bed, no supports, about 144 × 130 × 40 mm. It fits the Core O
    the front, back under the stand between the towers, then up into the Pi's camera connector. That connector
    sits about 11 mm behind the Pi's front edge, between the second micro-HDMI and the audio jack. The ribbon
    needs one 45° fold to turn.
-3. Pi and Feather onto their standoffs. Feather USB-C to a Pi USB-A port (+x end).
+3. Press the Pi and the Feather onto their pegs. Push on the board right next to each hole, not on the parts.
+   To take a board off, lever it up a little at each corner in turn. Feather USB-C to a Pi USB-A port (+x end).
 4. Set the deck on the lower level's 4 pegs.
 
 The Pi's USB-C power plug points forward next to the camera, close to the edge of its view. An angled USB-C plug
@@ -127,9 +134,15 @@ Tilts of 12° and 20° pass after moving `CAM_Y` as described under Camera tilt.
 ## Estimates to check on the real parts
 
 - **Mic MEMS position:** 9.7 mm from the pin edge, measured off DFRobot's drawing (`MIC_PORT_FROM_PIN_EDGE`). It
-  sets where the mic lands on r = 70 mm.
+  sets where the mic lands on r = 150 mm.
 - **Camera lens:** 8.75 mm below the board's top edge (`CAM_LENS_FROM_TOP`), from the team's drawing.
+- **Board pegs:** Pi holes 2.7 mm (official drawing), PCB 1.4 mm (typical). Feather holes 0.1" = 2.54 mm (Adafruit's
+  Feather spec), PCB 1.6 mm (assumed). The peg test piece settles the fit; the pegs stick out 0.8 mm above the
+  board, so a thicker board still fits.
 - **Board heights:** Pi component heights come from rig.py's typical values (USB stack 16 mm). The Feather is
   taken as bare or with pins pointing down.
+- **Arm stiffness:** the mic arms are 6 × 4 mm ribs, now about 150 mm long, each tied back into a triangle. They
+  carry almost nothing, but if the posts wobble when the turntable stops, make the arms taller (`RIB_W`, `DECK_T`)
+  or add a rib between the posts.
 - **Balance:** the Pi sits off-centre (+x, +y). The bank on the lower level outweighs it by far, but put the bank
   so it evens this out.

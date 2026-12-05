@@ -1,12 +1,12 @@
 // Upper deck v2 for the option 1 turntable: as little plastic as the parts allow.
 //
 // A flat skeleton of ribs (the deck plane, DECK_T thick) carries:
-//   - 3 mic arms to r = 70 mm at 90 / 210 / 330 deg, each ending in a light U-shaped post with the fit-tested
+//   - 3 mic arms to r = 150 mm at 90 / 210 / 330 deg, each ending in a light U-shaped post with the fit-tested
 //     mic holder on top (pin side toward the axis; the leads drop down inside the U),
 //   - the camera on the rotation axis on a small stand, looking along -y between the two front mics
 //     (as the research notes ask), tilted up CAM_TILT degrees (no roll), held by the fit-tested press-fit pegs,
 //   - a Raspberry Pi 4 behind the camera and the Feather RP2350 on the left, both outside the camera's view,
-//     on self-tapping standoffs,
+//     on standoffs with press-fit pegs (no screws),
 //   - 4 leg pads for the lower level (power bank level), on the same pattern as option 1's hub.
 //
 // Coordinates (mm): z up, rotation axis = z axis, deck underside at z = 0, deck top at z = DECK_T.
@@ -34,7 +34,7 @@ RIB_W = 6.0;                 // main ribs: X to the legs, mic arms, Pi ribs
 TIE_W = 5.0;                 // ties and short ribs
 
 /* [Mics] */
-MIC_R = 70.0;                // MEMS element on this radius (mics 121 mm apart, as in option 1)
+MIC_R = 150.0;               // MEMS element on this radius (mics 260 mm apart). Deck about 276 x 245 mm: Core One L
 MIC_ANGLES = [90, 210, 330]; // the ties below assume these three
 MIC_Z = 36.0;                // mic board top above the deck top: over the camera (30.75) and the Pi's ports (23.5)
 MIC_PORT_FROM_PIN_EDGE = 9.7;// MEMS = the 4-pad part on DFRobot's drawing (measured off the drawing)
@@ -57,24 +57,20 @@ TOWER_FOOT = 12.0;           // towers reach forward to y = -TOWER_FOOT at the d
 /* [Raspberry Pi 4] */
 PI_L = 85.0;
 PI_W = 56.0;
-PI_T = 1.4;
 PI_POS = [10.0, 31.0];       // board centre. USB/Ethernet end toward +x, GPIO edge toward +y (back),
                              // USB-C, micro-HDMI and camera connector along the front edge
-PI_HOLES_U = [-39.0, 19.0];  // M2.5 holes, from the board centre along the long side
+PI_HOLES_U = [-39.0, 19.0];  // mounting holes (PI_HOLE in mounts.scad), from the board centre along the long side
 PI_HOLES_V = [-24.5, 24.5];
 PI_STANDOFF_H = 6.0;
-PI_STANDOFF_D = 6.0;
-PI_PILOT = 2.2;              // M2.5 self-tapping (same as the mic holes)
+PI_STANDOFF_D = PI_PAD_D;    // the pegs on top: PI_PEG_D in mounts.scad
 
 /* [Feather RP2350] */
 FEA_L = 50.8;
 FEA_W = 22.86;
-FEA_T = 1.6;
 FEA_POS = [-49.0, 12.0];     // board centre. Long side along y, USB-C toward +y (back)
-FEA_HOLES = [45.72, 17.78];  // 2.5 mm holes, along x along the long side
+FEA_HOLES = [45.72, 17.78];  // mounting holes (FEA_HOLE in mounts.scad): along the long side, across
 FEA_STANDOFF_H = 7.0;        // pins soldered pointing down clear the deck; the Pi's SD card slides out under it
-FEA_STANDOFF_D = 5.0;
-FEA_PILOT = 1.7;             // M2 self-tapping
+FEA_STANDOFF_D = FEA_PAD_D;  // the pegs on top: FEA_PEG_D in mounts.scad
 
 // ------------------------------------------------------------------------
 // Derived
@@ -164,6 +160,15 @@ module mic_post() {
 
 // Camera frame with the press-fit pegs pointing forward (-y), tilted up CAM_TILT, tied at both hole rows to
 // two upright side towers
+// Cross-section (y, z) of a bar along a hole row: STANDOFF_D tall, CAM_FRAME_T thick, with a 45 deg chamfer under
+// it (vertical back face, slope facing down and forward). A flat underside would be a 26 mm bridge; tilted back
+// CAM_TILT, the slope prints at 45 + CAM_TILT deg from horizontal.
+module cam_bar2d(z) {
+    zb = z - STANDOFF_D / 2;
+    polygon([[CAM_Y, z + STANDOFF_D / 2], [CAM_Y, zb], [CAM_Y + CAM_FRAME_T, zb - CAM_FRAME_T],
+             [CAM_Y + CAM_FRAME_T, z + STANDOFF_D / 2]]);
+}
+
 module camera_stand() {
     zr = CAM_ROWS_Z;
     yb = CAM_Y + CAM_FRAME_T;                     // frame back face
@@ -171,14 +176,14 @@ module camera_stand() {
     cam_tilt() {
         translate([0, yb, zr]) rotate([90, 0, 0]) camera_frame(CAM_FRAME_T);
         for (z = bars_z)
-            translate([-TOWER_X[1], CAM_Y, z - STANDOFF_D / 2]) cube([2 * TOWER_X[1], CAM_FRAME_T, STANDOFF_D]);
+            translate([-TOWER_X[1], 0, 0]) rotate([90, 0, 90]) linear_extrude(2 * TOWER_X[1]) cam_bar2d(z);
     }
     // each tower: the hull of its foot and the (tilted) ends of the two bars
     for (sx = [-1, 1])
         translate([sx > 0 ? TOWER_X[0] : -TOWER_X[1], 0, 0])
             rotate([90, 0, 90]) linear_extrude(TOWER_X[1] - TOWER_X[0]) hull() {
                 translate([-TOWER_FOOT, 0]) square([TOWER_FOOT + yb, eps]);
-                for (z = bars_z) cam_tilt2d() translate([CAM_Y, z - STANDOFF_D / 2]) square([CAM_FRAME_T, STANDOFF_D]);
+                for (z = bars_z) cam_tilt2d() cam_bar2d(z);
             }
 }
 
@@ -188,14 +193,12 @@ module deck() {
             linear_extrude(DECK_T) deck2d();
             translate([0, 0, DECK_T - eps]) {
                 for (a = MIC_ANGLES) mic_place(a) mic_post();
-                for (h = PI_HOLES) translate(h) cylinder(d = PI_STANDOFF_D, h = PI_STANDOFF_H + eps);
-                for (h = FEA_HOLES_XY) translate(h) cylinder(d = FEA_STANDOFF_D, h = FEA_STANDOFF_H + eps);
+                for (h = PI_HOLES) translate(h) board_standoff(PI_STANDOFF_D, PI_STANDOFF_H + eps, PI_PEG_D, PI_PCB_T);
+                for (h = FEA_HOLES_XY) translate(h) board_standoff(FEA_STANDOFF_D, FEA_STANDOFF_H + eps, FEA_PEG_D, FEA_PCB_T);
                 camera_stand();
             }
         }
         for (l = LEGS) translate([l[0], l[1], -1]) cylinder(d = LEG_PEG_D + LEG_PEG_CLEAR, h = DECK_T + 2);
-        for (h = PI_HOLES) translate([h[0], h[1], -1]) cylinder(d = PI_PILOT, h = DECK_T + PI_STANDOFF_H + 2);
-        for (h = FEA_HOLES_XY) translate([h[0], h[1], -1]) cylinder(d = FEA_PILOT, h = DECK_T + FEA_STANDOFF_H + 2);
     }
 }
 
@@ -218,17 +221,20 @@ PI_PARTS = [[29.0, 32.0, 15, 15, 2.4],     // SoC
 module pi_board() {
     translate([PI_POS[0] - PI_L / 2, PI_POS[1] - PI_W / 2, DECK_T + PI_STANDOFF_H]) {
         color("ForestGreen") difference() {
-            cube([PI_L, PI_W, PI_T]);
-            for (u = PI_HOLES_U, v = PI_HOLES_V) translate([u + PI_L / 2, v + PI_W / 2, -1]) cylinder(d = 2.75, h = 4);
+            cube([PI_L, PI_W, PI_PCB_T]);
+            for (u = PI_HOLES_U, v = PI_HOLES_V) translate([u + PI_L / 2, v + PI_W / 2, -1]) cylinder(d = PI_HOLE, h = 4);
         }
-        color("Silver") for (c = PI_PARTS) translate([c[0] - c[2] / 2, c[1] - c[3] / 2, PI_T]) cube([c[2], c[3], c[4]]);
+        color("Silver") for (c = PI_PARTS) translate([c[0] - c[2] / 2, c[1] - c[3] / 2, PI_PCB_T]) cube([c[2], c[3], c[4]]);
     }
 }
 
 module feather_board() {
     translate([FEA_POS[0], FEA_POS[1], DECK_T + FEA_STANDOFF_H]) {
-        color("MidnightBlue") translate([-FEA_W / 2, -FEA_L / 2, 0]) cube([FEA_W, FEA_L, FEA_T]);
-        color("Silver") translate([-4.5, FEA_L / 2 - 3 - 3.75, FEA_T]) cube([9, 7.5, 3.2]);   // USB-C
+        color("MidnightBlue") difference() {
+            translate([-FEA_W / 2, -FEA_L / 2, 0]) cube([FEA_W, FEA_L, FEA_PCB_T]);
+            for (a = [-1, 1], b = [-1, 1]) translate([a * FEA_HOLES[1] / 2, b * FEA_HOLES[0] / 2, -1]) cylinder(d = FEA_HOLE, h = 4);
+        }
+        color("Silver") translate([-4.5, FEA_L / 2 - 3 - 3.75, FEA_PCB_T]) cube([9, 7.5, 3.2]);   // USB-C
     }
 }
 
@@ -251,15 +257,21 @@ module assembly() {
 module keepouts() {
     zp = DECK_T + PI_STANDOFF_H;
     zf = DECK_T + FEA_STANDOFF_H;
-    // Pi board and everything on it, overhanging ports and SD card included
-    translate([PI_POS[0] - PI_L / 2 - 2.5, PI_POS[1] - PI_W / 2 - 1, zp + eps]) cube([PI_L + 5, PI_W + 1, 24]);
+    // Pi board and everything on it, overhanging ports and SD card included; the pegs go up through its holes
+    difference() {
+        translate([PI_POS[0] - PI_L / 2 - 2.5, PI_POS[1] - PI_W / 2 - 1, zp + eps]) cube([PI_L + 5, PI_W + 1, 24]);
+        for (h = PI_HOLES) translate([h[0], h[1], zp]) cylinder(d = PI_PEG_D + 0.4, h = PI_PCB_T + BOARD_PEG_POKE + 0.3);
+    }
     // under the Pi (solder joints, SD card): only the standoffs
     difference() {
         translate([PI_POS[0] - PI_L / 2 - 2.5, PI_POS[1] - PI_W / 2, zp - 2]) cube([PI_L + 2.5, PI_W, 2]);
         for (h = PI_HOLES) translate([h[0], h[1], zp - 3]) cylinder(d = PI_STANDOFF_D + 0.4, h = 4);
     }
     // Feather and its header pins, if soldered pointing down
-    translate([FEA_POS[0] - FEA_W / 2 - 0.5, FEA_POS[1] - FEA_L / 2 - 1.5, zf + eps]) cube([FEA_W + 1, FEA_L + 3, 15]);
+    difference() {
+        translate([FEA_POS[0] - FEA_W / 2 - 0.5, FEA_POS[1] - FEA_L / 2 - 1.5, zf + eps]) cube([FEA_W + 1, FEA_L + 3, 15]);
+        for (h = FEA_HOLES_XY) translate([h[0], h[1], zf]) cylinder(d = FEA_PEG_D + 0.4, h = FEA_PCB_T + BOARD_PEG_POKE + 0.3);
+    }
     for (s = [-1, 1]) translate([FEA_POS[0] + s * 10.16 - 1.3, FEA_POS[1] - 20.3, zf - 6.5]) cube([2.6, 40.6, 6.5]);
     // camera board (it rests on the frame face, so moved 0.01 off it), holes wide enough for the pegs
     camera_on_stand(hole = PEG_D + 0.4, gap = eps);
@@ -274,7 +286,7 @@ module keepouts() {
     translate([-9, CAM_Y - 6, DECK_T + eps]) cube([18, 6 + CAM_FRAME_T + 4, 6.5]);
     // camera view: +/-50 deg across, -45..+45 deg up and down around the (tilted) axis, from the front of the
     // lens, above the deck
-    view_d = 105;
+    view_d = MIC_R + 30;          // reaches past the mic posts
     intersection() {
         cam_tilt_abs() hull() {
             translate([0, CAM_Y - CAM_PCB_T - 4, DECK_T + CAM_LENS_Z]) cube(0.1, center = true);
