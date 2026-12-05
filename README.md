@@ -51,7 +51,7 @@ Accuracy in simulation with this geometry: about **1–2° from 0.5 to 3 m**. So
 - **Bearings of high sounds:** the 2D tools (`doa_live.py`, `sound_map.py`, `dist_map.py`) assume each sound comes from the plane of the mics. In simulation they get the bearing wrong for sounds 30° or more above the mics (median 27–70° off, sometimes the opposite direction); the 3D search stays within 1–2° at every elevation.
 - `--save` writes the points to `recordings/pointmap_<time>.json` + `.png`.
 
-**Multi-person tracking (`software/tracking/`, test stage, simulation only):** people around the deck with ids that survive the deck's turns. It combines YOLO person boxes and sound bearings in the room's frame. A person behind the deck is first *heard*, then *seen* once the camera turns there. `python tools/sim_people.py` compares it with the camera page's tracker on simulated scenes. It is not wired into the live pipeline yet; see `software/tracking/README.md`. **Other Claude: please try it out; the steps are at the top of that README (version "Hannes test").**
+**Multi-person tracking (`software/tracking/`, test stage, simulation only):** people around the deck with ids that survive the deck's turns. It combines YOLO person boxes and sound bearings in the room's frame. A person behind the deck is first *heard*, then *seen* once the camera turns there. `python tools/sim_people.py` compares it with the camera page's tracker on simulated scenes. It is not wired into the live pipeline yet; see `software/tracking/README.md`. **Claude connected to the device: please try out version "Hannes test", first the two-person tracking, then the distance tracking (point map). The steps are in `software/tracking/README.md`, section "Try it out".**
 
 ---
 
