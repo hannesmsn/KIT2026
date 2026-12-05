@@ -12,7 +12,7 @@ named constant at the top of its `.scad` file.
 |---|---|---|---|---|
 | Upper deck v2 | [upper-deck/](upper-deck/) | Turns. 3 mics on r = 150 mm at 90°, 210°, 330°; camera on the axis, tilted up 8°; Pi 4 and Feather on press-fit pegs | 283 × 246 × 40 mm, 44 cm³ | `upper_deck_0.4n_0.15mm_PLA_COREONEL_3h13m.bgcode`: Core One L, 0.15 mm |
 | Lower level | [lower-level/](lower-level/) | Turns. Holds the 135 × 69 × 16 mm power bank; 4 legs carry the deck; screwed to the servo horn | 143 × 104 × 27.5 mm, 32 cm³ | Shared plate below, or `lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode` alone |
-| Servo holder | [servo-holder/](servo-holder/) | Fixed base. A bin round the servo, 17 mm of room under it for the cable, 4 flat feet | 154 × 154 × 45.6 mm, 21 cm³ | `lower_level_servo_holder_0.4n_0.2mm_PLA_COREONEL_2h22m.bgcode`: both parts on one Core One L plate, 2 h 22 min and 44 g estimated |
+| Servo holder | [servo-holder/](servo-holder/) | Fixed base. A short bin round the lower half of the servo, 6 mm under it for the wire, 4 short arms with a Ø3.4 screw hole at each end for home-made stabilising arms | 88 × 68 × 22.2 mm, 11.6 cm³ | `lower_level_servo_holder_0.4n_0.2mm_PLA_COREONE_1h17m.bgcode`: both parts on one Core One plate, 1 h 18 min and 34 g estimated |
 
 Fit-tested already: the servo horn screw pattern ([servo-horn-adapter/](servo-horn-adapter/)), the mic holder and
 the camera pegs ([deck-mount-tests/](deck-mount-tests/)). Slicer estimates have run about 5 % short: the upper deck's
@@ -34,9 +34,9 @@ axis is the z axis, z = 0 is the upper deck's underside, and front is −y (wher
 | −3 to −19 | Power bank, 3 mm under the deck |
 | −19 to −24 | Lower level's floor |
 | −24 | Servo horn's top face: the joint between turning and fixed |
-| −26.6 to −58.6 | Servo case |
-| −30 | Top of the holder's bin, 1.9 mm under the horn |
-| −75.6 | Table, the holder's print bed |
+| −28.7 to −57.7 | Servo case (the bottom pad reaches −59.2) |
+| −43 | Top of the holder's bin, half way up the case |
+| −65.2 | Table, the holder's print bed |
 
 The joints, top to bottom:
 
@@ -45,8 +45,10 @@ The joints, top to bottom:
    the Feather, at −x. Once glued, the deck stays on.
 2. **Lower level on the servo horn:** 4 × M3×6 through Ø3.4 holes on a 10 mm square. The heads sink into counterbores
    under the bank, so screw this before the bank goes in. This is the only screwed joint in the rig.
-3. **Servo in the holder:** plug the cable in, then drop the servo in from above, horn up. The bin's corners stop it
-   turning and gravity holds it down; it sits on 4 corner ledges under its case. Only the top horn is fitted.
+3. **Servo in the holder:** plug the cable in, lead it out through a window at the bottom of either long wall, then
+   drop the servo in from above, horn up. The bin's walls stop it turning and the rig's weight holds it down; it sits
+   on 2 rails under its bottom pad and 2 ledges at its horn end. Only the top horn is fitted. The holder's 4 arms
+   take home-made stabilising arms on one Ø3.4 screw each; clamp or weigh those down (see the holder's README).
 4. **Power bank:** slides in from +x, port end first, until 2 snap arms click behind it; pull firmly toward +x to
    take it out. The port end (−x) stays open for the USB-C cable to the Pi's socket at about (−21, 3) on the deck,
    and for a charger.
@@ -71,12 +73,12 @@ python cad/servo-holder/make_plate.py           # lower level + holder side by s
 .venv/Scripts/python cad/assembly/build_assembly.py
 ```
 
-Slice by loading the settings from an existing print file. The shared plate used the Core One L settings of
-`trash/gcode/upper_deck_R15.bgcode` with 0.2 mm layers (the kept `upper_deck_…_3h13m.bgcode` gives 2 h 28 min
-instead, its settings differ slightly):
+Slice by loading the settings from an existing print file. The shared plate (lower level and servo holder) uses the
+Core One settings of `gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode`, 0.2 mm layers. On the Mac the console
+binary is `"/Applications/Original Prusa Drivers/PrusaSlicer.app/Contents/MacOS/PrusaSlicer"`:
 
 ```
-prusa-slicer-console --export-gcode --load cad/trash/gcode/upper_deck_R15.bgcode --layer-height 0.2 --dont-arrange --center 150,150 --output cad/gcode/<name>.bgcode cad/servo-holder/out/plate.stl
+prusa-slicer-console --export-gcode --load cad/gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode --dont-arrange --center 125,110 --output cad/gcode/<name>.bgcode cad/servo-holder/out/plate.stl
 ```
 
 Every `.scad` file has a clash check: `openscad -o check.stl -D 'PART="check"' <file>.scad` must answer
@@ -120,18 +122,19 @@ in its `.scad` file.
 - [ ] Print the peg test in [deck-mount-tests/](deck-mount-tests/) (`peg_test.stl`, a few minutes) and set
   `PI_PEG_D` and `FEA_PEG_D` in `mounts.scad` before printing the upper deck.
 - [ ] Check the deck pegs: Ø5.4 into Ø5.3 is untested. Too tight: `PEG_D = 5.35`; too loose: 5.5.
-- [ ] Check the servo seat: the connector and bottom-pad positions were read off the drawing (±1 mm). If the servo
-  rocks instead of sitting on all 4 ledges, make `LEDGE_X_FAR` smaller; if it will not go in, raise `FIT` to 0.4.
-- [ ] Check the cable room: 17 mm under the servo (`PLUG_ROOM`) assumes a plug about 10 mm long. Each mm less saves
-  about 5 layers of print time.
+- [ ] Check the servo seat: the holder is now measured on Waveshare's STEP model, so the fit should be right. If
+  the servo will not go in, raise `FIT` to 0.4.
+- [ ] Check the wire room: 6 mm under the servo's pad (`CABLE_ROOM`) assumes the plug ends about flush with the pad.
+  If it sticks out further, raise `CABLE_ROOM`.
 - [ ] Check the bank: 135 × 69 × 16 mm is from the data sheet. If the snap arms are too stiff (estimate about 20 N to
   pull out), use `ARM_T = 1.6` or `TOOTH = 1.2`.
 - [ ] Decide on the lazy-Susan bearing. The whole turning part (about 0.5 kg) now rides on the servo's horn alone;
   nothing in the printed parts uses the bearing.
 - [ ] Add the servo holder to [assembly/](assembly/). The model still has a placeholder servo with "orientation
   open" and no holder; the holder fixes it: case along +x from the shaft, x −10.1 to 35.1.
-- [ ] Check stability: the feet reach 72 mm out and the rig tips past about 40°. Longer flat feet (`FOOT_A`, room up
-  to about 78 on the Core One L plate) cost almost no print time.
+- [ ] Build the stabilising arms and screw them to the holder's 4 arm ends (one Ø3.4 hole each, positions in the
+  holder's README). Clamp or weigh them down: resting on the table, the rig slides at about 0.15 N·m, less than a
+  hard start needs. Or ramp the servo to speed over 0.3 s or more.
 
 The balance is fine as designed: with the bank centred, the turning part's centre of mass sits about 5 mm behind
 the axis.
