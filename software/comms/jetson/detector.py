@@ -241,6 +241,10 @@ class DetectorWorker:
         self.model = model
         self.max_fps = max_fps            # 0 = as fast as frames come (and the GPU allows)
         self.on_result = on_result
+        # more consumers of each result: fn(rgb, dets, info) with the letterboxed RGB picture
+        # the boxes came from (software/tracking/people_service.py). Called on this thread:
+        # keep them quick (hand the frame to your own thread).
+        self.listeners = []
         self._frame = None
         self._cond = threading.Condition()
         self.frame_size = (1640, 1232)
@@ -267,5 +271,10 @@ class DetectorWorker:
                 time.sleep(1)
                 continue
             self.on_result(dets, info, (time.monotonic() - t0) * 1000)
+            for fn in self.listeners:
+                try:
+                    fn(rgb, dets, info)
+                except Exception:
+                    log.exception("detector listener failed")
             if self.max_fps > 0:          # leave the GPU to Whisper in between
                 time.sleep(max(0.0, t0 + 1.0 / self.max_fps - time.monotonic()))

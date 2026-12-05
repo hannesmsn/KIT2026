@@ -22,6 +22,7 @@ Needs only what JetPack ships: python3-gi + GStreamer (h264parse, avdec_h264, jp
 import argparse
 import json
 import logging
+import math
 import os
 import queue
 import socket
@@ -582,6 +583,7 @@ PAGE = r"""<!doctype html>
  .sw[aria-checked=true] .k{border-color:var(--or);background:var(--or)}
  .sw[aria-checked=true] .k:after{left:14px;background:var(--bg)}
  #folState{font:12px var(--mono);color:var(--mut)} #folState.bad{color:var(--red)}
+ #voiceState{font:12px var(--mono);color:var(--or)} #voiceState.bad{color:var(--red)}
  .lang{display:inline-flex;border:1px solid var(--line);margin-left:auto}
  .lang button{font:500 13px var(--mono);background:none;border:0;color:var(--mut);padding:0 12px;height:38px;cursor:pointer}
  .lang button.on{background:var(--ink);color:var(--bg)}
@@ -661,6 +663,7 @@ PAGE = r"""<!doctype html>
   <div class="act">
    <button class="sw" id="follow" role="switch" aria-checked="false"><span class="k"></span>Follow speaker</button>
    <span id="folState"></span>
+   <span id="voiceState" title="Last voice command (software/voice)"></span>
    <span class="lang" title="Language Whisper listens for"><button data-lang="de">DE</button><button data-lang="en">EN</button></span>
   </div>
   <section id="tx" hidden><ul id="txList"><li class="none">Nothing said yet</li></ul></section>
@@ -669,6 +672,7 @@ PAGE = r"""<!doctype html>
   <section><h2>View<small>stays when Bench is closed</small></h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
    <label><input type="checkbox" id="peopleOnly" checked>People only</label>
+   <label><input type="checkbox" id="markSpk" checked>Mark speaker</label>
    <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
    <label><input type="checkbox" id="showTx">Transcript</label></div></section>
   <section><h2>Sound in the picture</h2>
@@ -934,7 +938,19 @@ function readout(){const s=snd||{};
 function sndPanel(){const s=snd||{};
   led('lMic',s.off?null:!!s.connected,s.off?'off':s.connected?'':'no data');
   const [a,b]=readout(); $('rdName').textContent=a; $('rdDir').textContent=b;
-  sfShow(); folShow(); onsetList();}
+  sfShow(); folShow(); modesShow(); onsetList();}
+// ---- voice commands (software/voice/voice_commands.py, POST /modes; /sound "modes")
+// Marking and meeting are applied when the voice changes them; the checkboxes work as before.
+let modesV=0;
+function modesShow(){const m=snd&&snd.modes; if(!m) return;
+  if(m.version!==modesV){modesV=m.version;
+    const set=(id,v)=>{const el=$(id); if(v==null||el.checked===v) return; el.checked=v; el.dispatchEvent(new Event('change'));};
+    if(m.marking!=null){set('markSpk',m.marking); set('showSpeech',m.marking);}
+    if(m.meeting!=null) set('showTx',m.meeting);}
+  const v=m.voice, el=$('voiceState');
+  if(!v||v.age>8){el.textContent=''; return;}
+  el.textContent=v.ok?'\u{1F3A4} '+v.command:'\u{1F3A4} ? "'+v.heard+'"'; el.className=v.ok?'':'bad';
+  el.title=`heard: "${v.heard}"`;}
 function onsetList(){if(!bench()) return; const h=(snd&&snd.hits||[]).filter(t=>t.age<60).slice(-8).reverse();
   $('onsets').innerHTML=h.length?h.map(t=>{const r=Math.round(rel(t.deg)); return `<li><b>${r>0?'+':''}${r}°</b> ${t.age.toFixed(1)} s</li>`;}).join(''):'<li>none yet</li>';}
 // ---- speech filter (POST /speech_filter; /sound reports it back)
@@ -976,7 +992,7 @@ function draw(){
     if($('showBoxes').checked) for(const d of dets){          // no labels; slightly rounded corners
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
       const r=Math.min(10,W*0.08,H*0.08);
-      if(d===best){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
+      if(d===best&&$('markSpk').checked){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.roundRect(X+.5,Y+.5,W,H,r); ctx.stroke(); ctx.globalAlpha=1;}}
   }
   drawBubbles(w,h,now); drawScope();
@@ -995,26 +1011,52 @@ const HEAT_LAG_MS=300;                 // the heatmap trails the voice (smoothin
 let tracks=[], nextTid=1, votes=[];    // track {id, box, seenT, hotT}; vote {t, id, heat}
 const utts=new Map();                  // utt -> {utt, text, final, t, tid}
 let speech=null;                       // the latest utterance (the transcript's live line)
+window.kitSpeech={get tracks(){return tracks}, get votes(){return votes}, utts};   // read-only look for debugging (console)
 const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
   const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
+function sizeW(b){  // far-away (small) people are rarely the one the deck hears: weight by box height
+  return Math.min(1,Math.max(0.15,Math.pow((b[3]-b[1])/0.4,0.75)));}
+const bcx=b=>(b[0]+b[2])/2, boxH=b=>b[3]-b[1];
+const shiftBox=(b,dx)=>[b[0]+dx,b[1],b[2]+dx,b[3]];
 function updateTracks(r,now){  // per detection result: track ids and the heat vote
-  const persons=(r.detections||[]).filter(d=>d.name==='person'), pairs=[];
-  for(const tr of tracks) for(const d of persons){
-    const v=iou(d.box,tr.box), bw=Math.max(0.02,tr.box[2]-tr.box[0]);
-    const dist=Math.hypot((d.box[0]+d.box[2]-tr.box[0]-tr.box[2])/2,(d.box[1]+d.box[3]-tr.box[1]-tr.box[3])/2)/bw;
-    const s=v>=0.3?v:(dist<0.5?0.29*(1-dist):0);   // overlap first; a short jump (dropped frames) second
-    if(s>0) pairs.push([s,tr,d]);}
-  pairs.sort((a,b)=>b[0]-a[0]);
-  const usedT=new Set(), usedD=new Set();
-  for(const [,tr,d] of pairs){if(usedT.has(tr)||usedD.has(d)) continue;
-    usedT.add(tr); usedD.add(d); tr.box=d.box; tr.seenT=now; d.tid=tr.id;}
-  for(const d of persons) if(!usedD.has(d)){const tr={id:nextTid++, box:d.box, seenT:now, hotT:-1e9}; tracks.push(tr); d.tid=tr.id;}
+  const persons=(r.detections||[]).filter(d=>d.name==='person'), usedT=new Set(), usedD=new Set(), got=[];
+  const like=(tr,d,lo)=>{const q=boxH(d.box)/Math.max(0.01,boxH(tr.box)); return q>lo&&q<1/lo;};   // about the same size
+  const take=pairs=>{pairs.sort((a,b)=>b[0]-a[0]);
+    for(const [,tr,d] of pairs){if(usedT.has(tr)||usedD.has(d)) continue; usedT.add(tr); usedD.add(d); got.push([tr,d]);}};
+  // 1: overlap with where each track should be now (it keeps its sideways speed: the deck turns)
+  const pred=tr=>shiftBox(tr.box,Math.max(-0.5,Math.min(0.5,(tr.vx||0)*(now-tr.seenT))));
+  let pairs=[];
+  for(const tr of tracks) for(const d of persons){const v=iou(d.box,pred(tr)); if(v>=0.3&&like(tr,d,0.5)) pairs.push([v,tr,d]);}
+  take(pairs);
+  // 2: the rest moved with the picture: shift them by the median move of those just matched,
+  // then overlap, else a short jump to a box of about the same size (never a far-away person)
+  const moves=got.map(([tr,d])=>bcx(d.box)-bcx(pred(tr))).sort((a,b)=>a-b), pan=moves.length?moves[moves.length>>1]:0;
+  pairs=[];
+  for(const tr of tracks) if(!usedT.has(tr)) for(const d of persons) if(!usedD.has(d)&&like(tr,d,0.6)){
+    const p=shiftBox(pred(tr),pan), v=iou(d.box,p);
+    const dist=Math.hypot(bcx(d.box)-bcx(p),(d.box[1]+d.box[3]-p[1]-p[3])/2)/Math.max(0.02,p[2]-p[0],d.box[2]-d.box[0]);
+    const s=v>=0.2?v:(dist<0.6?0.19*(1-dist):0); if(s>0) pairs.push([s,tr,d]);}
+  take(pairs);
+  for(const [tr,d] of got){const dt=Math.max(1,now-tr.seenT), vx=(bcx(d.box)-bcx(tr.box))/dt;
+    tr.vx=dt<500?0.5*(tr.vx||0)+0.5*vx:0; tr.box=d.box; tr.seenT=now; d.tid=tr.id;}
+  for(const tr of tracks) if(!usedT.has(tr)) tr.box=shiftBox(tr.box,pan);   // unseen: keep it moving with the picture
+  for(const d of persons) if(!usedD.has(d)){const tr={id:nextTid++, box:d.box, seenT:now, hotT:-1e9, vx:0}; tracks.push(tr); d.tid=tr.id;}
   tracks=tracks.filter(tr=>now-tr.seenT<DROP_MS);
-  let hot=null, hotHeat=HOT*0.8;
-  for(const d of persons){const v=heatAt(d); if(v>hotHeat){hot=d; hotHeat=v;}}
-  if(hot){votes.push({t:now, id:hot.tid, heat:hotHeat});
+  // the vote: the person nearest the heat's peak column, weighted by size (not just any box the band crosses)
+  const prof=colProfile(); let hot=null, hotV=0, hotHeat=0;
+  if(prof) for(const d of persons){const h=heatNear(d.box,prof), v=h*sizeW(d.box); if(v>hotV&&h>HOT*0.8){hot=d; hotV=v; hotHeat=h;}}
+  if(hot){votes.push({t:now, id:hot.tid, heat:hotV});
     if(hotHeat>HOT){const tr=tracks.find(t=>t.id===hot.tid); if(tr) tr.hotT=now;}}
   while(votes.length&&now-votes[0].t>30000) votes.shift();}
+function colProfile(){  // the heatmap's column maxima, 0..1 (the mics give the bearing, hardly the height)
+  if(!sndMap||!snd||!snd.connected) return null;
+  const W=snd.w, H=snd.h, p=new Float32Array(W);
+  for(let x=0;x<W;x++){let m=0; for(let y=0;y<H;y++) m=Math.max(m,sndMap[y*W+x]); p[x]=m/255;}
+  return p;}
+function heatNear(b,prof){  // heat of the band nearest the box's middle: the profile, weighted around the box centre
+  const W=prof.length, c=bcx(b), sg=Math.max(0.25*(b[2]-b[0]),0.035); let m=0;
+  for(let x=0;x<W;x++){const g=Math.exp(-0.5*(((x+0.5)/W-c)/sg)**2); if(g>0.05) m=Math.max(m,prof[x]*g);}
+  return m;}
 // The deck's own speech streams (transcriber inputs): the speaking person, and a second
 // person talking at the same time (doa_live --speech2-to, only while there is one).
 const DECK=new Set(['tcp:5701','tcp:5703']);
@@ -1022,25 +1064,53 @@ function colDeg(u){  // bearing (deck frame, now) of picture column u (0..1), fr
   const c=snd&&snd.cols_deg; if(!c||c.length<2) return null;
   const x=Math.min(Math.max(u,0),1)*(c.length-1), i=Math.min(Math.floor(x),c.length-2), f=x-i;
   return ((c[i]+f*wrapDeg(c[i+1]-c[i]))%360+360)%360;}
-function byBearing(deg,now){  // the person box at bearing deg, or null when nobody in view is there
-  let best=null, bd=1e9;
+function byBearing(deg,now,prev){  // the person at bearing deg: a track id, null (nobody in view there), undefined (no geometry)
+  // Each box scores by how near deg is to its middle (relative to its width) times its size
+  // weight, so a big near person whose box covers deg beats a small far one that happens to
+  // sit right on it; a far person still gets it when nobody near is there.
+  let best=null, bs=0, ps=0;
   for(const tr of tracks){if(now-tr.seenT>LOST_MS) continue;
     const a=colDeg(tr.box[0]), b=colDeg(tr.box[2]); if(a==null||b==null) return undefined;
     const half=Math.abs(wrapDeg(b-a))/2, c=(a+wrapDeg(b-a)/2+360)%360, d=Math.abs(wrapDeg(deg-c));
-    if(d<=half+8&&d<bd){best=tr; bd=d;}}
+    if(d>half+(tr.id===prev?20:8)) continue;   // its own person gets slack: the boxes lag the deck when it turns
+    const s=sizeW(tr.box)*Math.exp(-0.5*(d/(0.7*half+6))**2);
+    if(tr.id===prev) ps=s;
+    if(s>bs){best=tr; bs=s;}}
+  if(ps>0&&ps>=0.6*bs) return prev;   // a sentence stays on its person unless another fits clearly better
   return best?best.id:null;}
-function attribute(r,now){  // whose utterance r is: a track id, or null (nobody in view)
-  // Each deck stream was steered at one person, and the event says where ("deg", the bearing
-  // then; "deg_now", turned with the deck since): the box there said it. This also holds when
-  // two people talk at once, where the heat would give both sentences to the louder one.
-  const deg=r.deg_now??r.deg;
-  if(deg!=null){const id=byBearing(deg,now); if(id!==undefined) return id;}
+function sayDeg(r){  // the bearing the sentence r came from (deck frame, now), or null
+  // Each deck stream is steered at one person ("deg", the bearing then; "deg_now", turned with
+  // the deck since), but the filter turns a talker 20-40 deg away down by only a few dB, so a
+  // stream steered at A also transcribes B. "doa" (receiver) has the heat map's peaks while it
+  // was said: the steered bearing holds if one of them is there (also when two talk at once),
+  // else the sentence goes to the strongest one.
+  const deg=r.deg_now??r.deg, pk=r.doa&&r.doa.peaks;
+  if(!pk||!pk.length) return deg;
+  if(deg!=null&&pk.some(([d,rel])=>rel>=0.35&&Math.abs(wrapDeg(d-deg))<=STEER_TOL)) return deg;
+  return pk[0][0];}
+const STEER_TOL=15;   // deg: a heard peak this near the steered bearing is its talker
+function markCopies(){  // the same sentence from both deck streams (the other one's talker leaked in): hide one
+  const us=[...utts.values()].filter(u=>u.text&&u.t1n!=null);
+  for(const u of us) u.copy=false;
+  for(let i=0;i<us.length;i++) for(let j=i+1;j<us.length;j++){const u=us[i], v=us[j];
+    if(u.source===v.source||u.tid!==v.tid||u.copy||v.copy) continue;
+    const ov=Math.min(u.t1n,v.t1n)-Math.max(u.t0n,v.t0n), short=Math.min(u.t1n-u.t0n,v.t1n-v.t0n);
+    if(ov<0.5*short) continue;
+    // keep the one whose stream was steered where it came from; else the first stream's
+    const lose=u.moved!==v.moved?(u.moved?u:v):(u.source==='tcp:5703'?u:v);
+    lose.copy=true;}}
+function attribute(r,now,prev){  // whose utterance r is: a track id, or null (nobody in view)
+  // The person at the bearing it came from (sayDeg): the box there said it. This also holds
+  // when two people talk at once, where the heat would give both sentences to the louder one.
+  const deg=sayDeg(r);
+  if(deg!=null){const id=byBearing(deg,now,prev); if(id!==undefined) return id;}
   // No bearing (or no picture geometry yet): the track that was hottest while it was spoken.
   // A partial covers the audio up to about infer_ms ago; a final also has ~0.5 s of silence at its end.
   const end=now-(r.infer_ms||0)-(r.type==='final'?500:0)+HEAT_LAG_MS, start=end-(r.audio_s||0)*1000-300;
   const score=new Map();
   for(const v of votes) if(v.t>=start&&v.t<=end) score.set(v.id,(score.get(v.id)||0)+v.heat);
   let id=null, m=0; for(const [k,s] of score) if(s>m){m=s; id=k;}
+  if(prev!=null&&(score.get(prev)||0)>=0.6*m&&tracks.some(t=>t.id===prev)) id=prev;
   if(id==null){  // nobody was hot while it was said: the latest speaker, if recent
     let t=null; for(const tr of tracks) if(now-tr.hotT<SPEAKER_MS&&(!t||tr.hotT>t.hotT)) t=tr;
     if(t) id=t.id;}
@@ -1058,7 +1128,7 @@ let simT=null;
 function drawBubbles(w,h,now){
   const on=$('showSpeech').checked, per=new Map(); let newest=null;
   if(on) for(const u of utts.values()){
-    if(!u.text||now-u.t>FINAL_MS) continue;
+    if(!u.text||u.copy||now-u.t>FINAL_MS) continue;
     if(!newest||u.utt>newest.utt) newest=u;
     const tr=u.tid==null?null:tracks.find(t=>t.id===u.tid); if(!tr||now-tr.seenT>LOST_MS) continue;  // turned away, out of view
     const p=per.get(u.tid); if(!p||u.utt>p.u.utt) per.set(u.tid,{u,tr});}
@@ -1180,11 +1250,13 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
     if(item){item.text=r.text; item.tr=null; translate(r.text).then(tr=>{if(tr){item.tr=tr; if(u) u.tr=tr; showTx();}});}
     showTx(); return;}
   if(!u){u={utt:r.utt, tid:null}; utts.set(r.utt,u);}
-  const deg=r.deg_now??r.deg, tid=attribute(r,now);
+  const deg=sayDeg(r), steer=r.deg_now??r.deg, tid=attribute(r,now,u.tid);
   // re-decided on each partial, fixed by the final; a bearing with nobody there: a caption
   if(tid!=null||(deg!=null&&snd&&snd.cols_deg)) u.tid=tid;
-  Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source}); speech=u;   // speech: the latest, for the transcript
-  if(u.final){const it={utt:r.utt, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
+  Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source,
+    moved:steer!=null&&deg!==steer, t0n:r.t_start_ns, t1n:r.t_end_ns}); speech=u;   // speech: the latest, for the transcript
+  markCopies();
+  if(u.final&&!u.copy){const it={utt:r.utt, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
     heard.unshift(it); heard.length=Math.min(heard.length,30);
     translate(r.text).then(tr=>{if(tr&&it.text===r.text){it.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
@@ -1329,7 +1401,16 @@ class FollowState:
         self.enabled = False
         self.status: dict = {}
         self.t_status = None
+        self.turn = None                # {"id", "deg", "t"}: the last turn request
+        self._turn_id = 0
         self._lock = threading.Lock()
+
+    def request_turn(self, deg):
+        """Turn the deck by deg (+ = right, clockwise seen from above); None cancels a turn
+        on the way. The follower takes it from /sound "follow" "turn" (shown for 10 s)."""
+        with self._lock:
+            self._turn_id += 1
+            self.turn = {"id": self._turn_id, "deg": deg, "t": time.monotonic()}
 
     def report(self, status):
         with self._lock:
@@ -1341,29 +1422,81 @@ class FollowState:
             out: dict = {"enabled": self.enabled, "running": age is not None and age < 3.0}
             if out["running"]:
                 out.update(self.status)
+            tr = self.turn
+            if tr is not None and time.monotonic() - tr["t"] < 10.0:
+                out["turn"] = {"id": tr["id"], "deg": tr["deg"],
+                               "age": round(time.monotonic() - tr["t"], 2)}
+            return out
+
+
+class ModeState:
+    """What the voice commands switched (software/voice/voice_commands.py, POST /modes), for
+    the page: "marking" (orange box and speech bubbles on whoever speaks), "meeting" (the
+    meeting transcript is being written; the page shows its transcript list), and the last
+    command heard ("voice"), which the page shows for a few seconds. "version" counts the
+    changes: the page applies marking/meeting only when it changes, so its own checkboxes
+    keep working in between. None = never set since the receiver started."""
+
+    def __init__(self):
+        self.marking = None
+        self.meeting = None
+        self.voice = None               # {"heard", "command", "ok", "t"}
+        self.version = 0
+        self._lock = threading.Lock()
+
+    def update(self, body):
+        with self._lock:
+            changed = False
+            for k in ("marking", "meeting"):
+                if k in body:
+                    v = None if body[k] is None else bool(body[k])
+                    changed |= v != getattr(self, k)
+                    setattr(self, k, v)
+            if changed:
+                self.version += 1
+            v = body.get("voice")
+            if isinstance(v, dict):
+                self.voice = {"heard": str(v.get("heard", ""))[:300],
+                              "command": str(v.get("command", ""))[:120],
+                              "ok": bool(v.get("ok", True)), "t": time.monotonic()}
+
+    def snapshot(self):
+        with self._lock:
+            out = {"marking": self.marking, "meeting": self.meeting, "version": self.version}
+            v = self.voice
+            if v is not None and time.monotonic() - v["t"] < 30.0:
+                out["voice"] = {"heard": v["heard"], "command": v["command"], "ok": v["ok"],
+                                "age": round(time.monotonic() - v["t"], 1)}
             return out
 
 
 def make_http_handler(rx: CameraReceiver, sound=None,
                       speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701",
-                      flink=None, settings=None, follow=None):
+                      flink=None, settings=None, follow=None, modes=None):
     whisper_base = speech_url.rsplit("/", 1)[0]
     follow = follow or FollowState()
+    modes = modes or ModeState()
 
     def sound_snapshot():
         snap: dict = sound.snapshot() if sound else {"connected": False, "off": True}
         snap["follow"] = follow.snapshot()
+        snap["modes"] = modes.snapshot()
         return snap
 
     def with_deg_now(line):
         """A transcriber event line, with "deg_now": its "deg" (the bearing its stream was
         steered at when it was heard) turned with the deck since then, so the page can
-        match it with the person boxes it shows now (snapshot cols_deg)."""
-        if sound is None or b'"deg": ' not in line or b'"deg": null' in line:
+        match it with the person boxes it shows now (snapshot cols_deg). Partials and
+        finals also get "doa": where the sound came from while it was said (heard())."""
+        if sound is None or not (b'"t_end_ns": ' in line or
+                                 (b'"deg": ' in line and b'"deg": null' not in line)):
             return line                                     # as it came, with its newline
         try:
             r = json.loads(line[6:])
-            r["deg_now"] = sound.bearing_now(r["deg"], r.get("t_end_ns") or time.monotonic_ns())
+            if r.get("deg") is not None:
+                r["deg_now"] = sound.bearing_now(r["deg"], r.get("t_end_ns") or time.monotonic_ns())
+            if r.get("type") in ("partial", "final") and r.get("text") and r.get("t_start_ns"):
+                r["doa"] = sound.heard(int(r["t_start_ns"]), int(r["t_end_ns"]))
         except (ValueError, TypeError, KeyError):
             return line
         return b"data: " + json.dumps(r, ensure_ascii=False).encode() + b"\n"
@@ -1404,6 +1537,8 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 self._send(200, "application/json", json.dumps(sound_snapshot()).encode())
             elif path == "/follow.json":
                 self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
+            elif path == "/modes.json":
+                self._send(200, "application/json", json.dumps(modes.snapshot()).encode())
             elif path == "/sound":
                 self._sound_sse()
             elif path == "/speech":
@@ -1454,10 +1589,30 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                     return self._send(400, "text/plain", ("%s\n" % e).encode())
                 if self.path == "/follow/status":       # from software/servo/follow_speaker.py
                     follow.report(body)
-                else:                                   # the page's switch
-                    follow.enabled = bool(body.get("enabled"))
-                    log.info("turn to the speaker %s", "on" if follow.enabled else "off")
+                else:              # the page's switch; voice commands: also {"turn": deg}
+                    if "turn" in body:
+                        try:
+                            deg = None if body["turn"] is None else float(body["turn"])
+                            if deg is not None and not math.isfinite(deg):
+                                raise ValueError
+                        except (TypeError, ValueError):
+                            return self._send(400, "text/plain", b"turn: degrees or null\n")
+                        follow.request_turn(deg)
+                        log.info("turn request %s", "cancelled" if deg is None else "%+.0f deg" % deg)
+                    if "enabled" in body or "turn" not in body:
+                        follow.enabled = bool(body.get("enabled"))
+                        log.info("turn to the speaker %s", "on" if follow.enabled else "off")
                 return self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
+            if self.path == "/modes":                   # software/voice/voice_commands.py
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a JSON object")
+                except ValueError as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                modes.update(body)
+                return self._send(200, "application/json", json.dumps(modes.snapshot()).encode())
             if self.path != "/control":
                 return self._send(404, "text/plain", b"not found\n")
             try:
@@ -1621,6 +1776,17 @@ def main() -> None:
         help="where the page's settings are saved (see live_settings.py)")
     ap.add_argument("--camera", metavar="CAMERA.json",
                     help="camera model overrides for the overlay (see sound_overlay.CAMERA)")
+    ap.add_argument("--people", action="store_true",
+                    help="people with identities and who said what (software/tracking/"
+                         "people_service.py; needs the detector and the sound overlay); its "
+                         "page is on --people-port")
+    ap.add_argument("--people-port", type=int, default=8083)
+    ap.add_argument("--people-reid", default="",
+                    help="appearance model: '' = colour histograms (numpy), or a person re-ID "
+                         ".onnx for TensorRT (untested)")
+    ap.add_argument("--people-log", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "conversations"),
+        help="folder for the attributed transcript (JSONL, one file per start; '' = none)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -1672,6 +1838,21 @@ def main() -> None:
         flink = SpeechFilterLink(sound, fresh_dets, args.speech_filter_port,
                                  enabled=args.speech_filter == "on")
         flink.start()
+    if args.people:
+        if sound is None:
+            log.warning("--people needs the sound overlay (--sound-port): off")
+        else:
+            try:
+                here = os.path.dirname(os.path.abspath(__file__))
+                sys.path.append(os.path.join(here, "..", "..", "tracking"))   # run from the repo
+                import appearance
+                from people_service import PeopleService
+                people = PeopleService(sound, appearance.make_embedder(args.people_reid),
+                                       speech_url=args.speech_url, port=args.people_port,
+                                       log_dir=args.people_log or None)
+                people.start(rx)
+            except Exception:
+                log.exception("people disabled")
     from live_settings import LiveSettings
     settings = LiveSettings(args.settings, sound, flink, args.speech_url.rsplit("/", 1)[0])
     ThreadingHTTPServer.daemon_threads = True

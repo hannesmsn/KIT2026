@@ -25,7 +25,7 @@ deploy() {  # host, service, script(s)...
 for t in $targets; do
   case $t in
     jetson) ssh jetson 'mkdir -p ~/kit2026/fonts' && scp -q "$here"/jetson/fonts/* jetson:kit2026/fonts/   # the bubble font
-            deploy jetson kit2026-camera-receiver.service jetson/camera_receiver.py jetson/detector.py jetson/sound_overlay.py jetson/live_settings.py ;;
+            deploy jetson kit2026-camera-receiver.service jetson/camera_receiver.py jetson/detector.py jetson/sound_overlay.py jetson/live_settings.py               ../tracking/person_tracker.py ../tracking/appearance.py ../tracking/identity.py               ../tracking/conversation.py ../tracking/people_service.py ;;
     pi)     deploy pi kit2026-camera-sender.service pi/camera_sender.py ;;
     *) echo "unknown target: $t" >&2; exit 1 ;;
   esac

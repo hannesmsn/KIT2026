@@ -106,6 +106,8 @@ Turns the deck so the camera faces whoever is talking. With several people takin
 - **Direction:** on this rig the motor turns the other way, so the service runs with `--invert` (confirmed 2026-12-05).
 - **Log:** `ssh jetson journalctl -u kit2026-follow-speaker -f`.
 
+**Turn by an angle** (voice command "Keksimperium, turn 30", `software/voice/`): `POST /follow {"turn": 30}` on the camera receiver. The follower takes the servo even while the switch is off, turns the deck by that much (+ = right, clockwise seen from above; the short way round, so at most 180°), and lets the servo go once there, or after 15 s. `{"turn": null}` cancels. While the switch is on, following takes over again after the turn, so the voice commands switch it off first. Status shows `turning_by_request`. Covered by the self-test (both servo directions).
+
 **By hand** (stop the service first, `sudo systemctl stop kit2026-follow-speaker`, or leave its switch off):
 
 ```

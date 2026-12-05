@@ -19,6 +19,14 @@ use it. Twice a second the script POSTs its state (target and speakers in the de
 moving, errors) to /follow/status, which the page shows on the card, the 360 deg bar and the
 compass.
 
+Turn by a fixed angle (voice command "turn 30", software/voice/voice_commands.py): POST
+/follow {"turn": deg} on the camera receiver reaches this script inside /sound as well
+("follow": {"turn": {"id", "deg", "age"}}; + = to the right, clockwise seen from above).
+The script takes the servo for it even while the switch is off, turns the deck by that
+much the short way round (so at most 180 deg either way), and lets the servo go again once
+there (or after 15 s). {"turn": null} cancels a turn on the way. While following, the
+follower takes over again after the turn, so the voice commands switch following off first.
+
 Where the speakers are
 ----------------------
 The camera receiver serves the sound overlay's 360 deg ring as /sound (sound_overlay.py:
@@ -251,6 +259,10 @@ class Follower:
         self.moving = False
         self.cmd = 0.0
         self.override = None           # fixed room target (--check)
+        self.turn_id = None            # the last turn request seen in /sound (voice "turn 30")
+        self.turn_req = None           # requested turn not started yet: deg, + = right
+        self.turn_target = None        # room bearing of the turn under way
+        self.turn_until = 0            # give up the turn after this (clock ns)
         self.last_report = None
         self.sound_ok = self.speech_ok = False
         self.rings = self.utts = 0
@@ -281,7 +293,7 @@ class Follower:
     def wanted(self, now=None):
         """Should the servo be held? Always without --web; with it, while the page's switch
         is on and /sound is still arriving (it carries the switch)."""
-        if not self.a.web:
+        if not self.a.web or self.turn_req is not None or self.turn_target is not None:
             return True
         now = self.clock() if now is None else now
         return self.page_enabled and self.page_t is not None and now - self.page_t < 3e9
@@ -295,6 +307,7 @@ class Follower:
             self.servo, self.tracker = servo, tracker
             self.moving, self.cmd, self.error = False, 0.0, None
             self.last_report = None
+            self.turn_target = None    # in the last session's frame: start it again
 
     def tracker_alive(self):
         th = getattr(self.tracker, "_thread", None)
@@ -313,6 +326,7 @@ class Follower:
         tracker = self.tracker
         st = {"web": self.a.web, "active": tracker is not None, "dry_run": self.a.dry_run,
               "mode": self.a.mode, "error": self.error, "moving": self.moving,
+              "turning_by_request": self.turn_req is not None or self.turn_target is not None,
               "target_deck": None, "speakers_deck": []}
         if tracker is not None:
             theta = self.theta()
@@ -364,6 +378,7 @@ class Follower:
         fol = snap.get("follow")
         if fol is not None:
             self.page_enabled, self.page_t = bool(fol.get("enabled")), t_rx_ns
+            self.on_turn_request(fol.get("turn"), t_rx_ns)
         if not snap.get("connected") or "ring" not in snap:
             return
         self.sound_ok = True
@@ -499,6 +514,24 @@ class Follower:
                 v = math.copysign(min(abs(slope), abs(recent), 40.0), slope)
         self.aim_v = v
 
+    # input: a turn request (voice command "turn 30"), inside /sound "follow"
+    def on_turn_request(self, req, now):
+        if not isinstance(req, dict) or req.get("id") is None or req.get("id") == self.turn_id:
+            return
+        self.turn_id = req["id"]
+        if (req.get("age") or 0.0) > 5.0:
+            return                     # from before this script started: not for us
+        deg = req.get("deg")
+        with self.lock:
+            if deg is None:
+                if self.turn_req is not None or self.turn_target is not None:
+                    log.info("turn cancelled")
+                self.turn_req = self.turn_target = None
+                return
+            self.turn_req = wrap180(float(deg))
+            self.turn_until = now + int(15e9)
+        log.info("turn request: %+.0f deg (+ = right)", self.turn_req)
+
     # input: one Whisper result
     def on_speech(self, ev):
         if ev.get("type") not in ("partial", "final") or not (ev.get("text") or "").strip():
@@ -534,6 +567,8 @@ class Follower:
     def target(self, now):
         if self.override is not None:
             return self.override, []
+        if self.turn_target is not None:
+            return self.turn_target, []
         if self.a.mode == "loudest":
             loud = self.loud
             if loud is None or now - loud[0] > self.a.hold * 1e9:
@@ -558,6 +593,14 @@ class Follower:
         now = self.clock()
         theta = self.theta(now)
         cam = self.camera_room(theta)
+        with self.lock:
+            if self.turn_req is not None:          # + = right = clockwise = -counterclockwise
+                self.turn_target = (cam - self.turn_req) % 360.0
+                self.turn_req = None
+                self.moving = False                # decide afresh below, even mid-turn
+            if self.turn_target is not None and now > self.turn_until:
+                log.warning("turn request: not there after 15 s, giving up")
+                self.turn_target = None
         tgt, sp = self.target(now)
         self.report(tgt, sp, cam)
         if tgt is None:
@@ -573,6 +616,9 @@ class Follower:
             self.moving = False
         if not self.moving:
             self.drive(0.0)
+            if self.turn_target is not None:
+                log.info("turn request: done (%.1f deg off)", abs(err))
+                self.turn_target = None        # back to following, or the servo is let go
             return
         # proportional plus the talker's speed, and on the way in never faster than the
         # servo can brake within the error (it ramps at --acc), so it slows down into the
@@ -606,6 +652,7 @@ class Follower:
         self.drive(0.0)
         self.moving = False
         self.loud = self.aim = None    # don't retry the same target straight away
+        self.turn_req = self.turn_target = None
 
     def drive(self, deg_s):
         servo = self.servo
@@ -648,7 +695,7 @@ class Follower:
             log.info("no speaker: holding")
             return
         who = ", ".join("%+.0f deg (%.2f)" % (self.rel_cw(d, cam), e) for d, e in sp)
-        what = "loudest sound" if self.a.mode == "loudest" else "speaker" if len(sp) == 1 else "centre of %d speakers" % len(sp) if sp else "target"
+        what = "turn request" if self.turn_target is not None else             "loudest sound" if self.a.mode == "loudest" else "speaker" if len(sp) == 1 else "centre of %d speakers" % len(sp) if sp else "target"
         log.info("%s at %+.0f deg from the camera%s", what, self.rel_cw(tgt, cam),
                  "  [speakers: %s]" % who if len(sp) > 1 else "")
 
@@ -751,6 +798,33 @@ def selftest():
             f.step()
         check("closed loop, %s%s: camera on the %s" % (mode, " --invert" if invert else "",
               "centre" if mode == "speech" else "loudest"), f.camera_room(), want, tol=args.deadband)
+    # turn requests (voice "turn 30"): + = right = clockwise, the short way, then let go
+    for invert in (False, True):
+        clk = [0]
+        clock = lambda: clk[0]
+        servo = SimServo(clock)
+        args = build_parser().parse_args(["--dry-run", "--web", "--mode", "loudest"]
+                                         + (["--invert"] if invert else []))
+        f = Follower(servo, servo, args, clock)
+        quiet = {"connected": True, "lag_ms": 0, "level": 0.0,
+                 "ring": base64.b64encode(bytes(360)).decode()}
+        start = f.camera_room()
+        steps = []
+        for rid, deg in ((1, 90), (2, -30), (3, 250)):     # 250 right = 110 left
+            for k in range(int(8 / 0.04)):
+                clk[0] += int(0.04e9)
+                f.on_sound(dict(quiet, follow={"enabled": False,
+                                               "turn": {"id": rid, "deg": deg, "age": 0.1}}),
+                           clk[0])
+                f.step()
+            steps.append(f.camera_room())
+        tag = " --invert" if invert else ""
+        check("turn 90 right%s" % tag, steps[0], start - 90, tol=args.deadband)
+        check("then 30 left%s" % tag, steps[1], start - 60, tol=args.deadband)
+        check("then 250 right = 110 left%s" % tag, steps[2], start + 50, tol=args.deadband)
+        good = not f.wanted() and f.turn_target is None
+        ok &= good
+        print("%-46s %s" % ("servo let go after the turn%s" % tag, "ok  " if good else "FAIL"))
     print("self-test", "passed" if ok else "FAILED")
     return ok
 
