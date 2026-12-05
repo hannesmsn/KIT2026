@@ -43,6 +43,13 @@ python3 tools/sound_map.py             # sound map: where sounds come from, came
 
 Accuracy in simulation with this geometry: about **1–2° from 0.5 to 3 m**. Sound sources closer than about 0.5 m are only a hand's width outside the mics, which gives large errors.
 
+**3D point map (`tools/point_map.py`, test stage):** each sound as a point in 3D (bearing, elevation above the mics, distance), drawn to scale around the rig. Drag to turn it; keys 1–4 switch between 3D, from above, from the side and the camera's view. It uses the distance map's calibration (`python3 tools/point_map.py --calibrate` runs the same one), then `python3 tools/point_map.py`.
+- **How:** the arrival times give bearing and elevation, as in `doa_live.py` but searched over 3D directions and distances. The levels then give the distance. The table under the rig (11.6 cm below the mics, `--table`) is part of that model. Its reflection arrives 0.1–1 ms after the direct sound, too soon to cut off, and without it in the model the distance comes out up to 2× off. The free-field distance of `dist_map.py` is printed and saved too, for comparison.
+- **Limits:** 3 mics always lie in one plane, which can't tell above from below, so every sound is drawn above the mics. From the delays alone, elevations below about 15° look alike.
+- **Simulation** (`--selftest`, best case, no room): elevation within 1–3°. Distance mostly within 10 % up to 1 m and 25 % at 2 m, on a hard table as well as in free field.
+- **Bearings of high sounds:** the 2D tools (`doa_live.py`, `sound_map.py`, `dist_map.py`) assume each sound comes from the plane of the mics. In simulation they get the bearing wrong for sounds 30° or more above the mics (median 27–70° off, sometimes the opposite direction); the 3D search stays within 1–2° at every elevation.
+- `--save` writes the points to `recordings/pointmap_<time>.json` + `.png`.
+
 ---
 
 ## Challenge: "Pull it off the cloud"
@@ -113,7 +120,7 @@ A hardware-heavy project: camera or mic detection that triggers a physical actio
 | `software/mics/` | Feather mics (on the Pi's USB) → Jetson: the Pi forwards the stream, the Jetson runs `tools/doa_live.py` (direction finding on all 3 mics) and sends mic A0 to Whisper. See `software/mics/README.md`. |
 | `software/whisper/` | Speech to text on the Jetson (whisper.cpp on the GPU): audio in, timestamped text out, live page at http://192.168.55.1:8081/. `laptop_mic.py` streams the laptop mic to it. See `software/whisper/README.md`. |
 | `firmware/mic_test` | Feather RP2350 sketch for the 3 mics (A0–A2): level stats, raw blocks, gapless 3-channel audio stream. The stream runs the ADC at up to 500 kS/s (432 kS/s for 3 × 48 kHz), so the channels are sampled 2.3 µs apart, averages 3 conversions per sample, and sends ~0.8 ms chunks with sample-exact timestamps. The only firmware the tools below use. |
-| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py`, `doa_compare.py`, `sound_map.py` and `dist_map.py` (direction finding; `sound_map.py` shows where sounds come from, camera = 0°; `dist_map.py` adds the distance from the mic level differences), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
+| `tools/` | Laptop scripts: `record.py`, `mic_monitor.py`, `mic_check.py`, `servo_check.py` (Mac, quick USB check; real servo code is in `software/servo/`), `doa_live.py`, `doa_compare.py`, `sound_map.py`, `dist_map.py` and `point_map.py` (direction finding; `sound_map.py` shows where sounds come from, camera = 0°; `dist_map.py` adds the distance from the mic level differences; `point_map.py` puts each sound in 3D: bearing, elevation, distance), `make_click_track.py` and `dist_compare.py` (distance from loudness); the last four run on Mac and Windows |
 | `recordings/` | WAV recordings. 3-channel files (A0, A1, A2) work with `record.py` and with the DOA tools. |
 | `cad/` | 3D models of the rig, see `cad/README.md` |
 

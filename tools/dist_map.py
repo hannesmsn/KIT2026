@@ -79,20 +79,22 @@ class Ranger:
         self.n_tail = int(0.020 * fs)             # margin so the band-pass doesn't wrap into the window
         self.pos = d.mic_positions(args.radius, args.mics)
 
-    def levels(self, seg, deck_deg):
+    def levels(self, seg, deck_deg, off=None):
         """seg: (3, n) from n_noise before the onset (= arrival at the first mic).
         Direct-sound level per mic (dB), noise subtracted, and the direct-to-noise
         ratio of the weakest mic (dB). Each mic's window starts at its own arrival
-        (from the bearing): the far mics hear the sound up to 0.76 ms later, and a
+        (off: samples after the first mic; default from the bearing, for a source in
+        the plane of the mics): the far mics hear the sound up to 0.76 ms later, and a
         shared window would cut off the start of their sound and make them too quiet."""
         y = d.bandpass(np.asarray(seg, float), self.fs, self.args.fmin, self.args.fmax)
         noise = y[:, :self.n_noise - int(0.005 * self.fs)]
         npow = (noise ** 2).mean(axis=1)
-        a = np.deg2rad(deck_deg)
-        t = d.arrival_times(self.pos, np.array([[np.cos(a), np.sin(a)]]), self.args.range)[0]
-        off = np.round((t - t.min()) * self.fs).astype(int)
-        if self.args.calibrate:          # snaps from above reach all mics at once
-            off[:] = 0
+        if off is None:
+            a = np.deg2rad(deck_deg)
+            t = d.arrival_times(self.pos, np.array([[np.cos(a), np.sin(a)]]), self.args.range)[0]
+            off = np.round((t - t.min()) * self.fs).astype(int)
+            if self.args.calibrate:          # snaps from above reach all mics at once
+                off[:] = 0
         n = self.n_pre + self.n_dir
         w = np.stack([y[m, self.n_noise - self.n_pre + off[m]:][:n] for m in range(3)])
         e = (w ** 2).sum(axis=1)
