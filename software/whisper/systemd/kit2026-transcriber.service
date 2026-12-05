@@ -6,10 +6,12 @@ Wants=kit2026-whisper-server.service network-online.target
 [Service]
 User=tim
 WorkingDirectory=/home/tim/kit2026/whisper
-# Audio arrives as raw 16 kHz s16le on tcp :5700 (laptop_mic.py) until the Feather mics
-# are wired to it. For a USB mic on the Jetson: --input alsa:plughw:CARD=Device,DEV=0
+# Audio: raw s16le on tcp :5700 at 16 kHz (laptop_mic.py) and on :5701 at 48 kHz
+# (Feather mic A0, sent by kit2026-doa). For a USB mic on the Jetson add
+# --input alsa:plughw:CARD=Device,DEV=0
 ExecStart=/usr/bin/python3 -u /home/tim/kit2026/whisper/transcriber.py \
-  --input tcp:5700 --language en --log /home/tim/kit2026/whisper/transcripts.jsonl
+  --input tcp:5700 --input tcp:5701@48000 --language en \
+  --log /home/tim/kit2026/whisper/transcripts.jsonl
 Restart=always
 RestartSec=3
 

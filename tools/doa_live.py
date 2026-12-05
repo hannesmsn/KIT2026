@@ -6,6 +6,9 @@
     python3 tools/doa_live.py --record                same, saves recordings/doa_<time>.wav (+ .json)
     python3 tools/doa_live.py --replay FILE.wav       run the detector on a 3-channel WAV
     python3 tools/doa_live.py --selftest              simulated sources, no hardware
+    python3 tools/doa_live.py --source tcp:5800 --no-plot --speech-to 127.0.0.1:5701
+                                                      on the Jetson: mics forwarded by the Pi
+                                                      (software/mics), A0 also to Whisper
 
 The port is found automatically (Feather USB ID on Windows/Linux/Mac, else the
 first /dev/cu.usbmodem*); pass --port to override. Recordings use the same WAV
@@ -47,6 +50,7 @@ import collections
 import glob
 import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -336,21 +340,7 @@ class SerialStream(threading.Thread):
             buf = bytearray()
             while not self.error and not self.stop:
                 buf += s.read(max(1, s.in_waiting))
-                now = time.perf_counter()
-                while len(buf) >= 8:
-                    magic, n, idx = struct.unpack_from("<HHI", buf)
-                    if magic == MAGIC_ERR:
-                        self.error = "ADC FIFO overflow on the board: channel order lost, stream stopped"
-                        break
-                    if magic != MAGIC or n == 0 or n % NCH:
-                        del buf[:1]          # lost sync: slide one byte
-                        continue
-                    if len(buf) < 8 + 2 * n:
-                        break
-                    data = np.frombuffer(bytes(buf[8:8 + 2 * n]), "<u2").reshape(-1, NCH)
-                    del buf[:8 + 2 * n]
-                    self._push(idx, n, data.astype(np.float32) / self.oversample)
-                    self.arrivals.append((now, (idx + n) // NCH))
+                self._parse(buf, time.perf_counter())
         finally:
             try:                             # back to stats mode for the other tools
                 s.write(b"q")
@@ -361,6 +351,23 @@ class SerialStream(threading.Thread):
             except Exception:
                 pass
             s.close()
+
+    def _parse(self, buf, now):
+        """Consume all complete chunks at the start of buf (a bytearray, edited in place)."""
+        while len(buf) >= 8:
+            magic, n, idx = struct.unpack_from("<HHI", buf)
+            if magic == MAGIC_ERR:
+                self.error = "ADC FIFO overflow on the board: channel order lost, stream stopped"
+                break
+            if magic != MAGIC or n == 0 or n % NCH:
+                del buf[:1]          # lost sync: slide one byte
+                continue
+            if len(buf) < 8 + 2 * n:
+                break
+            data = np.frombuffer(bytes(buf[8:8 + 2 * n]), "<u2").reshape(-1, NCH)
+            del buf[:8 + 2 * n]
+            self._push(idx, n, data.astype(np.float32) / self.oversample)
+            self.arrivals.append((now, (idx + n) // NCH))
 
     def _push(self, idx, n, data):
         with self.lock:
@@ -421,6 +428,140 @@ class SerialStream(threading.Thread):
     def close(self):
         self.stop = True
         self.join(timeout=3)
+
+
+class NetStream(SerialStream):
+    """The same board stream, forwarded over the network by software/mics/pi_forwarder.py
+    (the Feather is plugged into the Pi; this runs on the Jetson). The forwarder sends one
+    JSON line (rate, adc_rate, oversample, t_first), then the board's raw chunks.
+
+    Listens on tcp `listen_port`, one connection at a time; a new connection continues the
+    same ring (the restart shows up as a gap). There is no direct clock sync with the
+    board here: host_time() takes the fastest chunk of the last ~25 s as having arrived
+    without delay, so its times are late by that minimum Wi-Fi delay (a few ms)."""
+
+    def __init__(self, listen_port, rate=RATE, ring=1 << 19, record=False):
+        super().__init__(None, rate, ring, record)
+        self.listen_port = listen_port
+        self.peer = None
+        self.connections = 0
+        self.frame_base = 0
+
+    def run(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", self.listen_port))
+        srv.listen(1)
+        srv.settimeout(0.5)
+        while not self.stop and not self.error:
+            try:
+                conn, addr = srv.accept()
+            except socket.timeout:
+                continue
+            self.peer = addr[0]
+            self.connections += 1
+            print(f"mic stream from {self.peer}", flush=True)
+            try:
+                self._serve(conn)
+            except (OSError, ValueError) as e:
+                print(f"mic stream: {e}", flush=True)
+            finally:
+                conn.close()
+                print(f"mic stream from {self.peer} ended", flush=True)
+                self.peer = None
+        srv.close()
+
+    def _serve(self, conn):
+        conn.settimeout(1.0)
+        buf = bytearray()
+        while b"\n" not in buf:
+            try:
+                d = conn.recv(4096)
+            except socket.timeout:
+                continue
+            if not d:
+                return
+            buf += d
+        line, _, rest = bytes(buf).partition(b"\n")
+        meta = json.loads(line)
+        self.rate = float(meta["rate"])
+        self.adc_rate = float(meta["adc_rate"])
+        self.oversample = int(meta["oversample"])
+        self.t_first = meta.get("t_first")
+        with self.lock:
+            # The board's frame count starts again at 0 with every stream; the ring's
+            # doesn't. device_time() maps ring frames through this base.
+            self.frame_base = self.total
+            self.arrivals.clear()
+        buf = bytearray(rest)
+        while not self.stop and not self.error:
+            try:
+                d = conn.recv(65536)
+            except socket.timeout:
+                continue
+            if not d:
+                return
+            buf += d
+            self._parse(buf, time.perf_counter())
+
+    def wait_ready(self, timeout=None):
+        print(f"waiting for the mic stream from the Pi on tcp :{self.listen_port} ...", flush=True)
+        while not self.error and self.chunks == 0:
+            time.sleep(0.1)
+        if self.error:
+            sys.exit(self.error)
+
+    def device_time(self, frame, ch=0):
+        if self.t_first is None:
+            return None
+        return self.t_first + (frame - self.frame_base) / self.rate + ch / self.adc_rate
+
+    def host_time(self, frame, ch=0):
+        if self.t_first is None or len(self.arrivals) < 20:
+            return None
+        with self.lock:
+            arr = np.array(list(self.arrivals)[-30000:])   # (host time, board frame)
+        off = np.max(self.t_first + (arr[:, 1] - 1) / self.rate - arr[:, 0])
+        return self.device_time(frame, ch) - off
+
+
+class SpeechSender(threading.Thread):
+    """Sends one mic channel (default A0) to software/whisper/transcriber.py as raw signed
+    16-bit PCM at the stream rate (48 kHz; the transcriber listens with tcp:5701@48000).
+    Reconnects when the transcriber restarts; gaps in the mic stream are skipped."""
+
+    def __init__(self, st, dest, ch=0):
+        super().__init__(daemon=True)
+        host, port = dest.rsplit(":", 1)
+        self.st, self.host, self.port, self.ch = st, host, int(port), ch
+        self.connected = False
+
+    def run(self):
+        while True:
+            try:
+                s = socket.create_connection((self.host, self.port), timeout=3)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                time.sleep(2)
+                continue
+            print(f"speech: sending A{self.ch} to {self.host}:{self.port}", flush=True)
+            self.connected = True
+            pos = self.st.total
+            try:
+                while True:
+                    end = self.st.total
+                    if end > pos:
+                        x = self.st.read(pos, end)
+                        pos = end
+                        if x is not None:
+                            v = (x[self.ch] - (ADC_MAX + 1) / 2) * 16       # 12 -> 16 bit
+                            s.sendall(np.clip(v, -32768, 32767).astype("<i2").tobytes())
+                    time.sleep(0.01)
+            except OSError as e:
+                print(f"speech: {e}; reconnecting", flush=True)
+            finally:
+                self.connected = False
+                s.close()
 
 
 def write_wav(path, data, rate):
@@ -515,8 +656,19 @@ def fmt_hit(fs, hit, extra=""):
             f"+{hit.snr:4.1f} dB" + ("   CLIPPED" if hit.clipped else "") + extra)
 
 
+def open_stream(args, record=False):
+    """The Feather over USB, or (--source tcp:PORT) forwarded from the Pi."""
+    if args.source:
+        kind, _, port = args.source.partition(":")
+        if kind != "tcp" or not port.isdigit():
+            sys.exit("--source must look like tcp:5800")
+        return NetStream(int(port), args.rate, record=record)
+    return SerialStream(find_port(args.port), args.rate, record=record,
+                        oversample=args.oversample)
+
+
 def cmd_check(args):
-    st = SerialStream(find_port(args.port), args.rate, oversample=args.oversample)
+    st = open_stream(args)
     st.start()
     st.wait_ready()
     time.sleep(args.seconds or 5.0)
@@ -559,10 +711,11 @@ def cmd_check(args):
 
 
 def cmd_live(args):
-    st = SerialStream(find_port(args.port), args.rate, record=args.record is not None,
-                      oversample=args.oversample)
+    st = open_stream(args, record=args.record is not None)
     st.start()
     st.wait_ready()
+    if args.speech_to:
+        SpeechSender(st, args.speech_to, args.speech_mic).start()
     rails = (np.zeros(NCH), np.full(NCH, float(ADC_MAX)))
     det = make_detector(args, st.rate, st.adc_rate, rails)
     hop = det.hop
@@ -715,6 +868,11 @@ def cmd_selftest(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", help="serial port (default: auto)")
+    p.add_argument("--source", metavar="tcp:PORT",
+                   help="take the stream from the network instead (software/mics/pi_forwarder.py)")
+    p.add_argument("--speech-to", metavar="HOST:PORT",
+                   help="also send one mic to the Whisper transcriber (e.g. 127.0.0.1:5701)")
+    p.add_argument("--speech-mic", type=int, default=0, help="channel for --speech-to (default 0 = A0)")
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
     p.add_argument("--oversample", type=int, default=0,
                    help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")

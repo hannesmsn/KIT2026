@@ -11,9 +11,11 @@ usual hallucinations and publishes the text with Jetson `time.monotonic_ns()` ti
     http://192.168.55.1:8081/transcripts.json  last 200 final results
     http://192.168.55.1:8081/stats.json        input level, VAD threshold, timings
 
-Audio inputs (--input):
+Audio inputs (--input, may be given several times; append @RATE for other rates):
     tcp:5700          raw signed 16-bit mono PCM over TCP (rate --rate, default 16000);
                       laptop_mic.py streams the laptop microphone here
+    tcp:5701@48000    the same at 48 kHz: tools/doa_live.py --speech-to sends Feather mic
+                      A0 here while it does the direction finding on all three mics
     alsa:hw:2,0       an ALSA capture device on the Jetson (USB microphone), via arecord
     wav:clip.wav      a WAV file, played in real time (add --fast for as fast as possible)
     stdin             raw signed 16-bit mono PCM on stdin
@@ -36,6 +38,7 @@ same "utt" number replaces them.
 
 import argparse
 import io
+import itertools
 import json
 import os
 import queue
@@ -342,7 +345,10 @@ class Transcriber:
 
     def __init__(self, server_url=DEFAULT_SERVER, on_result=None, language="en",
                  prompt="", server_vad=False, partials=True, segmenter=None,
-                 min_logprob=-1.0, max_no_speech=0.6):
+                 min_logprob=-1.0, max_no_speech=0.6, source="", ids=None):
+        self.source = source           # label in every result, e.g. "tcp:5701"
+        self.ids = ids if ids is not None else itertools.count(1)   # shared between inputs
+        self.last_feed = 0.0
         self.client = WhisperClient(server_url)
         self.on_result = on_result
         self.language = language
@@ -394,6 +400,7 @@ class Transcriber:
                     self.t0_ns = t_ns - int(self.resampler.delay_s * 1e9)
                 else:                                       # follow slow drift
                     self.t0_ns += int(0.02 * err)
+            self.last_feed = time.monotonic()
             self.n_in += len(x)
             self.dc += 0.05 * (float(x.mean()) - self.dc)  # ADC offset / DC
             y = self.resampler.process(x - self.dc)
@@ -421,8 +428,7 @@ class Transcriber:
 
     def _emit(self, kind, start_frame, audio):
         if self.open_utt is None:
-            self.utt_id += 1
-            self.open_utt = self.utt_id
+            self.open_utt = next(self.ids)
         uid = self.open_utt
         if kind in ("final", "drop"):
             self.open_utt = None
@@ -485,11 +491,12 @@ class Transcriber:
                 self.stats["empty"] += 1
             if kind == "final" and self.on_result:          # tells displays to drop partials
                 self.on_result({"type": "final", "utt": uid, "text": "", "segments": [],
+                                "source": self.source,
                                 "t_start_ns": t_start,
                                 "t_end_ns": t_start + int(dur * 1e9)})
             return
         out = {
-            "type": kind, "utt": uid,
+            "type": kind, "utt": uid, "source": self.source,
             "t_start_ns": t_start + int(segs[0]["start"] * 1e9),
             "t_end_ns": t_start + int(min(segs[-1]["end"], dur) * 1e9),
             "text": " ".join(s["text"] for s in segs),
@@ -513,7 +520,7 @@ class Transcriber:
                  floor_db=round(self.seg.floor, 1) if self.seg.floor is not None else None,
                  threshold_db=round(self.seg.threshold_db, 1),
                  speaking=self.seg.utt is not None, language=self.language,
-                 input_rate=self.rate, server=self.client.url,
+                 input_rate=self.rate, server=self.client.url, source=self.source,
                  server_up=self.client.ready())
         return s
 
@@ -630,7 +637,7 @@ h1{font-size:16px;margin:0;font-weight:600}
 .small{font-size:13px;color:#aaa}
 #log{padding:8px 16px 80px}
 .u{padding:6px 0;border-bottom:1px solid #222;display:flex;gap:12px}
-.t{color:#888;font:13px ui-monospace,monospace;min-width:92px;padding-top:3px}
+.t{color:#888;font:13px ui-monospace,monospace;min-width:150px;padding-top:3px}
 .x{font-size:20px;line-height:1.35}
 .p .x{color:#999;font-style:italic}
 select{background:#222;color:#eee;border:1px solid #444;border-radius:4px}
@@ -651,7 +658,8 @@ function show(r){let el=rows[r.utt];
   el.innerHTML='<span class=t></span><span class=x></span>';log.prepend(el);rows[r.utt]=el}
  el.classList.toggle('p',r.type==='partial');
  el.querySelector('.t').textContent=fmt(r.t_start_ns,r.wall_time)+
-   (r.type==='final'?'  '+r.audio_s.toFixed(1)+'s':'');
+   (r.type==='final'?'  '+r.audio_s.toFixed(1)+'s':'')+
+   (r.source==='tcp:5701'?'  mics':r.source==='tcp:5700'?'  laptop':r.source?'  '+r.source:'');
  el.querySelector('.x').textContent=r.text;
  el.title=r.type+' utt '+r.utt+', '+r.infer_ms+' ms, lang '+r.language}
 fetch('transcripts.json').then(r=>r.json()).then(a=>a.forEach(show));
@@ -698,7 +706,18 @@ class Hub:
                   flush=True)
 
 
-def make_handler(tr, hub):
+def stats_of(trs):
+    """Status of the input that had audio most recently, plus a line per input."""
+    active = max(trs, key=lambda t: t.last_feed)
+    s = active.status()
+    s["inputs"] = [{"source": t.source, "input_rate": t.rate,
+                    "audio_s": round(t.stats["audio_s"], 1),
+                    "utterances": t.stats["utterances"],
+                    "receiving": time.monotonic() - t.last_feed < 1.0} for t in trs]
+    return s
+
+
+def make_handler(trs, hub):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -721,7 +740,7 @@ def make_handler(tr, hub):
                     body = json.dumps(list(hub.recent), ensure_ascii=False).encode()
                 self._send(body, "application/json")
             elif path == "/stats.json":
-                self._send(json.dumps(tr.status()).encode(), "application/json")
+                self._send(json.dumps(stats_of(trs)).encode(), "application/json")
             elif path == "/events":
                 q = queue.Queue(maxsize=100)
                 with hub.lock:
@@ -753,15 +772,16 @@ def make_handler(tr, hub):
             try:
                 n = int(self.headers.get("Content-Length", 0))
                 cmd = json.loads(self.rfile.read(n) or b"{}")
-                if "language" in cmd:
-                    tr.language = str(cmd["language"])
-                if "snr_db" in cmd:
-                    tr.seg.snr_db = float(cmd["snr_db"])
-                if "prompt" in cmd:
-                    tr.prompt = str(cmd["prompt"])
+                for tr in trs:
+                    if "language" in cmd:
+                        tr.language = str(cmd["language"])
+                    if "snr_db" in cmd:
+                        tr.seg.snr_db = float(cmd["snr_db"])
+                    if "prompt" in cmd:
+                        tr.prompt = str(cmd["prompt"])
             except (ValueError, TypeError) as e:
                 return self.send_error(400, str(e))
-            self._send(json.dumps(tr.status()).encode(), "application/json")
+            self._send(json.dumps(stats_of(trs)).encode(), "application/json")
     return H
 
 
@@ -782,10 +802,12 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--input", default="tcp:5700",
-                    help="tcp:PORT | alsa:DEVICE | wav:FILE | stdin (default tcp:5700)")
+    ap.add_argument("--input", action="append",
+                    help="tcp:PORT | alsa:DEVICE | wav:FILE | stdin, optionally @RATE for "
+                         "tcp/alsa/stdin (e.g. tcp:5701@48000); repeat for several inputs "
+                         "(default tcp:5700)")
     ap.add_argument("--rate", type=int, default=RATE,
-                    help="sample rate of tcp/alsa/stdin input (default 16000)")
+                    help="sample rate of tcp/alsa/stdin inputs without @RATE (default 16000)")
     ap.add_argument("--fast", action="store_true", help="wav input: don't wait real time")
     ap.add_argument("--language", default="en", help="en, de, ... or auto (default en)")
     ap.add_argument("--prompt", default="", help="words to expect (names, jargon)")
@@ -810,10 +832,23 @@ def main():
     args = ap.parse_args()
 
     hub = Hub(log_path=args.log)
-    seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
-                    partial_s=0 if args.no_partials else 1.0)
-    tr = Transcriber(args.server, hub.publish, args.language, args.prompt,
-                     server_vad=args.server_vad, segmenter=seg)
+    ids = itertools.count(1)
+    inputs = []                                  # (kind, arg, rate, transcriber)
+    for spec in args.input or ["tcp:5700"]:
+        rate = args.rate
+        head, at, tail = spec.rpartition("@")
+        if at and tail.isdigit():
+            spec, rate = head, int(tail)
+        kind, _, arg = spec.partition(":")
+        if kind not in ("tcp", "alsa", "wav", "stdin"):
+            sys.exit(f"unknown input {spec!r}")
+        seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
+                        partial_s=0 if args.no_partials else 1.0)
+        inputs.append((kind, arg, rate, Transcriber(
+            args.server, hub.publish, args.language, args.prompt,
+            server_vad=args.server_vad, segmenter=seg, source=spec, ids=ids)))
+    trs = [t for *_, t in inputs]
+    tr = trs[0]
 
     proc = None
     if not tr.client.ready():
@@ -837,24 +872,29 @@ def main():
 
     if args.http_port:
         ThreadingHTTPServer.daemon_threads = True
-        http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_handler(tr, hub))
+        http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_handler(trs, hub))
         threading.Thread(target=http.serve_forever, daemon=True).start()
         print(f"web: http://0.0.0.0:{args.http_port}/", flush=True)
 
-    kind, _, arg = args.input.partition(":")
-    try:
+    def run(kind, arg, rate, tr):
         if kind == "tcp":
-            run_tcp(int(arg or 5700), tr, args.rate)
+            run_tcp(int(arg or 5700), tr, rate)
         elif kind == "alsa":
-            run_alsa(arg or "default", tr, args.rate)
+            run_alsa(arg or "default", tr, rate)
         elif kind == "wav":
             run_wav(arg, tr, args.fast)
             tr.close()
-        elif kind == "stdin":
-            pump(sys.stdin.buffer, tr, args.rate)
-            tr.close()
         else:
-            sys.exit(f"unknown input {args.input!r}")
+            pump(sys.stdin.buffer, tr, rate)
+            tr.close()
+
+    # tcp and alsa inputs run forever; the program ends when every wav/stdin input is done
+    threads = [threading.Thread(target=run, args=i, daemon=True) for i in inputs]
+    for t in threads:
+        t.start()
+    try:
+        while any(t.is_alive() for t in threads):
+            time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:

@@ -76,7 +76,8 @@ Use 4 × M3×6 (2.5 mm of plastic, 3.5 mm into the horn). The disc round them is
 carry the spokes.
 
 Nothing is screwed to the lazy-Susan bearing. Where the bearing sits under the legs, the level only rests on it.
-The base under the bearing (brief, question 5) is still open.
+The fixed base under it is the [servo holder](../servo-holder/): a bin round the servo on 4 flat feet. Both parts
+print together on one Core One L plate (`../gcode/lower_level_servo_holder_0.4n_0.2mm_PLA_COREONEL_2h39m.bgcode`).
 
 Height stack on option 1's base: horn top 38.1 above the base floor, so the deck's underside is at 62.1, the lens at
 about 88 and the mics at about 102 mm (option 1: 75.1, 101, 115).

@@ -4,7 +4,7 @@
 # SOCKS tunnel so the offline Jetson can apt-install the CUDA build tools through the
 # laptop, then builds and starts everything via install_jetson.sh.
 #   ./deploy.sh            full install / update
-#   ./deploy.sh code       only copy transcriber.py and restart the transcriber
+#   ./deploy.sh code       only copy transcriber.py + its service file and restart it
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 dl="$here/downloads"
@@ -13,7 +13,9 @@ scp -q "$here/transcriber.py" "$here/install_jetson.sh" jetson:kit2026/whisper/
 scp -q "$here"/systemd/*.service jetson:kit2026/whisper/systemd/
 
 if [ "${1:-}" = code ]; then
-  ssh jetson 'sudo systemctl restart kit2026-transcriber && systemctl is-active kit2026-transcriber'
+  ssh jetson 'sudo install -m 644 ~/kit2026/whisper/systemd/kit2026-transcriber.service /etc/systemd/system/ \
+    && sudo systemctl daemon-reload && sudo systemctl restart kit2026-transcriber \
+    && systemctl is-active kit2026-transcriber'
   exit 0
 fi
 

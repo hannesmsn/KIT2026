@@ -49,7 +49,11 @@ Each result looks like this:
   - The utterance cut itself is stamped to 0.1 ms. This was checked against known onsets at 16, 44.1 and 48 kHz input.
   - With tcp input, the stamp is the time the audio arrived, so it includes network and buffer delay. ffmpeg on the laptop adds roughly 50–100 ms.
 
-## Feeding it from other code (e.g. the Feather mics)
+## The Feather mics
+
+The direction-finding service on the Jetson (`kit2026-doa`, see `software/mics/README.md`) sends mic A0 to `tcp:5701` at 48 kHz. Its results show up on the same page, labelled "mics". The transcriber service listens on both ports: `--input tcp:5700 --input tcp:5701@48000`.
+
+## Feeding it from other code
 
 ```python
 import sys; sys.path.insert(0, "/home/tim/kit2026/whisper")
