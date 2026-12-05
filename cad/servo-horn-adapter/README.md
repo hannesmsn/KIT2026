@@ -1,5 +1,7 @@
 # Servo horn adapter (fit test)
 
+**Tested 2026-12-05: fits.** The 3.4 mm holes and the 20 mm disc are right for the horn and its screws.
+
 OpenSCAD test piece for the STS3215's metal horn: a 3 mm disc the same size as the horn, screwed on with the
 horn's 4 screws. It only checks the hole pattern and the screw size; the joint to the rotating base comes later.
 Change the constants at the top of `horn_adapter.scad` (or use OpenSCAD's Customizer), then re-export.
