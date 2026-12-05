@@ -51,10 +51,15 @@ SCHEMA = {
     "max_utterance_s": ("whisper", "Whisper: when it starts", "Longest utterance (s)", "num",
                         (2, 30, 1), 12.0, "Longer speech is cut here and continued."),
     "partial_s": ("whisper", "Whisper: when it starts", "Partial result every (s)", "num",
-                  (0, 5, 0.5), 2.0,
+                  (0, 5, 0.5), 1.0,
                   "Early guesses while someone is still speaking; 0 = finals only. Each "
-                  "partial is a full Whisper run (about 1.3 s with large-v3-turbo), so "
-                  "fewer partials free the GPU."),
+                  "partial is a Whisper run (about 0.3 s with fast partials, 1 s without), "
+                  "so fewer partials free the GPU."),
+    "fast_partials": ("whisper", "Whisper: when it starts", "Fast partials (1 = on)", "num",
+                      (0, 1, 1), 1,
+                      "Partials with Whisper's window cut to the audio plus 2.5 s and no "
+                      "retries: about 3x quicker on short audio, a little less accurate. "
+                      "Finals always use the full window."),
     # ---- Whisper: what it keeps
     "language": ("whisper", "Whisper: what it keeps", "Language", "select",
                  ("de", "en"), "de",

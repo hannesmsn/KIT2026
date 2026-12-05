@@ -91,6 +91,8 @@ python3 transcriber.py --http-port 8082 ...           # alongside the running se
 | `--max-utterance` | 12 s | Longer speech is cut here. Whisper can take up to 30 s. |
 | `--prompt` | none | Names and jargon Whisper should spell right ("KIT2026, Jetson, Orin"). |
 | `--no-partials` | off | Saves GPU time: each partial is one more Whisper run. |
+| `--partial-s` | 1 s (the service: 1) | Time between partials. |
+| `fast_partials` (page setting) | 1 (on) | Partials run with Whisper's window cut to the audio plus 2.5 s (`audio_ctx`) and without the temperature retries. See "Latency" below. |
 | `--hallucinations` | `unsure` | `always` drops a whole utterance that is only "Thank you." & co. even when Whisper was confident; `off` keeps them. |
 
 All of these except the model can also be changed live from the camera page (Settings, under the video).
@@ -110,6 +112,22 @@ whisper.cpp's own Silero VAD is loaded but **off** by default (`--server-vad` tu
 | 11 s sentence | 0.8–1.2 s to transcribe |
 | 6 s utterance | 0.94 s (about 6× faster than real time) |
 | model in GPU memory | 487 MB |
+
+### Latency (large-v3-turbo q5_0, Jetson 25 W, 2026-12-06)
+
+Whisper's encoder always works on a 30 s window, so every run takes about 0.9–1 s, even on 2 s of audio. With two speech streams and a partial every 2 s, the GPU was busy all the time and results queued.
+
+| Measured | Before (full window, partials every 2 s) | Now (fast partials every 1 s) |
+|---|---|---|
+| Whisper run for a partial | 0.9–1.2 s | 0.4 s (median) |
+| First text after the speech starts | 3.1–5.2 s (one 9 s) | 1.6–2.8 s for most, up to 7 s when queued |
+| Partial: audio end → shown | 1.2 s (median) | 0.6 s |
+| Final: audio end → shown | 1.4–6 s | 1.0–2.7 s, one 4.9 s |
+
+Benchmark on chunks of `experiments/room_1549.wav`, with the live transcriber stopped:
+- **Full window:** about 0.95 s for 2–8 s of audio.
+- **`audio_ctx` = audio + 128 frames:** 0.2–0.4 s for 2–5 s and 0.5–0.8 s for 7–12 s.
+- **Quality with the smaller window:** Whisper sometimes doubles a line ("So sieht das bei mir aus." twice) or guesses differently on 2 s clips. With the temperature retries on, it sometimes looped for 2–5 s. That's why only partials, which the final replaces anyway, use the smaller window, and without retries. Finals keep the full window.
 
 ## Direction filter
 
