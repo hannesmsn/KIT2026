@@ -4,7 +4,7 @@
 Needs ffmpeg on the PATH. Then watch http://192.168.55.1:8081/.
     python laptop_mic.py                  # default / first microphone
     python laptop_mic.py --list           # show microphones
-    python laptop_mic.py --device "Microphone (Realtek(R) Audio)"
+    python laptop_mic.py --device realtek     # (part of) a name from --list
     python laptop_mic.py --wav clip.wav   # a recording instead, in real time
 """
 import argparse
@@ -15,9 +15,13 @@ import sys
 
 
 def windows_mics(ffmpeg):
+    """[(name, alternative name)] of DirectShow microphones. ffmpeg prints UTF-8; the
+    alternative name (@device_cm_...) is plain ASCII, so it opens the device whatever
+    the console's code page does to names like "Intel® ... für"."""
     r = subprocess.run([ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow",
-                        "-i", "dummy"], capture_output=True, text=True, errors="replace")
-    return re.findall(r'"([^"]+)" \(audio\)', r.stderr)
+                        "-i", "dummy"], capture_output=True)
+    text = r.stderr.decode("utf-8", "replace")
+    return re.findall(r'"([^"]+)" \(audio\)\s*\n[^\n]*Alternative name "([^"]+)"', text)
 
 
 def main():
@@ -37,11 +41,17 @@ def main():
     elif sys.platform == "win32":
         mics = windows_mics(ffmpeg)
         if args.list:
-            print("\n".join(mics) or "no microphones found")
+            print("\n".join(name for name, _ in mics) or "no microphones found")
             return
-        if not mics and not args.device:
+        if args.device:                                 # a name, part of one, or @device_...
+            hits = [m for m in mics if args.device.lower() in m[0].lower()]
+            mic = hits[0] if hits else (args.device, args.device)
+        elif mics:
+            mic = mics[0]
+        else:
             sys.exit("no microphone found")
-        src = ["-f", "dshow", "-audio_buffer_size", "20", "-i", "audio=" + (args.device or mics[0])]
+        name, device = mic
+        src = ["-f", "dshow", "-audio_buffer_size", "20", "-i", "audio=" + device]
     elif sys.platform == "darwin":
         if args.list:
             subprocess.run([ffmpeg, "-hide_banner", "-f", "avfoundation", "-list_devices",
@@ -54,7 +64,8 @@ def main():
     out = f"tcp://{args.host}:{args.port}?tcp_nodelay=1"
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *src,
            "-ac", "1", "-ar", "16000", "-f", "s16le", "-flush_packets", "1", out]
-    print("streaming " + " ".join(src[-1:]) + f" -> {args.host}:{args.port}  (Ctrl-C stops)")
+    label = args.wav or (name if sys.platform == "win32" else src[-1])
+    print(f"streaming {label} -> {args.host}:{args.port}  (Ctrl-C stops)", flush=True)
     try:
         subprocess.run(cmd)
     except KeyboardInterrupt:
