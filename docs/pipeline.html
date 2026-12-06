@@ -8,11 +8,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE: engineering bench sheet, plain and exact; every box is a real part or a real step.
-   IDEA: a wiring-and-dataflow schematic split along the slip line: what spins, what stands still.
-   PICTURE: one wide schematic; the mint zone is the rotating deck, the white zone the base and Jetson.
-   COLOUR and TYPE: monochrome plus mint, matching the physics page. Space Grotesk 700 + Inter.
-   LAYOUT: title and key figures on a mint band, the schematic full width, then the stage notes in two columns. */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#000000);--ink:light-dark(#0b0b0b,#e9fff1);--mute:light-dark(#555,#9fc7b0);
 --field:light-dark(#b8f5d0,#0d2419);--fieldink:light-dark(#0b0b0b,#b8f5d0);--line:light-dark(#d6d6d6,#24382d);--deck:light-dark(#e3fbec,#0a1d14)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -206,7 +201,7 @@ code{font-size:.92em;overflow-wrap:anywhere}
     <p class="note">Faster than about 1.5 rev/s, steps 3–4 switch to per-frame predicted delays or the motion-following beamformer on the GPU.</p>
   </div>
 </div>
-<div class="wrap"><p class="note" style="margin-top:24px">From the architecture and Jetson-pipeline sections of “Software pipeline research.md”, with the Version A rig's 70 mm mic radius. The Version A README describes step-by-step turning; the pipeline is the same, only how frames get their angle changes.</p></div>
+<div class="wrap"><p class="note" style="margin-top:24px">From the architecture and Jetson-pipeline sections of <a href="research-rotating-mic-array.md">research-rotating-mic-array.md</a>, with the Version A rig's 70 mm mic radius. The Version A README describes step-by-step turning; the pipeline is the same, only how frames get their angle changes.</p></div>
 </section>
 </body>
 </html>

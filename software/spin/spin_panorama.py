@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spinning deck: a sound map of the whole room over a 360 deg camera panorama.
 
-This is the project's original plan (Software pipeline research.md, docs/pipeline.html):
+This is the project's original plan (docs/research-rotating-mic-array.md, docs/pipeline.html):
 the STS3215 turns the upper deck all the time. Each moment's sound map from the three mics
 is turned by the deck's angle when that sound was heard and added up in the room's frame.
 The camera's frames are placed by the deck's angle when they were taken, to build a 360 deg

@@ -8,11 +8,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE: clinical lab explainer, every number is for the real rig.
-   IDEA: a bench sheet beside an oscilloscope: the wave, the delays, the map.
-   PICTURE: top view of the spinning deck, a clap front sweeping the three mics, path differences drawn.
-   COLOUR and TYPE: monochrome plus mint field; three pair hues only where they carry meaning. Space Grotesk + Inter.
-   LAYOUT: mint field with title and live delays beside the large diagram; then signature, map, chain, limits. */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#000000);--ink:light-dark(#0b0b0b,#e9fff1);--mute:light-dark(#555,#9fc7b0);
 --field:light-dark(#b8f5d0,#0d2419);--fieldink:light-dark(#0b0b0b,#b8f5d0);--line:light-dark(#d6d6d6,#24382d);
 --p1:light-dark(#d9480f,#ff8a50);--p2:light-dark(#1c6fd6,#62adff);--p3:light-dark(#9c36b5,#d68af0);--mint:#b8f5d0}
@@ -146,7 +141,7 @@ pre,.scroll{overflow-x:auto}
       <tr><td>Up vs down</td><td class="f">coplanar mics</td><td class="n">mirror fold</td><td>A flat deck cannot tell above from below its plane, which is harmless for room azimuth.</td></tr>
     </tbody>
   </table>
-  <p class="note">Version A rig: mics at 90°, 210° and 330° on a 70 mm radius (d = r√3 = 121 mm, from <code>MIC_RADIUS</code> in rig.py), c = 343 m/s, 48 kHz per channel. Formulas from “Software pipeline research.md”, whose own tables assume a 15 cm radius; the values here are recomputed for 70 mm.</p>
+  <p class="note">Version A rig: mics at 90°, 210° and 330° on a 70 mm radius (d = r√3 = 121 mm, from <code>MIC_RADIUS</code> in rig.py), c = 343 m/s, 48 kHz per channel. Formulas from <a href="research-rotating-mic-array.md">research-rotating-mic-array.md</a>, whose own tables assume a 15 cm radius; the values here are recomputed for 70 mm.</p>
 </div></section>
 
 <script>

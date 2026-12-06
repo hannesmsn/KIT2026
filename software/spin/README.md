@@ -1,6 +1,6 @@
 # Spinning deck: 360° sound map over a camera panorama
 
-**This is the project's original plan** (`Software pipeline research.md`, `docs/pipeline.html`), as one program, `spin_panorama.py`:
+**This is the project's original plan** ([`docs/research-rotating-mic-array.md`](../../docs/research-rotating-mic-array.md), [`docs/pipeline.html`](../../docs/pipeline.html)), as one program, `spin_panorama.py`:
 - The STS3215 turns the upper deck all the time, one way, for as long as it runs (45 °/s). It stands still for 2 s first, for the timing check below.
 - **The three mics track:** each moment's sound map is turned by the deck's angle when that sound was heard and added up in the **room's** frame. Sources that stay put add up at one bearing. Things tied to the deck smear around the circle: the array's ghost directions and the servo noise.
 - **The camera takes the whole room:** each frame's central strip is placed into a **360° panorama** at the deck's angle when the frame was taken.
