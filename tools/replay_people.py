@@ -157,7 +157,7 @@ def replay(rec, meta, evs, emb, book_kw=None, tracker_kw=None, log=False, sheet_
             tk.sound(ev["t"], ev["theta"], [tuple(x) for x in ev["peaks"]])
             after(ev["t"], ev["theta"])
         elif typ == "speech":
-            line = conv.speech(ev["ev"], deck_at)
+            line = conv.speech(ev["ev"], deck_at, ev.get("heard"))
             if line is not None:
                 lines_live[(line["source"], line["utt"])] = line
         if log:

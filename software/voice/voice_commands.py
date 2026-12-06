@@ -284,11 +284,55 @@ class Command:
 STOP_WORDS = {"stop", "stopp", "stoppe", "stoppen", "end", "ende", "beende", "beenden",
               "halt", "anhalten", "aus", "ausschalten", "off", "cancel", "abbrechen",
               "schluss", "finish", "quit", "pause"}
+# Words Whisper writes for a command word it misheard ("start trekking" = "start tracking"):
+# one word for another, before parse_command looks at them. Compounds and the mode words
+# (meeting, transcript, tracking, marking, heatmap) have their near misses in the lists below.
+SOUND_ALIKE = {
+    # stop
+    "stob": "stop", "stops": "stop", "stopped": "stop", "stopping": "stop", "stup": "stop",
+    "stahp": "stop", "shtop": "stop", "stoppt": "stop", "stopf": "stop",
+    # turn / dreh
+    "tern": "turn", "terns": "turns", "torn": "turn", "turm": "turn", "tirn": "turn",
+    "tourn": "turn", "turned": "turn", "dre": "dreh", "drey": "dreh", "dray": "dreh",
+    "trey": "dreh", "dreht": "dreh",
+    "decrees": "degrees", "degreese": "degrees", "digrees": "degrees", "degris": "degrees",
+    # zoom
+    "zoo": "zoom", "zoon": "zoom", "soom": "zoom", "zooms": "zoom", "suum": "zoom",
+    # help
+    "hilf": "hilfe", "helb": "help", "halp": "help", "helps": "help", "hilfee": "hilfe",
+    # language
+    "dutch": "deutsch", "deutch": "deutsch", "deutsh": "deutsch", "doitsch": "deutsch",
+    "doich": "deutsch", "deutschen": "deutsch", "inglish": "english", "inglisch": "english",
+    "anglish": "english", "englisch": "english", "englis": "english",
+    # filter
+    "filta": "filter", "filder": "filter", "philter": "filter", "filtre": "filter",
+    "fielter": "filter", "filtern": "filter",
+    # speakers
+    "speeker": "speaker", "speekers": "speakers", "spieker": "speaker", "spiker": "speaker",
+    "spreacher": "sprecher", "sprecha": "sprecher",
+    # look at me
+    "luke": "look", "lock": "look", "lok": "look", "luk": "look", "mee": "me", "mi": "me",
+    "ad": "at", "add": "at", "schaue": "schau", "schao": "schau",
+}
+# near misses of the mode words, looked for anywhere in the joined words (so "Start-Trekking"
+# and "starttrekking" count). Not "mating" ("estimating"), not "making", not "submitting".
+MEETING_WORDS = ("meeting", "besprechung", "sitzung", "recording", "aufnahme", "aufzeichnung",
+                 "meetin", "meating", "meeding", "mieting", "meeten", "meetting", "miting")
+TRANSCRIPT_WORDS = ("transcript", "transkript", "transcription", "protokoll", "mitschrift",
+                    "transcr", "transkr", "transscr", "transgript", "protocol", "protokol",
+                    "mitschrieb", "mittschrift")
+TRACKING_WORDS = ("tracking", "tracken", "verfolg", "trackin", "trekk", "treking", "treck",
+                  "traking", "tracing", "trucking", "trakking", "traccing", "trekin",
+                  "verfolk", "ferfolg")
+MARKING_WORDS = ("marking", "markier", "markieren", "markin", "marketing", "parkin", "barkin",
+                 "marchin", "marcking", "markir", "markeer", "markking", "markiern")
 NO_WORDS = {"no", "kein", "keine", "nicht", "dont", "don", "do not", "nie"}
 # "heatmap" as Whisper may write it (normalized, no spaces): "Heatmap", "Heat-Map", "Hitmap"
 SHOW_WORDS = ("show", "zeig", "ausgeb", "ausgabe", "export", "download", "print", "druck", "gib",
               "open", "oeffne", "send", "schick")
-HEATMAP_WORDS = ("heatmap", "heatmep", "hitmap", "heetmap", "heatmaps", "waermebild")
+HEATMAP_WORDS = ("heatmap", "heatmep", "hitmap", "heetmap", "heatmaps", "waermebild",
+                 "headmap", "heatnap", "hetmap", "hitmep", "heedmap", "heatmab", "hedmap",
+                 "heatmop", "hitnap", "eatmap")
 # commands that end "watch Anna" (they turn the deck themselves, or stop turning)
 WATCH_ENDS = {"stop", "watch_stop", "turn", "look_at_me", "no_turns", "tracking_start",
               "tracking_stop", "meeting_start", "meeting_stop"}
@@ -300,18 +344,17 @@ def has(tokens, *words):
 
 def parse_command(text):
     """The command in a (normalized) piece of text after or before the wake word, or None."""
-    tokens = text.split()
+    tokens = [SOUND_ALIKE.get(t, t) for t in text.split()]   # "tern 30" = "turn 30"
     if not tokens:
         return None
+    text = " ".join(tokens)
     flat = "".join(tokens)                   # compounds: "startmarking", "meetingstarten"
     stop = bool(STOP_WORDS & set(tokens)) or flat.startswith(("stop", "beende"))
     neg = bool(NO_WORDS & set(tokens))
-    meeting = any(w in flat for w in ("meeting", "besprechung", "sitzung", "recording",
-                                      "aufnahme", "aufzeichnung"))
-    transcript = any(w in flat for w in ("transcript", "transkript", "transcription", "protokoll",
-                                         "mitschrift"))
-    tracking = any(w in flat for w in ("tracking", "tracken", "verfolg"))
-    marking = any(w in flat for w in ("marking", "markier", "markieren"))
+    meeting = any(w in flat for w in MEETING_WORDS)
+    transcript = any(w in flat for w in TRANSCRIPT_WORDS)
+    tracking = any(w in flat for w in TRACKING_WORDS)
+    marking = any(w in flat for w in MARKING_WORDS)
     turnw = any(t.startswith(("turn", "dreh", "rotat", "schwenk")) for t in tokens)
 
     if any(t.startswith(("reset", "zuruecksetz", "ruecksetz", "vergiss", "forget")) for t in tokens) \
@@ -428,12 +471,13 @@ def parse_name(text, min_ratio=0.82):
 # "watch Anna", "watch person 3", "watch me", "beobachte Anna", "stop watching": keep one
 # person in the picture. Works on the original text (the name as Whisper wrote it).
 WATCH_RE = re.compile(
-    r"\b(?:watch(?:ing)?|beobacht\w*|focus(?:\s+on)?|fokussier\w*|keep\s+an\s+eye\s+on)\b"
+    r"\b(?:watch(?:ing)?|wa(?:tsch|sch|sh)|wotch|beobacht\w*|beobach|beowacht\w*|"
+    r"f[oa]c?[ck]us(?:\s+on)?|fokussier\w*|keep\s+an\s+eye\s+on)\b"
     r"(\s+(?:the\s+|die\s+|den\s+|der\s+)?person\b)?\s*[:,.]?\s*(.*)", re.I | re.S)
 # "follow me", "folge mir", "follow Anna": the same, it stays on that person (not on whoever
 # speaks; that is "start tracking"). Needs a target: "follow the speaker" is not a watch.
 FOLLOW_RE = re.compile(
-    r"\b(?:follow(?:s|ing)?|folge?|folgt)\b"
+    r"\b(?:f[oa]llow(?:s|ing)?|follo|folge?|folgt|volge?)\b"
     r"(\s+(?:the\s+|die\s+|den\s+|der\s+)?person\b)?\s*[:,.]?\s*(.*)", re.I | re.S)
 # "follow speaker", "follow the speaker", "folge dem Sprecher": start tracking (whoever speaks)
 FOLLOW_SPEAKER = ("speaker", "sprecher", "redner", "whoever", "werspricht", "wergeradespricht")
@@ -580,6 +624,40 @@ def commands_in(text, min_ratio=0.82):
     return out
 
 
+START_WORDS = {"start", "starte", "starten", "startet", "begin", "beginne", "beginnen", "los",
+               "on", "an", "ein", "einschalten", "activate", "aktiviere", "aktivieren"}
+FOLLOW_WORDS = {"follow", "follows", "folge", "folg", "folgt"}
+MODE_CMDS = {"meeting_start", "meeting_stop", "transcript_start", "transcript_stop",
+             "tracking_start", "tracking_stop", "marking_start", "marking_stop"}
+SETTLED_CMDS = {"transcript_show", "no_turns", "look_at_me", "watch_stop", "help",
+                "reset_speakers", "language"}
+
+
+def settled(cmd, tail):
+    """True when cmd, the last words of a partial result (tail: the words after the wake
+    word), can't turn into another command with more words, so it may run at once:
+    "start meeting", "look at me", "zoom out". Not "Cookie, Meeting" (... "beenden"),
+    "stop" (... "meeting"), "turn left 3" (... "0"), a name (... a second name word)."""
+    toks = set(SOUND_ALIKE.get(t, t) for t in normalize(tail).split())
+    flat = "".join(normalize(tail).split())
+    if cmd.name in SETTLED_CMDS:
+        return True
+    if cmd.name in MODE_CMDS:         # a verb said, the German one comes last: "Meeting beenden"
+        return bool(toks & (START_WORDS | STOP_WORDS | NO_WORDS | FOLLOW_WORDS))
+    if cmd.name == "sound":
+        return bool(toks & {"on", "an", "ein", "show", "zeig", "zeige", "off", "aus", "out",
+                            "weg", "hide", "verstecke", "verstecken", "ausblenden"})
+    if cmd.name == "zoom":
+        return bool(toks & {"in", "rein", "herein", "out", "raus", "heraus", "back", "reset",
+                            "normal", "zurueck", "aus", "kein"}) \
+            or any(w in flat for w in ("reinzoom", "rauszoom", "vergroesser", "verkleiner"))
+    if cmd.name == "filter":
+        return True                   # "filter on" / "filter off": both words said already
+    if cmd.name == "watch" and cmd.arg is None:
+        return bool(toks & WATCH_ME)  # "follow me", not "watch person" (... "3")
+    return False
+
+
 def mentions_wake(text, min_ratio=0.82):
     """True when the line speaks to the deck: a wake word anywhere, or the short "Cookie"
     among its first two words ("Cookie, mach ..."). Such lines never go into the meeting
@@ -600,6 +678,76 @@ def wake_tail(text, min_ratio=0.82, max_words=3):
     if len(rest) > max_words:
         return None
     return " ".join(rest).rstrip(".!?, ")
+
+
+CROSS_TAIL = 12        # words at the end of the utterance before that are looked at
+CROSS_HEAD = 4         # words at the start of the next one (its first sentence, at most)
+CROSS_GAP_S = 3.0      # at most this much silence between the two
+
+
+def across(prev, text, min_ratio=0.82, prev_spent=False):
+    """[(Command, after, complete)] for phrases that run over the end of one utterance into the next,
+    which Whisper wrote as two: the wake word at the end of one and the command at the start
+    of the next ("... Cookie." + "Start meeting."), the command cut ("Cookie Empire, start." +
+    "tracking", "Cookie, turn." + "left 45"), the wake word cut ("Cookie" + "Empire, start
+    meeting"), or the command first ("Start the meeting." + "Cookie."). Only commands neither
+    utterance gives alone. after: the words after the wake word (for settled()); complete:
+    at least two more words of the next utterance follow the command, or the command is all
+    in the utterance before, so a partial result of the next one may run it at once.
+
+    The next utterance counts with its first CROSS_HEAD words, up to its first sentence end,
+    so talk further on is no command ("Cookie Empire, hello." + "Nice weather today, we should
+    stop soon."). A wake word in the utterance before that already gave a command there gives
+    none here ("Cookie, turn left." + "45": the turn ran already). With the wake word in the
+    next utterance, the command before it only counts when the wake word is one of its first
+    two words with at most one word after it ("start meeting" + "Cookie, what do you think":
+    no), and not when the utterance before gave a command already (prev_spent: the "left 45"
+    of "Cookie, turn." + "left 45" isn't also the command of a "Cookie, hello." after it)."""
+    pw, nw = prev.split()[-CROSS_TAIL:], text.split()
+    if not pw or not nw:
+        return []
+    head = []
+    for w in nw[:CROSS_HEAD]:
+        head.append(w)
+        if w.endswith(SENT_END) and normalize(w):
+            break
+    n = len(pw)
+    # the end of an utterance isn't the end of a sentence here, though Whisper puts a "." there
+    joined = pw[:-1] + [pw[-1].rstrip(".!?")] + head
+    if not normalize(joined[n - 1]):
+        joined[n - 1] = pw[-1]
+    wakes = find_wakes(joined, min_ratio)
+    out = []
+    for i, (a, b) in enumerate(wakes):
+        nxt = wakes[i + 1][0] if i + 1 < len(wakes) else len(joined)
+        after, before = wake_windows(joined[:nxt], a, b)
+        cmd, complete = None, False
+        if b <= n:                                   # the wake word ends the utterance before
+            if b + len(after.split()) <= n:          # its command ends there: nothing new
+                continue
+            pa, pb = wake_windows(pw, a, b)          # the utterance before, alone
+            if (pa and parse_piece(pa, min_ratio)) or (pb and parse_piece(pb, min_ratio)):
+                continue
+            cmd = parse_piece(after, min_ratio) if after else None
+        elif a < n:                                  # the wake word cut in two
+            cmd = (parse_piece(after, min_ratio) if after else None) \
+                or (parse_piece(before, min_ratio) if before else None)
+        else:                                        # the wake word starts the next utterance
+            na, _ = wake_windows(nw, a - n, b - n)
+            if prev_spent or a - n > 1 or len(normalize(na).split()) > 1 or not before \
+                    or a - len(before.split()) >= n or (na and parse_piece(na, min_ratio)):
+                continue
+            cmd, complete = parse_piece(before, min_ratio), True
+        if cmd is None:
+            continue
+        if not complete:                             # the fewest words of the next one it needs
+            aw = after.split()
+            used = next((j for j in range(1, len(head) + 1)
+                         if parse_piece(" ".join(aw[:max(0, n + j - b)]), min_ratio) == cmd),
+                        len(head))
+            complete = len(nw) - used >= 2
+        out.append((cmd, after, complete))
+    return out
 
 
 # --------------------------------------------------------------------------- meeting log
@@ -811,7 +959,7 @@ class Voice:
         self.deck = {"session": None, "deg": 0.0, "offset": 0.0}
         self.watch = None              # {"pid", "label", "t_turn", "lost"}: "watch Anna"
         self.last_meeting = None       # name of the last meeting/transcript that ended
-        self.pending = None            # (t, words after a wake word, key): a cut-off command
+        self.last_final = {}           # source -> {"text", "key", "t_end", "t"}: for across()
         self.fired = {}                # (source, utt) -> {(name, arg)}: commands run from it already
         self.trail = {}                # (source, utt) -> (name, arg) last partial ended with
         self.lock = threading.Lock()
@@ -834,19 +982,40 @@ class Voice:
 
     def on_partial(self, ev, text, key):
         """A command as soon as Whisper's partial result has it, not only after the speaker's
-        pause: at once when more words follow it; as the partial's last words only when the
+        pause: at once when more words follow it or when more words can't change it ("start
+        meeting", "follow me", settled()); else, as the partial's last words, only when the
         partial before ended with it too (about 1 s later), so a half-said one ("Cookie, stop"
         of "stop meeting", "turn left 3" of "30") doesn't run."""
         found = commands_in(text, self.a.wake_ratio)
         ready = [c for c, trailing in found if not trailing]
         last = next(((c.name, c.arg) for c, trailing in found if trailing), None)
-        if last is not None and self.trail.get(key) == last:
+        tail = wake_tail(text, self.a.wake_ratio, WAKE_AFTER) or ""
+        if last is not None and (self.trail.get(key) == last
+                                 or all(settled(c, tail) for c, trailing in found if trailing)):
             ready += [c for c, trailing in found if trailing]
         self.trail[key] = last
         while len(self.trail) > 200:
             del self.trail[next(iter(self.trail))]
         if ready and self.fire_new(key, ready, text, ev):
             log.info("from a partial: %r", text)
+
+    def on_across(self, ev, text, key, final):
+        """Commands in a phrase over the end of the utterance before (same source) and the
+        start of this one (across()). From a partial only when the command is complete or
+        settled(); from the final all. True when one ran from this utterance's first words."""
+        last = self.last_final.get(ev.get("source"))
+        if not last or last["key"] == key:
+            return False
+        if ev.get("t_start_ns") is not None and last["t_end"] is not None:
+            if (ev["t_start_ns"] - last["t_end"]) / 1e9 > CROSS_GAP_S:   # silence between them
+                return False
+        elif self.clock() - last["t"] > 6.0:         # no speech times: when the results came
+            return False
+        found = across(last["text"], text, self.a.wake_ratio, bool(self.fired.get(last["key"])))
+        ready = [c for c, after, complete in found if final or complete or settled(c, after)]
+        if ready and self.fire_new(key, ready, "%s | %s" % (last["text"], text), ev):
+            log.info("across two utterances: %r | %r", last["text"], text)
+        return bool(found)
 
     def on_event(self, ev):
         if ev.get("retracted"):
@@ -858,22 +1027,17 @@ class Voice:
         if ev.get("type") == "partial":
             if self.a.partial_commands and key not in self.done:
                 self.on_partial(ev, text, key)
+                self.on_across(ev, text, key, final=False)
             return
         if ev.get("type") != "final":
             return
         cmd, wake = parse(text, self.a.wake_ratio)
-        now = self.clock()
-        if not wake and self.pending and key not in self.done \
-                and now - self.pending[0] < 6.0 and key != self.pending[2] \
-                and len(text.split()) <= 4:    # the rest of a cut command is short ("left 45")
-            # "Cookie Empire, start." + "tracking": Whisper cut the command in two
-            joined = "%s %s %s" % (WAKE_FORMS[0], self.pending[1], text)
-            self.pending = None
-            cmd2, _ = parse(joined, self.a.wake_ratio)
-            if cmd2 is not None:
-                self.done[key] = True
-                self.handle(cmd2, joined, ev)
-                return
+        crossed = key not in self.done and self.on_across(ev, text, key, final=True)
+        last = self.last_final.get(ev.get("source"))
+        if last is None or not isinstance(ev.get("utt"), int) or not isinstance(last["key"][1], int) \
+                or ev["utt"] >= last["key"][1]:      # not a late revision of an older one
+            self.last_final[ev.get("source")] = {"text": text, "key": key, "t": self.clock(),
+                                                 "t_end": ev.get("t_end_ns")}
         if wake:
             if key in self.done:
                 return
@@ -881,13 +1045,14 @@ class Voice:
             if len(self.done) > 500:
                 for k in list(self.done)[:250]:
                     del self.done[k]
-            tail = wake_tail(text, self.a.wake_ratio) if cmd is None else None
-            self.pending = None if tail is None else (now, tail, key)
             found = [c for c, _ in commands_in(text, self.a.wake_ratio)] or ([cmd] if cmd else [])
             if self.fire_new(key, found, text, ev) == 0 and not self.fired.get(key):
                 self.handle(None, text, ev)     # a wake word but no command: "?" on the page
         elif self.meeting is not None and key not in self.done:
             if ev.get("revised"):          # a crosstalk fix of a line already written: skip
+                return
+            if crossed and len(text.split()) <= CROSS_HEAD:   # "tracking.": the rest of a command
+                self.done[key] = True
                 return
             self.done[key] = True
             if mentions_wake(text, self.a.wake_ratio):     # spoke to the deck, no command came of it
@@ -1553,6 +1718,73 @@ def selftest():
     check("Keksimperium, heatmap on.", C("sound", "heat"))
     check("Keksimperium, zeig die Heatmap.", C("sound", "heat"))
     check("Keksimperium, Heat-Map an.", C("sound", "heat"))
+    # near misses Whisper writes for the command words
+    check("Cookie, stop trekking Er muss noch nachdenken", C("tracking_stop"))   # 2026-12-06
+    check("Cookie, start trekking", C("tracking_start"))
+    check("Cookie, Start-Trekking!", C("tracking_start"))
+    check("Cookie, start tracing", C("tracking_start"))
+    check("Cookie, start trucking.", C("tracking_start"))
+    check("Cookie, start marketing", C("marking_start"))
+    check("Cookie, stop parking.", C("marking_stop"))
+    check("Cookie, start meating", C("meeting_start"))
+    check("Cookie, stop the meetin'", C("meeting_stop"))
+    check("Cookie, start trans script", C("transcript_start"))
+    check("Cookie, start transcribing", C("transcript_start"))
+    check("Cookie, stop the protocol", C("transcript_stop"))
+    check("Cookie, tern 30", C("turn", 30.0))
+    check("Cookie, torn left 45", C("turn", -45.0))
+    check("Cookie, turn 30 decrees", C("turn", 30.0))
+    check("Cookie, dre dich um", C("turn", 180.0))
+    check("Cookie, no terns", C("no_turns"))
+    check("Cookie, luke at me", C("look_at_me"))
+    check("Cookie, look add me", C("look_at_me"))
+    check("Cookie, look at mi", C("look_at_me"))
+    check("Cookie, zoo in", C("zoom", "in"))
+    check("Cookie, zoon out", C("zoom", "out"))
+    check("Cookie, head map off", C("sound", "off"))
+    check("Cookie, stob", C("stop"))
+    check("Cookie, Dutch", C("language", "de"))
+    check("Cookie, inglish", C("language", "en"))
+    check("Cookie, philter on", C("filter", True))
+    check("Cookie, reset speekers", C("reset_speakers"))
+    check("Cookie, hilf mir", C("help"))
+    check("Cookie, wash Anna", C("watch", "Anna"))
+    check("Cookie, fokus on Tim", C("watch", "Tim"))
+    check("Cookie, fallow me", C("watch", None))
+    # but not ordinary words that only contain one
+    check("Cookie, we are estimating the cost", None)
+    check("Cookie, I am submitting it", None)
+
+    # phrases over the end of one utterance and the start of the next
+    def xcheck(prev, text, want, complete=None, spent=False):
+        nonlocal ok
+        found = across(prev, text, prev_spent=spent)
+        got = [c for c, _, _ in found]
+        good = got == want and (complete is None or [x for _, _, x in found] == complete)
+        ok &= good
+        print("%-52s %s  (got %s)" % (repr(prev + " | " + text)[:52], "ok  " if good else "FAIL",
+                                       [(c, x) for c, _, x in found]))
+
+    xcheck("So now we try it. Cookie.", "Start meeting.", [C("meeting_start")])
+    xcheck("So now we try it, Cookie Empire", "start tracking", [C("tracking_start")])
+    xcheck("Cookie Empire, start.", "Tracking.", [C("tracking_start")])
+    xcheck("Why isn't he listening? Cookie Empire, turn.", "left 45", [C("turn", -45.0)])
+    xcheck("Okay, Cookie", "Empire, start meeting.", [C("meeting_start")])
+    xcheck("Keks", "imperium, zoom in", [C("zoom", "in")])
+    xcheck("Start the meeting.", "Cookie.", [C("meeting_start")])
+    xcheck("Cookie,", "my name is Hannes.", [C("assign_name", "Hannes")])
+    xcheck("Cookie,", "follow me", [C("watch", None)])
+    xcheck("Cookie,", "start trekking and then we talk about the budget", [C("tracking_start")], [True])
+    xcheck("Cookie,", "start trekking", [C("tracking_start")], [False])   # a partial: settled() decides
+    xcheck("Cookie, turn left.", "45", [])                   # the turn ran already
+    xcheck("Cookie, stop", "meeting", [])                    # "stop" ran already
+    xcheck("Cookie Empire, hello.", "Nice weather today, we should stop soon.", [])
+    xcheck("We should start the meeting soon.", "Cookie, what do you think?", [])
+    xcheck("Start meeting.", "Cookie, stop.", [])            # the wake word has its own command
+    xcheck("left 45", "Cookie Empire, hello.", [], spent=True)
+    xcheck("Cookie Empire, start meeting.", "Tracking is fun", [])   # the meeting ran already
+    xcheck("I like it.", "It works.", [])
+    xcheck("Cookie, start meeting", "Cookie, zoom in", [])   # each one alone gives its own
 
     # actions, against a fake camera receiver
     import tempfile
@@ -1791,15 +2023,58 @@ def selftest():
         v.on_event(pe("Keksimperium, stop", 91))
         act("partial ending with the command: waits (could be \"stop meeting\")", [], posts())
         v.on_event(pe("Keksimperium, stop meeting", 91))
-        act("the next partial says more: still waits", [], posts())
+        act("the next partial: stop meeting, complete, runs at once, not \"stop\"",
+            [("/follow", {"enabled": False, "turn": None}),
+             ("/modes", {"marking": True, "meeting": False})], posts())
+        fake.calls.clear()
         v.on_event(ev("Keksimperium, stop meeting.", 91))
-        act("the final: stop meeting, and not \"stop\"", [("/follow", {"enabled": False, "turn": None}),
-            ("/modes", {"marking": True, "meeting": False})], posts())
+        act("its final: nothing again", [], posts())
         v.recent.clear()
         fake.calls.clear()
         v.on_event(pe("Cookie, zoom out", 92))
+        act("one partial ending with a complete command (zoom out): runs", [("/modes", {"zoom": "out"})], posts())
+        fake.calls.clear()
         v.on_event(pe("Cookie, zoom out", 92))
-        act("the same command ending two partials in a row: runs", [("/modes", {"zoom": "out"})], posts())
+        act("the same partial again: nothing", [], posts())
+        v.recent.clear()
+        fake.calls.clear()
+        v.on_event(pe("Cookie, Meeting", 94))
+        act("partial \"Cookie, Meeting\": waits (could be \"Meeting beenden\")", [], posts())
+        v.on_event(pe("Cookie, turn left 3", 95))
+        act("partial \"turn left 3\": waits (could be 30)", [], posts())
+        v.on_event(pe("Cookie, start trekking", 96))
+        act("partial \"start trekking\": start tracking at once",
+            [("/modes", {"marking": True, "meeting": False}), ("/follow", {"enabled": True})], posts())
+        v.recent.clear()
+        fake.calls.clear()
+        v.on_event(pe("Cookie, watch person", 97))
+        act("partial \"watch person\": waits (could be \"watch person 3\")", [], posts())
+        # a phrase over two utterances (same mic): the wake word ends one, the command starts the next
+        tev = lambda text, utt, t0, t1, kind="final": dict(ev(text, utt), type=kind,
+                                                          t_start_ns=int(t0 * 1e9), t_end_ns=int(t1 * 1e9))
+        v.recent.clear()
+        fake.calls.clear()
+        v.on_event(tev("So that's the plan. Cookie.", 120, 100.0, 103.0))
+        act("an utterance ending with the wake word: nothing yet", [], posts())
+        v.on_event(tev("Zoom out", 121, 103.8, 104.5, "partial"))
+        act("the next one's partial \"Zoom out\" 0.8 s later: runs", [("/modes", {"zoom": "out"})], posts())
+        fake.calls.clear()
+        v.on_event(tev("Zoom out.", 121, 103.8, 104.6))
+        act("its final: not again", [], posts())
+        v.recent.clear()
+        v.on_event(tev("Okay, Cookie", 122, 110.0, 111.0))
+        v.on_event(tev("Empire, heatmap off.", 123, 111.5, 112.5))
+        act("the wake word cut in two: \"Okay, Cookie\" + \"Empire, heatmap off.\"",
+            [("/modes", {"sound": "off"})], posts())
+        fake.calls.clear()
+        v.recent.clear()
+        v.on_event(tev("Cookie.", 124, 120.0, 120.5))
+        v.on_event(tev("Zoom in.", 125, 125.0, 125.6))
+        act("4.5 s of silence between them: nothing", [], posts())
+        v.on_event(tev("Okay.", 126, 129.0, 130.0))
+        v.on_event(dict(tev("Cookie.", 127, 130.0, 130.5), source="tcp:5703"))
+        v.on_event(tev("Zoom in.", 128, 130.8, 131.4))
+        act("the wake word on one mic, the command on another: nothing", [], posts())
         fake.calls.clear()
         v.on_event(pe("Cookie, zoom out. Cookie, heatmap out und so", 92))
         act("a second command later in the same utterance: runs too", [("/modes", {"sound": "off"})], posts())

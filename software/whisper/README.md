@@ -328,3 +328,16 @@ An utterance used to end only after 900 ms of quiet (or at 12 s), so when someon
 
 Live: `POST /control {"change_deg": 0}` switches it off, `/stats.json` counts the cuts (`speaker_splits`). `python3 transcriber.py --selftest` checks it on synthetic audio (no whisper-server needed). It only helps as far as the steering follows the talker (the camera receiver names the speaker for doa_live).
 
+## One stream per person (`--route`, 2026-12-06)
+
+Two-person mode stays off (one direction-filtered stream, `tcp:5701`), but that stream's speech is split by who said it. Each person box in the picture gets an audio stream of its own:
+
+- **Labels** (camera receiver, `PeopleService._route_labels`): every heatmap period (~40 ms) while the heatmap is above its floor, the loudest spot (the ring's peaks at ≥ 0.95 of its max, `SoundOverlay._sig`; the strongest of them) goes to a box. A box counts with 5° of padding beyond its edges (`ROUTE_PAD`). Where two padded boxes overlap, the one whose head is nearest wins; YOLO gives boxes, not keypoints, so the head is the top of the box's middle column, which is the box centre's bearing. A spot on no box is `"-"` (nobody in view there). Sent as UDP JSON to `127.0.0.1:5704`.
+- **Split** (`PersonRouter`): the input's own Segmenter still finds where speech is. Each utterance (partials and the final) is cut by the labels: every 20 ms frame belongs to the box the spot was on, frames without a label stay with the box before them. Each box has its own Transcriber that gets the whole utterance with the other boxes' frames muted (5 ms ramps), so the times stay right.
+- **Whisper** runs a box's part only once it has 1 s of frames with the spot on it (`--route-min-s`). All boxes share the one Whisper worker (`Scheduler`), so only one Whisper run happens at a time. A box whose part ends under 1 s gets nothing; its partials are taken back (an empty final with `"retracted": "route"`), and `/raw.json` has a `vad_drop` saying how much each box had.
+- **Results** carry `"stream"` (`"t12"`, `"-"`) and `"track"` (the people service's track id, `null` for `"-"`). Their `"deg"` is where that box's spot was, not where the filter was steered. The people service gives a sentence with a track straight to that track (`Conversation.by_track`, `"how": "stream"`).
+- **Lag:** the heatmap is smoothed (tau ~0.6 s), so its loudest spot reaches a new talker a few hundred ms after they start. A frame takes the label of `--route-lead-ms` (250) later. Set it to 0 to follow the heatmap as it is.
+- **Fallback:** without labels for 3 s (the receiver is down or runs without `--people`), the input transcribes its utterances itself, as before. `/stats.json` shows `route` (finals routed, too short, without any spot, fallbacks, open streams).
+
+The audio is still the stream filtered toward the speaker turn's person, so a second person 20–40° away comes through a few dB quieter in their own stream.
+

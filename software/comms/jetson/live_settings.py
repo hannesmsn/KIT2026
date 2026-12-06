@@ -97,8 +97,9 @@ SCHEMA = {
     # ---- speaking person (overlay)
     "hot": ("overlay", "Speaking person", "Heat to mark a person (0-1)", "num",
             (0.1, 1, 0.05), 0.5,
-            "A person box is the sound source (white box, bubble, filter target) when the "
-            "heatmap inside it is above this share of the display scale."),
+            "Only without --people: a person box is the direction filter's target when the "
+            "heatmap inside it is above this share of the display scale. With --people the "
+            "people service names the speaker (filter, page and log alike)."),
     "margin": ("overlay", "Speaking person", "Filter sector margin (deg)", "num", (0, 45, 1),
                10.0, "Added on each side of the person's box for the direction filter."),
     "min_half": ("overlay", "Speaking person", "Filter sector at least ± (deg)", "num",

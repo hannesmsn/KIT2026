@@ -505,17 +505,23 @@ class Scheduler:
     It also closes an utterance whose input stopped sending (`idle_s`): a stream that
     only runs while there is a second talker (doa_live --speech2-to) just stops."""
 
-    def __init__(self, idle_s=0.6):
+    def __init__(self, idle_s=0.6, start=True):
         self.cv = threading.Condition()
         self.trs = []
         self.idle_s = idle_s
         self.running = None            # the Transcriber whose job is being run
-        threading.Thread(target=self._work, name="whisper", daemon=True).start()
-        threading.Thread(target=self._watch, name="whisper-idle", daemon=True).start()
+        if start:                      # start=False: jobs only queue up (tests)
+            threading.Thread(target=self._work, name="whisper", daemon=True).start()
+            threading.Thread(target=self._watch, name="whisper-idle", daemon=True).start()
 
     def add(self, tr):
         with self.cv:
             self.trs.append(tr)
+
+    def remove(self, tr):
+        with self.cv:
+            if tr in self.trs:
+                self.trs.remove(tr)
 
     def _next(self):
         """(transcriber, job) to run next, or None. Call with cv held."""
@@ -606,6 +612,8 @@ class Transcriber:
         self.stats = {"utterances": 0, "dropped": 0, "empty": 0, "partials": 0,
                       "errors": 0, "last_infer_ms": None, "last_rtf": None,
                       "last_error": None, "queue": 0, "audio_s": 0.0}
+        self.extra = {}                # added to every result and raw event (a person's stream)
+        self.router = None             # PersonRouter: the utterances go to per-person streams
         self.sched = scheduler or Scheduler()
         self.cv = self.sched.cv
         self.sched.add(self)
@@ -724,9 +732,17 @@ class Transcriber:
             with self.cv:
                 if self.partial and self.partial[0] == uid:
                     self.partial = None
+            if self.router is not None:
+                self.router.drop(uid)
             return
         t_start = self.t0_ns + int(start_frame * FRAME * 1e9 / RATE)
-        job = (uid, kind, t_start, audio)
+        if self.router is not None and self.router.route(uid, kind, t_start, audio):
+            return                                          # the people's streams have it
+        self._queue((uid, kind, t_start, audio))
+
+    def _queue(self, job):
+        """Queue a job (uid, kind, t_start, audio) for the Scheduler's Whisper worker."""
+        uid, kind = job[0], job[1]
         with self.cv:
             if kind == "final":
                 self.finals.append((time.monotonic(), job))
@@ -740,7 +756,7 @@ class Transcriber:
     # ---- whisper side (run by the Scheduler's worker)
     def _raw(self, ev):
         if self.on_raw:
-            ev.update(type="raw", source=self.source, wall_time=time.time())
+            ev.update(type="raw", source=self.source, wall_time=time.time(), **self.extra)
             self.on_raw(ev)
 
     def _transcribe(self, uid, audio, fast=False):
@@ -812,7 +828,8 @@ class Transcriber:
                                 "source": self.source,
                                 "t_start_ns": t_start,
                                 "t_end_ns": t_start + int(dur * 1e9),
-                                "deg": self.bearing(t_start, t_start + int(dur * 1e9))})
+                                "deg": self.bearing(t_start, t_start + int(dur * 1e9)),
+                                **self.extra})
             return
         out = {
             "type": kind, "utt": uid, "source": self.source,
@@ -831,6 +848,7 @@ class Transcriber:
             "wall_time": time.time(),
         }
         out["deg"] = self.bearing(out["t_start_ns"], out["t_end_ns"])
+        out.update(self.extra)
         if self.on_result:
             self.on_result(out)
 
@@ -898,6 +916,8 @@ class Transcriber:
                  speaking=self.seg.utt is not None, language=self.language,
                  input_rate=self.rate, server=self.client.url, source=self.source,
                  server_up=self.client.ready())
+        if self.router is not None:
+            s["route"] = self.router.status()
         return s
 
     def close(self, timeout=120):
@@ -908,6 +928,200 @@ class Transcriber:
             self.partial = None
             while (self.finals or self.sched.running is self) and time.monotonic() < t:
                 self.cv.wait(0.5)
+
+
+# --------------------------------------------------------------------------- one stream per person
+
+class RouteLabels:
+    """Whose box the heatmap's loudest spot was on, over time: labels from the camera
+    receiver's people service (PeopleService._send_routes), UDP JSON
+    {"labels": [[t_ns, key, deck_deg, rel], ...]} on `port`. One label per heatmap period
+    (~40 ms) while the heatmap is above its floor: t_ns the period's audio time (Jetson
+    monotonic), key "t<track>" for the person box the spot (>= 0.95 of the heatmap's max)
+    was on, "-" for a spot on nobody's box, deck_deg its bearing in the deck's frame then."""
+
+    def __init__(self, port, keep=3000):
+        self.lab = deque(maxlen=keep)  # (t_ns, key, deck_deg), oldest first
+        self.lock = threading.Lock()
+        self.last_rx = 0.0
+        self.port = port
+        if port:
+            threading.Thread(target=self._rx, name="route-labels", daemon=True).start()
+
+    def _rx(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", self.port))
+        print(f"route: listening for person labels on udp :{self.port}", flush=True)
+        while True:
+            data, _ = sock.recvfrom(65536)
+            try:
+                self.add(json.loads(data).get("labels") or [])
+            except (ValueError, AttributeError):
+                pass
+
+    def add(self, labels):
+        with self.lock:
+            for t, key, deg, *_ in labels:
+                if self.lab and int(t) <= self.lab[-1][0]:
+                    continue                                # repeats and stragglers
+                self.lab.append((int(t), str(key), None if deg is None else float(deg)))
+            self.last_rx = time.monotonic()
+
+    def alive(self, within_s=3.0):
+        """Labels came in lately (the receiver runs with --people)."""
+        return time.monotonic() - self.last_rx < within_s
+
+    def at(self, t_ns, gap_ns=80_000_000):
+        """The labels at times t_ns (array): (keys, degs), each None where the heatmap had no
+        period within gap_ns before (it was below its floor)."""
+        with self.lock:
+            lab = list(self.lab)
+        t_ns = np.asarray(t_ns, dtype=np.int64)
+        if not lab:
+            return [None] * len(t_ns), [None] * len(t_ns)
+        times = np.array([x[0] for x in lab], dtype=np.int64)
+        i = np.searchsorted(times, t_ns, side="right") - 1
+        keys, degs = [], []
+        for k, t in zip(i, t_ns):
+            ok = k >= 0 and t - times[k] <= gap_ns
+            keys.append(lab[k][1] if ok else None)
+            degs.append(lab[k][2] if ok else None)
+        return keys, degs
+
+
+class PersonRouter:
+    """Splits one input's utterances into a stream per person box. The input's own
+    Segmenter still finds where speech is; each of its utterances (partials and the final)
+    is cut by RouteLabels into the parts said on each box: every 20 ms frame goes to the
+    box the heatmap's loudest spot was on (frames with no label keep the box before them;
+    those before the first label take the first). Each box has a Transcriber of its own
+    (no input, the same Whisper worker: one Whisper run at a time), which gets the whole
+    utterance's audio with the other boxes' frames muted (5 ms ramps), so its times stay
+    right. Whisper runs a box's part only once it has min_s of labelled frames. A box's
+    results carry "track" (the people service's track id; None for "-", a spot on nobody)
+    and "stream", and "deg" is where its spot was (deck frame), not the steered bearing.
+
+    lead_ms: the heatmap fades over ~0.6 s, so its loudest spot moves to a new talker a
+    few hundred ms after they start; a frame takes the label of lead_ms later. Without
+    labels for 3 s (the receiver is down or runs without --people) the input transcribes
+    its utterances itself, as before."""
+
+    RAMP = 80                                               # 5 ms at 16 kHz
+
+    def __init__(self, parent, labels, lead_ms=250, min_s=1.0, idle_s=120.0):
+        self.parent, self.labels = parent, labels
+        self.lead_ns, self.min_frames = int(lead_ms * 1e6), int(round(min_s * RATE / FRAME))
+        self.idle_s = idle_s
+        self.streams = {}                                   # key -> Transcriber
+        self.used = {}                                      # key -> time.monotonic() last job
+        self.utts = {}                                      # input utt -> {key: person utt}
+        self.stats = {"routed": 0, "short": 0, "unrouted": 0, "fallback": 0}
+
+    def _stream(self, key):
+        st = self.streams.get(key)
+        if st is None:
+            p = self.parent
+            st = Transcriber(p.client.url, p.on_result, p.language, p.prompt,
+                             server_vad=p.server_vad, source=p.source, ids=p.ids,
+                             on_raw=p.on_raw, scheduler=p.sched)
+            st.extra = {"stream": key, "track": int(key[1:]) if key.startswith("t") else None}
+            self.streams[key] = st
+        p = self.parent                                     # settings may change (POST /control)
+        for k in ("language", "prompt", "min_logprob", "max_no_speech", "hallucinations",
+                  "fast_partials", "server_vad"):
+            setattr(st, k, getattr(p, k))
+        self.used[key] = time.monotonic()
+        return st
+
+    def frames(self, t_start, n_frames):
+        """Each frame's box key (or None: no label in the whole utterance) and bearing."""
+        tf = t_start + ((np.arange(n_frames) + 0.5) * FRAME * 1e9 / RATE).astype(np.int64)
+        keys, degs = self.labels.at(tf + self.lead_ns)
+        labelled = [k is not None for k in keys]
+        held, last = list(keys), None
+        for i, k in enumerate(held):                        # no label: the box before it
+            if k is None:
+                held[i] = last
+            else:
+                last = k
+        first = next((k for k in keys if k is not None), None)
+        held = [first if k is None else k for k in held]    # before the first label: the first
+        return held, labelled, degs, tf
+
+    def route(self, uid, kind, t_start, audio):
+        """An utterance job of the input: queue each box's part. False: no labels lately
+        (the input runs the job itself)."""
+        if not self.labels.alive():
+            self.stats["fallback"] += 1
+            return False
+        n = len(audio)
+        nf = (n + FRAME - 1) // FRAME
+        held, labelled, degs, tf = self.frames(t_start, nf)
+        count = {}
+        for k, lab in zip(held, labelled):
+            if k is not None and lab:
+                count[k] = count.get(k, 0) + 1
+        mine = self.utts.setdefault(uid, {})
+        while len(self.utts) > 100:                         # utterances that never ended
+            self.utts.pop(next(iter(self.utts)))
+        got = set()
+        for key, c in count.items():
+            if c < self.min_frames:
+                continue
+            mask = np.repeat(np.array([k == key for k in held], dtype=np.float64), FRAME)[:n]
+            gain = np.convolve(mask, np.ones(self.RAMP) / self.RAMP, mode="same")
+            st = self._stream(key)
+            for f in range(nf):                             # where this box's spot was
+                if held[f] == key and labelled[f] and degs[f] is not None:
+                    a = int(tf[f] - FRAME * 0.5e9 / RATE)
+                    st.bearings.append((a, a + int(FRAME * 1e9 / RATE), degs[f] % 360.0))
+            if key not in mine:
+                mine[key] = next(self.parent.ids)
+            st._queue((mine[key], kind, t_start, (audio * gain).astype(audio.dtype)))
+            got.add(key)
+        if kind == "final":
+            if got:
+                self.stats["routed"] += 1
+            else:
+                self.stats["unrouted" if not count else "short"] += 1
+                self.parent._raw({"kind": "vad_drop", "utt": uid, "audio_s": round(n / RATE, 2),
+                                  "why": "no box had 1 s of the loudest spot" if count else
+                                         "the heatmap had no loud spot while it was said",
+                                  "boxes": {k: round(c * FRAME / RATE, 2) for k, c in count.items()}})
+            self._retract(uid, keep=got)
+            self._tidy()
+        return True
+
+    def drop(self, uid):
+        """The input's utterance was dropped: take back its boxes' partials."""
+        self._retract(uid, keep=set())
+
+    def _retract(self, uid, keep):
+        for key, pu in self.utts.pop(uid, {}).items():
+            st = self.streams.get(key)
+            if key in keep or st is None:
+                continue
+            with st.cv:
+                if st.partial and st.partial[0] == pu:
+                    st.partial = None
+            if st.on_result:                                # tells displays to drop its partials
+                st.on_result({"type": "final", "utt": pu, "text": "", "segments": [],
+                              "source": st.source, "retracted": "route", **st.extra})
+
+    def _tidy(self):
+        """Forget the streams of boxes not heard for idle_s (with nothing left to run)."""
+        now = time.monotonic()
+        for key in [k for k, t in self.used.items() if now - t > self.idle_s]:
+            st = self.streams[key]
+            with st.cv:
+                busy = st.finals or st.partial or st.sched.running is st
+            if not busy:
+                st.sched.remove(st)
+                del self.streams[key], self.used[key]
+
+    def status(self):
+        return dict(self.stats, labels_alive=self.labels.alive(), streams=sorted(self.streams),
+                    lead_ms=self.lead_ns // 1_000_000, min_s=self.min_frames * FRAME / RATE)
 
 
 # --------------------------------------------------------------------------- two talkers
@@ -1435,6 +1649,57 @@ def selftest():
           and abs(sum(x[2] for x in r) - (r[-1][1] + r[-1][2] - r[0][1])) < 0.05, r)
     r = run([(10.4, 100, loud), (0.12, 100, dip), (3.5, 100, loud), (3.0, 220, loud)])
     check("length cut, then a speaker change 3.5 s later: both cuts", len(r) == 3, r)
+
+    # one stream per person box (PersonRouter): jobs only queue, no Whisper needed
+    sched = Scheduler(start=False)
+    got = []
+    par = Transcriber("http://127.0.0.1:9", on_result=got.append, source="tcp:5701",
+                      scheduler=sched)
+    labels = RouteLabels(0)
+    par.router = PersonRouter(par, labels, lead_ms=0, min_s=1.0)
+    t0 = 10_000_000_000
+    per = int(0.04e9)
+
+    def say(spans):           # [(seconds, key or None)]: labels every 40 ms, like the heatmap
+        out, t = [], t0
+        for dur, key in spans:
+            for _ in range(int(round(dur / 0.04))):
+                if key is not None:
+                    out.append([t, key, 100.0 if key == "t1" else 200.0, 1.0])
+                t += per
+        labels.add(out)
+    say([(1.5, "t1"), (0.7, "t2"), (1.3, "t1")])
+    audio = np.ones(int(3.5 * RATE), np.float32) * 0.1
+    routed = par.router.route(1, "final", t0, audio)
+    st = par.router.streams
+    j1 = st["t1"].finals[0][1] if "t1" in st and st["t1"].finals else None
+    check("A 2.8 s, B 0.7 s: only A's stream gets a final", routed and j1 is not None
+          and "t2" not in st, sorted(st))
+    if j1 is not None:
+        a = j1[3]
+        check("A's audio: B's 0.7 s muted, the rest kept, the times unchanged",
+              len(a) == len(audio) and a[int(1.8 * RATE)] == 0 and abs(a[int(0.5 * RATE)] - 0.1) < 1e-6
+              and abs(a[int(3.0 * RATE)] - 0.1) < 1e-6 and j1[2] == t0, None)
+        b1 = st["t1"].bearing(t0, t0 + int(3.5e9))
+        check(f"A's results carry A's spot bearing and track ({b1}, {st['t1'].extra})",
+              b1 is not None and abs(b1 - 100) < 0.5 and st["t1"].extra["track"] == 1, None)
+    labels.lab.clear()
+    t0 += int(20e9)
+    say([(1.2, "t1"), (1.3, "t2"), (0.3, None), (0.5, "-")])
+    par.router.route(2, "partial", t0, np.ones(int(1.0 * RATE), np.float32))
+    check("a partial with 1.0 s of A: A's stream gets it", st["t1"].partial is not None
+          and "t2" not in st, None)
+    par.router.route(2, "final", t0, np.ones(int(3.3 * RATE), np.float32))
+    check("then B 1.3 s: both get finals (unlabelled 0.3 s stays with B), nobody's 0.5 s none",
+          len(st["t1"].finals) == 2 and len(st["t2"].finals) == 1 and "-" not in st, sorted(st))
+    pu = par.router.utts
+    par.router.route(3, "partial", t0, np.ones(int(1.1 * RATE), np.float32))
+    par.router.drop(3)
+    check("a dropped utterance takes back its boxes' partials",
+          any(r.get("retracted") == "route" and r["stream"] == "t1" for r in got) and 3 not in pu, got[-1:])
+    labels.last_rx = 0
+    check("no labels lately: the input runs its utterance itself",
+          par.router.route(4, "final", t0, audio) is False, None)
     print("self-test", "passed" if ok else "FAILED")
     return ok
 
@@ -1485,6 +1750,18 @@ def main():
                     help="two inputs that carry two talkers (e.g. tcp:5701,tcp:5703 from doa_live "
                          "--speech-to / --speech2-to): the same words in both are kept only in "
                          "the louder one (PairJudge), and each starts from the other's noise floor")
+    ap.add_argument("--route", metavar="IN",
+                    help="one stream per person box for this input (e.g. tcp:5701): its "
+                         "utterances are split by whose box the heatmap's loudest spot was on, "
+                         "from the camera receiver's labels (PersonRouter)")
+    ap.add_argument("--route-port", type=int, default=5704,
+                    help="udp port for the receiver's person labels (default 5704)")
+    ap.add_argument("--route-lead-ms", type=int, default=250,
+                    help="a frame takes the label of this much later: the heatmap is smoothed "
+                         "and moves to a new talker late (default 250)")
+    ap.add_argument("--route-min-s", type=float, default=1.0,
+                    help="Whisper runs a box's part only with this much loudest spot on it "
+                         "(default 1)")
     ap.add_argument("--exit-after-input", action="store_true",
                     help="quit when a wav/stdin input ends (default for wav/stdin)")
     args = ap.parse_args()
@@ -1526,6 +1803,14 @@ def main():
         hub.judge = PairJudge(a, b, hub.publish)
         publish[0] = hub.judge
         print(f"two talkers: {a.source} and {b.source}", flush=True)
+    if args.route:
+        by = {t.source: t for t in trs}
+        if args.route not in by:
+            sys.exit(f"--route {args.route}: not among the inputs {list(by)}")
+        rt = by[args.route]
+        rt.router = PersonRouter(rt, RouteLabels(args.route_port), args.route_lead_ms,
+                                 args.route_min_s)
+        print(f"route: {args.route} splits into one stream per person box", flush=True)
 
     proc = None
     if not tr.client.ready():

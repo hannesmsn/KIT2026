@@ -151,6 +151,10 @@ class SoundOverlay:
         self.min_cap = 5.0                # narrowest sector when another source is close
         self.pair_deg = 0.0               # another source this close is the filter's "other"; 0 = off
         self.other = None                 # its bearing (speaker_target), or None
+        # who the speaking person is, from outside: fn() -> (deck bearing now, half box width
+        # deg or None) or None. camera_receiver.py --people sets it to the people service's
+        # PeopleService.filter_target; unset, the heat under the person boxes decides.
+        self.speaker_fn = None
         # a second talker, for its own speech stream and transcript (talkers())
         self.two_talkers = 0.0            # 0 = off (no second-talker detection or stream)
         self.second_hold = 2.5            # s the second talker is kept without being on the ring
@@ -189,6 +193,12 @@ class SoundOverlay:
         # where each map period's sound came from, for heard() (whose sentence a Whisper
         # result is): (audio t_ns, peak deg in the deck's frame then, strength, deck then)
         self._spots = collections.deque(maxlen=1500)   # ~60 s at 25 periods/s
+        # the last significant heatmaps, for heard() when its sentence's time has no spots
+        # (the heat was gone while Whisper still had speech): (audio t_ns, [(deg, rel)] in
+        # the deck's frame then, deck then), one per map period while the ring is above ref.
+        # The map is relative, so its significant part is what reaches sig_rel of its max.
+        self._sig = collections.deque(maxlen=1500)
+        self.sig_rel, self.sig_hold_s = 0.95, 10.0
         self._t_audio = None
 
     # -- geometry ---------------------------------------------------------------------
@@ -430,6 +440,9 @@ class SoundOverlay:
                 self._spots.append((self._t_audio, _ring_peak(ring), e, self._deck_at(self._t_audio)))
             s = (1 - af) * act * max(float(ring.max()) - floor, 0.0) ** FOLLOW_GAMMA
             self.ring_f += s * _bump(np.arange(360), _ring_peak(ring), FOLLOW_SPOT)
+        if self._t_audio is not None and float(self.ring.max()) > self.ref:   # not gone: keep it
+            self._sig.append((self._t_audio, ring_peaks(self.ring, self.sig_rel),
+                              self._deck_at(self._t_audio)))
 
     def _add(self, gcc, gain):
         """Add one frame of correlations (a map period or an onset), scaled by gain.
@@ -508,16 +521,31 @@ class SoundOverlay:
         """The speaking person, for the speech direction filter (doa_live --speech-filter):
         (bearing deg, half width deg) or None. The person box with the most heat near its
         middle (above `hot` of the display scale) times a size prior (small, far-away people
-        count less; the page's speech bubbles weigh people the same way),
+        count less),
         followed by box overlap while they talk, dropped `hold` s after it was last hot or
         when its box is gone for 1 s. The sector is the box's width plus `margin` deg on
         each side, at least +-`min_half` deg; with another source on the ring inside it,
         it is narrowed to half the way to that one (but not below +-min_cap deg). The
-        nearest other source within pair_deg is left in self.other."""
+        nearest other source within pair_deg is left in self.other.
+
+        With speaker_fn set (camera_receiver.py --people) the people service names the
+        speaker instead, and the heat and the boxes here are not used; the sector rules are
+        the same."""
         now = time.monotonic() if now is None else now
         hot = self.hot if hot is None else hot
         margin = self.margin if margin is None else margin
         min_half = self.min_half if min_half is None else min_half
+        if self.speaker_fn is not None:
+            try:
+                got = self.speaker_fn()
+            except Exception:
+                log.exception("speaker_fn failed")
+                got = None
+            self.speaker = None
+            if got is None:
+                return None
+            centre, bhalf = float(got[0]) % 360.0, got[1]
+            return self._sector(centre, max(min_half, (bhalf + margin) if bhalf is not None else 0.0))
         with self._lock:
             if self.heat is None:
                 return None
@@ -549,7 +577,7 @@ class SoundOverlay:
 
         def size_w(b):
             """Far-away (small) people are rarely the one the deck hears: weight by box height
-            (1 from 0.4 of the picture up, 0.15 at the least). Same rule as the page's bubbles."""
+            (1 from 0.4 of the picture up, 0.15 at the least)."""
             return min(1.0, max(0.15, ((b[3] - b[1]) / 0.4) ** 0.75))
 
         best, bs = None, 0.0
@@ -577,6 +605,11 @@ class SoundOverlay:
         a1, a2 = self._picture_az(x1, flipped), self._picture_az(x2, flipped)
         centre = (self._picture_az((x1 + x2) / 2, flipped) - vd) % 360.0   # now, not then
         half = max(min_half, abs((a1 - a2 + 180) % 360 - 180) / 2 + margin)
+        return self._sector(centre, half)
+
+    def _sector(self, centre, half):
+        """The filter's sector (bearing, half width) around the speaker, narrowed for
+        another source inside it; sets self.other."""
         # Other sound sources on the ring (the speaker's own is the nearest one inside the
         # sector). One inside the sector (a second talker 20-40 deg away is, with the default
         # +-15 deg minimum and 10 deg margin) narrows it to half the way there, so the
@@ -782,13 +815,26 @@ class SoundOverlay:
         transcribes B too when B talks (and the other stream gets it as well). Each map
         period's peak points at whoever dominated those 40 ms, so their sum over the
         sentence says who really talked, and the page puts the sentence there when nobody
-        talked where its stream was steered."""
+        talked where its stream was steered.
+
+        When those times have too few periods (the heat was gone, or doa_live's activity
+        gate was shut, while Whisper still had speech), the last significant heatmap stands
+        in: the newest one before the sentence ended, at most sig_hold_s before it began,
+        its parts at sig_rel of its max ("saved_s": how long before the sentence it was)."""
         pad = int(pad_s * 1e9)
         with self._lock:
             cur = self._deck_at(time.monotonic_ns())
             sp = [s for s in self._spots if t0_ns - pad <= s[0] <= t1_ns + pad]
+            sig = None
+            if len(sp) < 3:
+                sig = next((s for s in reversed(self._sig) if s[0] <= t1_ns + pad), None)
         if len(sp) < 3:
-            return None
+            if sig is None or sig[0] < t0_ns - int(self.sig_hold_s * 1e9) or not sig[1]:
+                return None
+            t, peaks, then = sig
+            turn = cur[1] - then[1] if then is not None and cur is not None and then[0] == cur[0] else 0.0
+            return {"peaks": [[round((d - turn) % 360.0, 1), r] for d, r in peaks], "n": 0,
+                    "saved_s": round(max(0.0, (t0_ns - t) / 1e9), 2)}
         acc, az = np.zeros(360), np.arange(360)
         for _, deg, e, then in sp:
             if then is not None and cur is not None and then[0] == cur[0]:

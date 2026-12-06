@@ -12,7 +12,7 @@ WorkingDirectory=/home/tim/kit2026/whisper
 # --speech2-to 127.0.0.1:5703 in kit2026-doa.service, and two_talkers to live_settings.py.
 # For a USB mic on the Jetson add --input alsa:plughw:CARD=Device,DEV=0
 ExecStart=/usr/bin/python3 -u /home/tim/kit2026/whisper/transcriber.py \
-  --input tcp:5700 --input tcp:5701@48000 --language de --partial-s 1 \
+  --input tcp:5700 --input tcp:5701@48000 --route tcp:5701 --language de --partial-s 1 \
   --log /home/tim/kit2026/whisper/transcripts.jsonl
 Restart=always
 RestartSec=3

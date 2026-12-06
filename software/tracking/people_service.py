@@ -59,6 +59,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import threading
 import time
 import urllib.request
@@ -165,10 +166,34 @@ class Recorder:
                 "stopped": self.stopped}
 
 
+ROUTE_PAD = 5.0      # deg around a person's box where the heatmap's spot is still theirs
+
+
+def route_key(room_deg, boxes, pad=ROUTE_PAD):
+    """Whose box a heatmap spot at room_deg is on: "t<track>", or "-" for nobody's.
+    boxes: [(track id, room deg of the box centre, angular width)] of the people in the
+    picture. A spot within pad deg of a box (beyond its edges) is still that box's; where
+    two boxes with their padding overlap, the one whose head is nearest. YOLO gives boxes,
+    not keypoints: the head is the top of the box's middle column, so its bearing is the
+    box centre's."""
+    best = None
+    for tid, deg, width in boxes:
+        d = abs(PT.wrap180(room_deg - deg))
+        if d <= (width or 0.0) / 2 + pad and (best is None or d < best[0]):
+            best = (d, tid)
+    return "-" if best is None else f"t{best[1]}"
+
+
 class PeopleService:
     def __init__(self, overlay=None, embedder=None, speech_url="http://127.0.0.1:8081/events",
                  speech_sources=("tcp:5701", "tcp:5703"), port=0, log_dir=None, fov=None,
-                 rec_dir=None):
+                 rec_dir=None, route_to=("127.0.0.1", 5704)):
+        # route_to: where the transcriber listens for person labels (--route): for each
+        # heatmap period, whose box the loudest spot was on (_route_labels); None = off
+        self.route_to, self.route_pad = route_to, ROUTE_PAD
+        self._route_t = None             # audio time (ns) of the last period labelled
+        self._route_sent = 0.0           # time.monotonic() of the last message sent
+        self._route_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if route_to else None
         self.overlay = overlay
         self.deck = DeckFrame(overlay, self._on_session)
         self.embedder = embedder or A.ColorEmbedder()
@@ -189,6 +214,7 @@ class PeopleService:
         self._cam = None                 # sound_overlay.CameraModel when the overlay has none yet
         self.frame_ids = None            # the last processed frame's boxes with their person
         self._last_resolve = 0.0
+        self._ft = None                  # (track, t): the direction filter's speaker (filter_target)
         self.stats = {"frames": 0, "samples": 0, "embed_ms": None, "frame_ms": None, "speech": 0,
                       "speech_ok": None, "embedder": getattr(self.embedder, "name", "?")}
         self.version = 0
@@ -352,6 +378,9 @@ class PeopleService:
                 out.append({"box": [round(float(x), 5) for x in d["box"]], "tid": None if tr is None else tr.id,
                             "pid": pid, "label": self.book.label(pid) if pid is not None else None,
                             "good": p.get("vec") is not None})
+            skipped = abs(self.tracker.deck_rate) > self.tracker.cam_turn_rate
+            if out and skipped and self.frame_ids:
+                _carry(out, self.frame_ids.get("boxes") or [])
         self.frame_ids = {"seq": getattr(info, "seq", None), "t": round(t, 3), "boxes": out}
         rec = self.rec
         if rec is not None and rec.on:
@@ -392,6 +421,8 @@ class PeopleService:
                 with self.lock:
                     self.tracker.sound(t_ns / 1e9, theta, peaks)
                     self._after(t_ns / 1e9, theta)
+                    labels = self._route_labels(t_ns / 1e9, theta)
+                self._send_routes(labels)
                 rec = self.rec
                 if rec is not None and rec.on and peaks:
                     rec.write({"type": "snd", "t": round(t_ns / 1e9, 4), "theta": round(theta, 3),
@@ -399,6 +430,51 @@ class PeopleService:
             except Exception:
                 log.exception("people: sound update failed")
                 time.sleep(0.5)
+
+    def _route_labels(self, t, theta):
+        """Under self.lock: a label for each heatmap period since the last call, for the
+        transcriber's one-stream-per-person split (transcriber.py --route, PersonRouter):
+        [t_ns (the period's audio time), key, deck deg then, rel]. The spot is the heatmap's
+        loudest (SoundOverlay._sig: the ring's peaks at >= 0.95 of its max, kept while it is
+        above its floor; the strongest of them); key is whose box it is on (route_key)."""
+        sig = getattr(self.overlay, "_sig", None)
+        if sig is None or self._route_sock is None:
+            return []
+        if self._route_t is None:
+            self._route_t = time.monotonic_ns() - int(1e9)
+        with self.overlay._lock:
+            new = [s for s in sig if s[0] > self._route_t]
+        if not new:
+            return []
+        self._route_t = new[-1][0]
+        boxes = [(p["id"], p["deg"], p["width"]) for p in self.tracker.people(t, theta)
+                 if p["kind"] == "seen" and p["width"]]
+        out = []
+        for t_ns, peaks, _then in new:
+            if not peaks:
+                continue
+            deg, rel = peaks[0]
+            room = (float(deg) + self.deck.at(t_ns)) % 360.0
+            out.append([int(t_ns), route_key(room, boxes, self.route_pad), round(float(deg), 1),
+                        round(float(rel), 3)])
+        return out
+
+    def _send_routes(self, labels):
+        """Send labels; with none, at least every 0.5 s an empty message, so the transcriber
+        knows the receiver is there while the room is quiet (else it transcribes unsplit)."""
+        if self._route_sock is None:
+            return
+        now = time.monotonic()
+        if not labels and now - self._route_sent < 0.5:
+            return
+        self._route_sent = now
+        try:
+            self._route_sock.sendto(json.dumps({"labels": labels}).encode(), self.route_to)
+        except OSError:
+            pass                         # no transcriber listening: nothing to do
+        rec = self.rec
+        if labels and rec is not None and rec.on:
+            rec.write({"type": "route", "t": round(time.monotonic(), 4), "labels": labels})
 
     def _after(self, t, theta):
         """Under self.lock: identities and the conversation history after a tracker update."""
@@ -449,11 +525,12 @@ class PeopleService:
     def speech(self, ev):
         if self.speech_sources and ev.get("source") not in self.speech_sources:
             return None
+        heard = self._heard(ev) if ev.get("type") in ("final", "partial") else None
         rec = self.rec
         if rec is not None and rec.on and ev.get("type") in ("final", "partial"):
-            rec.write({"type": "speech", "t": round(time.monotonic(), 4), "ev": ev})
+            rec.write({"type": "speech", "t": round(time.monotonic(), 4), "ev": ev, "heard": heard})
         with self.lock:
-            line = self.conv.speech(ev, self.deck.at)
+            line = self.conv.speech(ev, self.deck.at, heard)
             if line is not None and line["final"]:
                 self.stats["speech"] += 1
                 pid = self.conv.pid(line)
@@ -462,6 +539,24 @@ class PeopleService:
                          line["text"][:80])
             self.version += 1
         return line
+
+    def _heard(self, ev):
+        """Where the mics heard a transcriber event's audio (SoundOverlay.heard over its
+        t_start..t_end), in the room frame: [[deg, rel], ...] strongest first, or None.
+        conversation.from_where decides with it whether the steered bearing ("deg") holds."""
+        fn = getattr(self.overlay, "heard", None)
+        t0, t1 = ev.get("t_start_ns"), ev.get("t_end_ns")
+        if fn is None or not t0 or not t1:
+            return None
+        try:
+            h = fn(int(t0), int(t1))
+        except Exception:
+            log.exception("people: where the sound came from failed")
+            return None
+        if not h or not h.get("peaks"):
+            return None
+        th = self.deck.at(time.monotonic_ns())   # heard() gives the deck frame now
+        return [[round((float(d) + th) % 360.0, 1), round(float(r), 3)] for d, r in h["peaks"]]
 
     # -- output -------------------------------------------------------------------------
     def snapshot(self):
@@ -493,11 +588,36 @@ class PeopleService:
                                sorted(self.tracker.events[-10:] + self.book.events[-16:])][-20:],
                     "stats": dict(self.stats), "rec": self.rec.status() if self.rec else None}
 
+    def filter_target(self, hold=6.0, seen_s=1.5):
+        """For the Whisper direction filter (SoundOverlay.speaker_fn, so doa_live's
+        --speech-filter and follow_speaker's "visual" bearing): the speaker as (bearing in the
+        deck frame now, half their box width in deg or None), or None. It is the open speaker
+        turn's track (the same speaker as the page, the speakers panel and the turn log),
+        kept hold s after the turn ends (a pause between sentences), as long as the camera
+        has seen them in the last seen_s s. A voice the camera hasn't seen there (behind the
+        deck, a radio) gets no filter, as before."""
+        t = time.monotonic()
+        with self.lock:
+            cur = self.turns.current()
+            if cur is not None and cur["track"] is not None:
+                self._ft = (cur["track"], t)
+            elif self._ft is not None and t - self._ft[1] > hold:
+                self._ft = None
+            if self._ft is None:
+                return None
+            theta = self.deck.at(int(t * 1e9))
+            p = next((p for p in self.tracker.people(t, theta) if p["id"] == self._ft[0]), None)
+        if p is None or p["kind"] == "sound" or p["seen_age"] is None or p["seen_age"] > seen_s:
+            return None
+        return p["deck_deg"], (None if p["width"] is None else p["width"] / 2)
+
     def live(self):
-        """For the camera page: the last frame's boxes with their person, and everyone with
-        an identity: in view (the camera sees them now), out (outside the picture, rel deg
-        from its middle, >0 = counterclockwise) or gone (last seen inside the picture, not
-        any more: they left, or the tracker lost them)."""
+        """For the camera page, which takes everything about people from here: the last
+        frame's boxes with their track and person; who is speaking (the open speaker turn:
+        its track, pid and label, as in /people.json and the turn log); whose the recent
+        sentences are (said); and everyone with an identity: in view (the camera sees them
+        now), out (outside the picture, rel deg from its middle, >0 = counterclockwise) or
+        gone (last seen inside the picture, not any more: they left, or the tracker lost them)."""
         t = time.monotonic()
         with self.lock:
             theta = self.deck.at(int(t * 1e9))
@@ -518,8 +638,13 @@ class PeopleService:
                                "in_view": seen, "where": where, "kind": p["kind"] if p else "away",
                                "talking": bool(p and p["talking"]), "age": age})
             cal = self.book.calib.summary()
+            cur = self.turns.current()
+            said = self._said(12)
         f = self.frame_ids or {}
         return {"seq": f.get("seq"), "boxes": f.get("boxes", []), "people": people,
+                "speaker": None if cur is None else cur["track"],
+                "speaker_pid": None if cur is None else cur["pid"],
+                "speaker_label": None if cur is None else cur["label"], "said": said,
                 "calib": {"verdict": cal["verdict"], "d": cal["d"]},
                 "rec": self.rec.status() if self.rec else None}
 
@@ -534,9 +659,14 @@ class PeopleService:
         with self.lock:
             cur = self.turns.current()
             snap["turns"] = self.turns.lines(40) + ([cur] if cur else [])
-        snap["said"] = [{"source": x["source"], "utt": x["utt"], "pid": x["pid"], "label": x["label"]}
-                        for x in self.conversation(60)]
+            snap["said"] = self._said(60)
         return snap
+
+    def _said(self, n):
+        """Under self.lock: whose the last n sentences are, finals and partials (by source and
+        utt): the person, else the track that said it (a voice not yet seen) or nobody."""
+        return [{"source": x["source"], "utt": x["utt"], "pid": x["pid"], "label": x["label"],
+                 "track": x["track"], "final": x["final"]} for x in self.conv.lines(n)]
 
     def name_speaker(self, name, source=None, utt=None, deck_deg=None, wait=3.0):
         """Give a name to whoever said one sentence (a voice command "assign name ..."):
@@ -647,6 +777,32 @@ class PeopleService:
             return
         det.listeners.append(lambda rgb, dets, info: self.on_frame(rgb, dets, info, tuple(det.frame_size)))
         log.info("people: getting detector frames")
+
+
+def _iou(a, b):
+    x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    i = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i
+    return i / u if u > 0 else 0.0
+
+
+def _carry(out, prev, min_iou=0.3):
+    """The tracker skipped this frame (the deck turns faster than cam_turn_rate, so it
+    trusts no box): give each box the track and person of the previous frame's box it
+    overlaps most, so the page's names and bubbles stay on the moving boxes. Only for the
+    page: the tracker and the identities learn nothing from it. Marks them "carried"."""
+    pairs = sorted(((_iou(b["box"], q["box"]), i, j) for i, b in enumerate(out)
+                    for j, q in enumerate(prev) if q.get("tid") is not None), reverse=True)
+    used_b, used_q = set(), set()
+    for v, i, j in pairs:
+        if v < min_iou:
+            break
+        if i in used_b or j in used_q:
+            continue
+        used_b.add(i)
+        used_q.add(j)
+        q = prev[j]
+        out[i].update(tid=q["tid"], pid=q.get("pid"), label=q.get("label"), carried=True)
 
 
 def _jsonable(o):
@@ -885,16 +1041,21 @@ def selftest():
             self._lock = threading.Lock()
             self._angles = []
             self.peaks = []
+            self.heard_peaks = None       # what heard() says: [[deck deg, rel], ...]
+            self._sig = collections.deque()   # the heatmap's loudest spots (route labels)
 
         def _deck_at(self, t_ns):
             return ("s1", 0.0)
+
+        def heard(self, t0_ns, t1_ns):
+            return {"peaks": self.heard_peaks, "n": 20} if self.heard_peaks else None
 
         def sources(self):
             return list(self.peaks)
 
     ov = FakeOverlay()
     tmp = tempfile.mkdtemp()
-    svc = PeopleService(ov, port=0, speech_url="http://127.0.0.1:9/none", rec_dir=tmp)
+    svc = PeopleService(ov, port=0, speech_url="http://127.0.0.1:9/none", rec_dir=tmp, route_to=None)
     rng = np.random.default_rng(0)
     looks = [A.Look(rng, shirt=0), A.Look(rng, shirt=1)]
     boxes = [[0.25, 0.35, 0.40, 0.95], [0.60, 0.35, 0.75, 0.95]]
@@ -938,7 +1099,26 @@ def selftest():
     check("the live feed has each box with its person", len(live["boxes"]) == 2
           and len({b["pid"] for b in live["boxes"]}) == 2 and all(b["label"] for b in live["boxes"])
           and live["boxes"][0]["box"] == boxes[0])
+    check("the live feed has the speaker turn and whose sentences are whose",
+          all(k in live for k in ("speaker", "speaker_pid", "speaker_label", "said")))
+    prev = [dict(b) for b in live["boxes"]]
+    moved = [{"box": [b["box"][0] + 0.02, b["box"][1], b["box"][2] + 0.02, b["box"][3]],
+              "tid": None, "pid": None, "label": None} for b in prev]
+    _carry(moved, prev)
+    check("a frame the tracker skips (fast turn) keeps each box's person",
+          [(b["tid"], b["pid"]) for b in moved] == [(b["tid"], b["pid"]) for b in prev]
+          and all(b.get("carried") for b in moved))
     left = min(snap["people"], key=lambda p: abs(PT.wrap180(p["deg"] - deg_left)))
+    ft = svc.filter_target()
+    check(f"the direction filter's speaker is the open turn's person ({ft})", ft is not None
+          and abs(PT.wrap180(ft[0] - left["deck_deg"])) < 0.5 and ft[1] is not None and ft[1] > 1)
+    so = SO.SoundOverlay(0, camera=None)
+    so.speaker_fn = svc.filter_target
+    tg = so.speaker_target(None)
+    check(f"the overlay sends the people service's speaker to the filter ({tg})", tg is not None
+          and abs(PT.wrap180(tg[0] - ft[0])) < 0.2 and tg[1] >= so.min_half)
+    so.speaker_fn = lambda: None
+    check("no speaker from the people service: no filter target", so.speaker_target(None) is None)
     ev = {"type": "final", "utt": 1, "source": "tcp:5701", "text": "hello there",
           "t_start_ns": t_ns + int(2.2e9), "t_end_ns": t_ns + int(3.5e9), "deg": deg_left}
     line = svc.speech(ev)
@@ -953,6 +1133,56 @@ def selftest():
           kinds["meta"] == 1 and kinds["cam"] == 40 and kinds["speech"] == 1 and kinds["name"] == 1
           and st["frames"] == 20)
     shutil.rmtree(tmp, ignore_errors=True)
+    # the stream is still steered at the left person (the filter holds the last speaker),
+    # but the right one talks: the mics heard it from the right, so it is theirs
+    right = max(snap["people"], key=lambda p: abs(PT.wrap180(p["deg"] - deg_left)))
+    ov.heard_peaks = [[right["deck_deg"], 1.0]]
+    line = svc.speech(dict(ev, utt=2, text="my turn now"))
+    check(f"steered at the left person, heard from the right one: the right one's ({line['how']})",
+          svc.conv.pid(line) == right["pid"] and line["how"] == "heard")
+    ov.heard_peaks = [[right["deck_deg"], 1.0], [left["deck_deg"], 0.6]]   # both talk at once
+    line = svc.speech(dict(ev, utt=3, text="me too"))
+    check("both heard: the stream keeps the one it was steered at",
+          svc.conv.pid(line) == left["pid"] and line["how"] == "steered")
+    ov.heard_peaks = None
+    # one stream per person (transcriber --route): which box the heatmap's loudest spot is on
+    bx = [(1, 100.0, 20.0), (2, 125.0, 20.0)]   # boxes 90..110 and 115..135 deg
+    got = [route_key(d, bx) for d in (100.0, 85.0, 84.0, 114.0, 116.0, 112.4, 112.6, 140.0, 141.0)]
+    check(f"spot to box: inside, 5 deg padding, overlap to the nearest head, else nobody ({got})",
+          got == ["t1", "t1", "-", "t2", "t2", "t1", "t2", "t2", "-"])
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(2.0)
+    svc.route_to = rx.getsockname()
+    svc._route_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    now = time.monotonic_ns()
+    tlast = info.jetson_ns / 1e9
+    with svc.lock:
+        seen = [p for p in svc.tracker.people(tlast, 0.0) if p["kind"] == "seen"]
+    ppl_l = min(seen, key=lambda p: abs(PT.wrap180(p["deg"] - left["deg"])))
+    ppl_r = max(seen, key=lambda p: abs(PT.wrap180(p["deg"] - left["deg"])))
+    svc._route_t = now - int(5e9)
+    ov._sig.extend([(now - int(0.12e9), [(ppl_l["deck_deg"], 1.0)], ("s1", 0.0)),
+                    (now - int(0.08e9), [(ppl_r["deck_deg"] + 1.0, 1.0)], ("s1", 0.0)),
+                    (now - int(0.04e9), [((ppl_r["deck_deg"] + 90.0) % 360, 1.0)], ("s1", 0.0))])
+    with svc.lock:
+        labels = svc._route_labels(tlast, 0.0)
+    svc._send_routes(labels)
+    try:
+        sent = json.loads(rx.recv(65536))["labels"]
+    except OSError:
+        sent = []
+    check(f"route labels: left box, right box, nobody ({[x[1] for x in sent]})",
+          [x[1] for x in sent] == [f"t{ppl_l['id']}", f"t{ppl_r['id']}", "-"]
+          and sent[0][0] == now - int(0.12e9))
+    with svc.lock:
+        again = svc._route_labels(tlast, 0.0)
+    check("each heatmap period is labelled once", again == [])
+    line = svc.speech(dict(ev, utt=4, text="from my own stream", stream=f"t{ppl_r['id']}",
+                           track=ppl_r["id"], deg=left["deck_deg"]))
+    check(f"a sentence from a person's stream is theirs, wherever deg points ({line['how']})",
+          line["track"] == ppl_r["id"] and svc.conv.pid(line) == right["pid"] and line["how"] == "stream")
+    svc._route_sock = None
     r = svc.name_speaker("Hannes", "tcp:5701", 1, wait=0.2)
     check(f"voice command names whoever said the sentence ({r['how']})",
           r["ok"] and r["pid"] == left["pid"] and r["was"] == "Kai" and svc.book.label(left["pid"]) == "Hannes")

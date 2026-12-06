@@ -580,6 +580,9 @@ PAGE = r"""<!doctype html>
  #benchBtn{font-size:13px;color:var(--mut);background:none;border:1px solid var(--line);padding:5px 12px;cursor:pointer}
  #benchBtn:hover{color:var(--ink)}
  #benchBtn[aria-pressed=true]{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+ #recBtn{font:13px var(--mono);color:var(--mut);background:none;border:1px solid var(--line);padding:5px 12px;cursor:pointer;white-space:nowrap}
+ #recBtn:hover{color:var(--ink)}
+ #recBtn.on{color:#fff;background:var(--red);border-color:var(--red)}
  main{display:grid;grid-template-columns:minmax(0,1fr) 330px;grid-template-areas:"video inst";gap:16px 20px;padding:16px;align-items:start}
  #stage{grid-area:video;position:relative;display:flex;justify-content:center;line-height:0}
  #wrap{position:relative;background:#000;overflow:hidden}
@@ -703,7 +706,7 @@ PAGE = r"""<!doctype html>
   body.bench main{grid-template-columns:minmax(0,1fr);grid-template-areas:"video" "inst" "panel"}
   body.bench #panel{max-height:none;border:0;padding:0}
   .leds{margin-left:0;order:3;width:100%}
-  #benchBtn{margin-left:auto}}
+  #recBtn{margin-left:auto}}
 </style></head><body>
 <header>
  <h1>KIT2026<span>acoustic camera</span></h1>
@@ -712,6 +715,7 @@ PAGE = r"""<!doctype html>
   <li class="led" id="lMic"><i></i>MIC <b></b></li><li class="led" id="lAsr"><i></i>ASR <b></b></li>
   <li class="led" id="lSrv"><i></i>SRV <b></b></li>
  </ul>
+ <button id="recBtn" title="Record the picture with everything drawn on it (heatmap, boxes, names, bubbles) to a video file on this computer (key R)">Rec</button>
  <button id="benchBtn" aria-pressed="false" title="Debug and tuning (key D)">Bench</button>
 </header>
 <main>
@@ -827,7 +831,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden) reopenStr
 $('img').addEventListener('error',()=>setTimeout(()=>reopenStream('error'),1000));
 // ---- sound (sound_overlay.py)
 const img=$('img'), cv=$('ov'), ctx=cv.getContext('2d');
-let last=null, lastT=0, srcName=null, HOT=0.5;
+let last=null, lastT=0, srcName=null;
 const hc=document.createElement('canvas'), hctx=hc.getContext('2d');          // inferno heatmap (bench)
 const bc=document.createElement('canvas'), bctx=bc.getContext('2d'); bc.height=1; // the orange band: one row
 const stops=[[0,0,0,4],[.25,87,16,110],[.5,188,55,84],[.75,249,142,9],[1,252,255,164]];
@@ -936,10 +940,6 @@ const wrapDeg=a=>((a%360)+540)%360-180;
 const live=()=>snd&&snd.connected&&snd.map;
 const rel=az=>snd&&snd.flipped?wrapDeg(az-(snd.yaw??270)):wrapDeg((snd&&snd.yaw!=null?snd.yaw:270)-az);  // + = right
 function dirText(az){const r=rel(az), a=Math.round(Math.abs(r)); return a<=5?'straight ahead':a>=175?'behind':`${a}° ${r<0?'left':'right'}`;}
-function heatAt(d){if(!sndMap||!snd.connected) return 0; const [x1,y1,x2,y2]=d.box; let m=0;
-  for(let y=Math.max(0,Math.floor(y1*snd.h));y<Math.min(snd.h,Math.ceil(y2*snd.h));y++)
-    for(let x=Math.max(0,Math.floor(x1*snd.w));x<Math.min(snd.w,Math.ceil(x2*snd.w));x++) m=Math.max(m,sndMap[y*snd.w+x]);
-  return m/255;}
 function fit(c,w,h){const dpr=window.devicePixelRatio||1;
   if(c.width!=Math.round(w*dpr)||c.height!=Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);}
   const g=c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h); return g;}
@@ -1101,35 +1101,52 @@ function folShow(){const f=snd&&snd.follow, st=$('folState');
   st.textContent=s; st.className=cls; $('folDetail').textContent=d; $('folTag').textContent=s;
   led('lSrv',!f.running?null:f.error?false:f.active?true:null,!f.running?'off':f.error?'error':f.active?'':'idle');}
 // ---- draw loop: band, boxes, bubble, scope
-// ---- people: who is who (software/tracking/people_service.py, receiver --people). The service
-// names the person in each detection result's boxes (by look and place, kept while the camera
-// looks elsewhere): /people/live, one message per processed frame. Its boxes are matched to
-// this page's tracks by frame (seq) and box, so a track keeps its name between messages.
+// ---- people: everything about who is where, who is speaking and who said what comes from the
+// people service (software/tracking/people_service.py, receiver --people); this page tracks
+// nobody itself. /people/live sends one message per processed frame: each person box with the
+// service's track (tid) and person (pid, label), the open speaker turn (speaker: a track),
+// whose the recent sentences are (said) and everyone with an identity, in the picture or not.
 // People out of the picture get a chip at the side they are on, with how far the deck would
-// have to turn. (The speakers panel, the radar's people and whose sentence each bubble and
-// line is come from /people.json further down: ppl, pcol, saidBy.)
-let pLive=null, pplErr=0, pplBarT=0;
-const tidPid=new Map(), detRing=[];    // page track id -> {pid, label, t}; recent results with their track ids
-function pplOf(d){if(!d||d.tid==null) return null;
-  const m=tidPid.get(d.tid); if(m&&performance.now()-m.t<10000) return m;
-  const tr=pplOn()?tracks.find(t=>t.id===d.tid):null;            // else /people.json's last box for them
-  return tr&&tr.pid!=null?{pid:tr.pid, label:tr.plabel}:null;}
-function pplMatch(m){
-  const exact=detRing.find(x=>x.seq===m.seq), r=exact||detRing[detRing.length-1]; if(!r) return;
-  const now=performance.now(), boxIou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
-    const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
-  for(const b of m.boxes||[]){let best=null, bv=exact?0.97:0.5;
-    for(const d of r.persons){const v=boxIou(d.box,b.box); if(v>bv){bv=v; best=d;}}
-    if(!best||best.tid==null) continue;
-    if(b.pid==null) tidPid.delete(best.tid); else tidPid.set(best.tid,{pid:b.pid,label:b.label,t:now});}}
+// have to turn. (/people.json further down adds the speakers panel and the radar: ppl, pcol.)
+// Without --people the page shows no names, no speaker mark and no bubbles on people: every
+// sentence shows as a caption.
+let pLive=null, pLiveT=0, pplErr=0, pplBarT=0;
+let tracks=[];                         // the service's tracks in the picture: {id, box, seenT, pid, plabel}
+const liveSeq=new Map();               // detection seq -> the service's boxes in that frame
+const saidBy=new Map();                // "source|utt" -> {pid, label, track}: whose sentence it is
+const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
+  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
+function addSaid(list){let ch=false;
+  for(const x of list||[]){const k=x.source+'|'+x.utt, o=saidBy.get(k);
+    if(!o||o.pid!==x.pid||o.track!==x.track||o.label!==x.label||o.final!==x.final){saidBy.set(k,x); ch=true;}}
+  while(saidBy.size>200) saidBy.delete(saidBy.keys().next().value);
+  if(ch){markCopies(); showTx();}}
+function liveTracks(m){const now=performance.now();
+  if(m.seq!=null){liveSeq.set(m.seq,m.boxes||[]); while(liveSeq.size>40) liveSeq.delete(liveSeq.keys().next().value);}
+  for(const b of m.boxes||[]){if(b.tid==null) continue;
+    let tr=tracks.find(t=>t.id===b.tid); if(!tr){tr={id:b.tid}; tracks.push(tr);}
+    Object.assign(tr,{box:b.box, seenT:now, pid:b.pid, plabel:b.label});}
+  tracks=tracks.filter(tr=>now-tr.seenT<DROP_MS);
+  addSaid(m.said);}
+function tidOf(d,seq){  // the service's track for a /detections box: from the same frame, else the nearest recent one
+  if(!d||d.name!=='person') return null;
+  const bs=seq!=null?liveSeq.get(seq):null, now=performance.now();
+  const cand=bs||tracks.filter(t=>now-t.seenT<=LOST_MS).map(t=>({box:t.box, tid:t.id}));
+  let best=null, bv=bs?0.9:0.4;
+  for(const b of cand){const v=iou(d.box,b.box); if(v>bv){bv=v; best=b;}}
+  return best?best.tid:null;}
+function pplOf(d,seq){const tid=tidOf(d,seq); if(tid==null) return null;
+  const tr=tracks.find(t=>t.id===tid); return tr&&tr.pid!=null?{pid:tr.pid, label:tr.plabel, tid}:null;}
+const liveOn=()=>!!pLive&&performance.now()-pLiveT<3000;
+const speakerTid=()=>liveOn()?pLive.speaker:null;   // the track of the open speaker turn
 function chip(text,x,y,colour,fs,alpha){ctx.font='600 '+fs+'px system-ui'; const pw=ctx.measureText(text).width+fs*0.8, ph=fs*1.45;
   ctx.globalAlpha=alpha??1; ctx.fillStyle=colour; ctx.beginPath(); ctx.roundRect(x,y,pw,ph,4); ctx.fill();
   ctx.fillStyle='#111'; ctx.textAlign='left'; ctx.textBaseline='middle'; ctx.fillText(text,x+fs*0.4,y+ph/2+1); ctx.globalAlpha=1; return [pw,ph];}
-function drawNames(dets,w,h){const fs=Math.max(12,Math.round(w/85));
-  for(const d of dets){const nm=pplOf(d); if(!nm) continue;
+function drawNames(dets,seq,w,h){const fs=Math.max(12,Math.round(w/85));
+  for(const d of dets){const nm=pplOf(d,seq); if(!nm) continue;
     const X=d.box[0]*w, Y=d.box[1]*h, ph=fs*1.45, y=Y-ph-3<2?Y+3:Y-ph-3;
     const [pw,ph2]=chip(nm.label,Math.max(2,X),y,pcol(nm.pid),fs);
-    if(pplOn()&&ppl.speaker_pid===nm.pid){ctx.fillStyle=OR; ctx.beginPath(); ctx.arc(Math.max(2,X)+pw+fs*0.6,y+ph2/2,fs*0.35,0,7); ctx.fill();}}}
+    if(nm.tid===speakerTid()){ctx.fillStyle=OR; ctx.beginPath(); ctx.arc(Math.max(2,X)+pw+fs*0.6,y+ph2/2,fs*0.35,0,7); ctx.fill();}}}
 function drawAway(w,h){if(!pLive||!pLive.people) return;
   const fs=Math.max(12,Math.round(w/90)), a=colDeg(0), b=colDeg(1), left=[], right=[];
   for(const p of pLive.people){if(p.in_view) continue;
@@ -1154,89 +1171,84 @@ $('pplBar').onclick=e=>{const b=e.target.closest('button'); if(!b) return;
   const name=prompt('Name for '+b.firstChild.textContent+':'); if(name==null) return;
   fetch('/people/name',{method:'POST',body:JSON.stringify({pid:+b.dataset.pid,name})}); pplBarT=0;};
 function pplStart(){const es=new EventSource('/people/live');
-  es.onmessage=e=>{pplErr=0; try{pLive=JSON.parse(e.data);}catch(_){return;} pplMatch(pLive); pplBar(pLive);};
+  es.onmessage=e=>{pplErr=0; try{pLive=JSON.parse(e.data);}catch(_){return;} pLiveT=performance.now(); liveTracks(pLive); pplBar(pLive);};
   es.onerror=()=>{if(++pplErr>=3&&!pLive){es.close(); setTimeout(pplStart,60000);}};}   // receiver without --people: try again later
 pplStart();
 function draw(){
   const w=img.clientWidth, h=img.clientHeight, now=performance.now();
   fit(cv,w,h); drawSound(w,h); srcName=null;
   if(last&&last.detections&&now-lastT<1500){
-    let best=null, bestHeat=HOT; const dets=shown(last);
-    for(const d of dets){const v=heatAt(d); if(v>bestHeat){best=d; bestHeat=v;}}
-    if(best) srcName=best.name;
+    // the speaker: the box of the people service's open speaker turn, if they are in the picture
+    const dets=shown(last), seq=last.seq, spk=speakerTid();
+    const best=spk==null?null:dets.find(d=>tidOf(d,seq)===spk)||null;
+    if(best){const nm=pplOf(best,seq); srcName=nm?nm.label:best.name;}
     if($('showBoxes').checked) for(const d of dets){          // no labels; slightly rounded corners
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
       const r=Math.min(10,W*0.08,H*0.08);
-      const nm=$('showNames').checked?pplOf(d):null;
+      const nm=$('showNames').checked?pplOf(d,seq):null;
       if(d===best&&$('markSpk').checked){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
       else if(nm){ctx.lineWidth=2; ctx.strokeStyle=pcol(nm.pid); ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.roundRect(X+.5,Y+.5,W,H,r); ctx.stroke(); ctx.globalAlpha=1;}}
-    if($('showNames').checked) drawNames(dets,w,h);
+    if($('showNames').checked) drawNames(dets,seq,w,h);
   }
   if($('showNames').checked) drawAway(w,h);
   drawBubbles(w,h,now); drawScope();
+  if(rec) recFrame(w,h);
   requestAnimationFrame(draw);
 }
+// ---- record (button Rec, key R): the picture and the overlay as they are on screen (sound,
+// boxes, names, bubbles, digital zoom), drawn together into a canvas each frame and recorded by
+// the browser (MediaRecorder). Stopping downloads the file to this computer: MP4 where the
+// browser can (Chrome 126+), else WebM. No sound. The video is kept in memory until then
+// (about 45 MB a minute), and it stands still while the tab is hidden (no frames drawn).
+let rec=null;
+const recC=document.createElement('canvas'), recX=recC.getContext('2d');
+const recType=()=>window.MediaRecorder&&['video/mp4;codecs=avc1.640028','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']
+  .find(t=>MediaRecorder.isTypeSupported(t));
+function recStart(){const type=recType();
+  if(!type||!recC.captureStream){alert('This browser cannot record video (no MediaRecorder).'); return;}
+  const w=img.clientWidth||4, h=img.clientHeight||3, W=Math.min(1920,Math.max(1280,cv.width))&~1;
+  recC.width=W; recC.height=Math.round(W*h/w)&~1; recFrame(w,h);
+  const d=new Date(), p=n=>String(n).padStart(2,'0'), ext=type.startsWith('video/mp4')?'mp4':'webm';
+  const name=`kit2026_view_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+  const mr=new MediaRecorder(recC.captureStream(30),{mimeType:type,videoBitsPerSecond:6e6}), chunks=[], r={mr,name,t0:performance.now(),bytes:0};
+  mr.ondataavailable=e=>{if(e.data.size){chunks.push(e.data); r.bytes+=e.data.size;}};
+  mr.onstop=()=>{const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(chunks,{type:type.split(';')[0]}));
+    a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    console.info('rec: saved '+name+' ('+(r.bytes/1e6).toFixed(1)+' MB)');};
+  mr.start(1000); rec=r; recShow(); r.timer=setInterval(recShow,1000);}
+function recStop(){if(!rec) return; clearInterval(rec.timer); rec.mr.stop(); rec=null; recShow();}
+function recShow(){const b=$('recBtn'); b.classList.toggle('on',!!rec);
+  if(!rec){b.textContent='Rec'; return;}
+  const s=Math.floor((performance.now()-rec.t0)/1000);
+  b.textContent=`■ ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')} · ${Math.round(rec.bytes/1e6)} MB`;}
+function recFrame(w,h){const W=recC.width, H=recC.height, g=recX;
+  g.setTransform(1,0,0,1,0,0); g.fillStyle='#000'; g.fillRect(0,0,W,H);
+  if(!w||!h) return;
+  // the same transform as on screen (digital zoom, also halfway through its transition), about the middle
+  const t=getComputedStyle(img).transform, m=t&&t!=='none'?new DOMMatrix(t):new DOMMatrix();
+  g.setTransform(new DOMMatrix().scale(W/w,H/h).translate(w/2,h/2).multiply(m).translate(-w/2,-h/2));
+  if($('wait').hidden&&img.complete&&img.naturalWidth) try{g.drawImage(img,0,0,w,h);}catch(_){}
+  g.drawImage(cv,0,0,w,h); g.setTransform(1,0,0,1,0,0);}
+$('recBtn').onclick=()=>rec?recStop():recStart();
+addEventListener('keydown',e=>{if((e.key==='r'||e.key==='R')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) rec?recStop():recStart();});
+addEventListener('beforeunload',e=>{if(rec){e.preventDefault(); e.returnValue='';}});   // leaving would lose the recording
 // ---- speech: a bubble on the head of whoever said it; a sentence whose speaker is not in view
-// becomes a caption under the readout.
-// Every person box gets a track id and is followed from one detection result to the next by
-// box overlap. Each result also logs which person is the hottest in the heatmap (a vote,
-// weighted by the heat). An utterance belongs to the person with the most heat while it was
-// spoken, so when someone else talks next, the first bubble stays where it is and a second one
-// opens on the new speaker. Each person shows their newest utterance.
-const SPEAKER_MS=6000, FINAL_MS=6000;  // fallback speaker memory; how long a final text stays
-const LOST_MS=1000, DROP_MS=4000;      // a bubble hides when its person is gone this long; track forgotten
-const HEAT_LAG_MS=300;                 // the heatmap trails the voice (smoothing)
-let tracks=[], nextTid=1, votes=[];    // track {id, box, seenT, hotT}; vote {t, id, heat}
-const utts=new Map();                  // utt -> {utt, text, final, t, tid}
+// becomes a caption under the readout. Whose sentence it is comes from the people service
+// (saidBy, see "people" above), which judges it at the moment it was spoken; the bubble sits on
+// that person's box, or on the box of the voice's track while it has no person yet.
+const FINAL_MS=6000;                   // how long a final text stays
+const LOST_MS=1000, DROP_MS=4000;      // a bubble hides when its person is out of the picture this long; track forgotten
+const SAY_WAIT_MS=800;                 // a new sentence waits this long for the people service before it shows as a caption
+const utts=new Map();                  // utt -> {utt, text, final, t, first, source, deg, ...}
 let speech=null;                       // the latest utterance (the transcript's live line)
-window.kitSpeech={get tracks(){return tracks}, get votes(){return votes}, utts};   // read-only look for debugging (console)
-const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
-  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
-function sizeW(b){  // far-away (small) people are rarely the one the deck hears: weight by box height
-  return Math.min(1,Math.max(0.15,Math.pow((b[3]-b[1])/0.4,0.75)));}
-const bcx=b=>(b[0]+b[2])/2, boxH=b=>b[3]-b[1];
-const shiftBox=(b,dx)=>[b[0]+dx,b[1],b[2]+dx,b[3]];
-function updateTracks(r,now){  // per detection result: track ids and the heat vote
-  const persons=(r.detections||[]).filter(d=>d.name==='person'), usedT=new Set(), usedD=new Set(), got=[];
-  const like=(tr,d,lo)=>{const q=boxH(d.box)/Math.max(0.01,boxH(tr.box)); return q>lo&&q<1/lo;};   // about the same size
-  const take=pairs=>{pairs.sort((a,b)=>b[0]-a[0]);
-    for(const [,tr,d] of pairs){if(usedT.has(tr)||usedD.has(d)) continue; usedT.add(tr); usedD.add(d); got.push([tr,d]);}};
-  // 1: overlap with where each track should be now (it keeps its sideways speed: the deck turns)
-  const pred=tr=>shiftBox(tr.box,Math.max(-0.5,Math.min(0.5,(tr.vx||0)*(now-tr.seenT))));
-  let pairs=[];
-  for(const tr of tracks) for(const d of persons){const v=iou(d.box,pred(tr)); if(v>=0.3&&like(tr,d,0.5)) pairs.push([v,tr,d]);}
-  take(pairs);
-  // 2: the rest moved with the picture: shift them by the median move of those just matched,
-  // then overlap, else a short jump to a box of about the same size (never a far-away person)
-  const moves=got.map(([tr,d])=>bcx(d.box)-bcx(pred(tr))).sort((a,b)=>a-b), pan=moves.length?moves[moves.length>>1]:0;
-  pairs=[];
-  for(const tr of tracks) if(!usedT.has(tr)) for(const d of persons) if(!usedD.has(d)&&like(tr,d,0.6)){
-    const p=shiftBox(pred(tr),pan), v=iou(d.box,p);
-    const dist=Math.hypot(bcx(d.box)-bcx(p),(d.box[1]+d.box[3]-p[1]-p[3])/2)/Math.max(0.02,p[2]-p[0],d.box[2]-d.box[0]);
-    const s=v>=0.2?v:(dist<0.6?0.19*(1-dist):0); if(s>0) pairs.push([s,tr,d]);}
-  take(pairs);
-  for(const [tr,d] of got){const dt=Math.max(1,now-tr.seenT), vx=(bcx(d.box)-bcx(tr.box))/dt;
-    tr.vx=dt<500?0.5*(tr.vx||0)+0.5*vx:0; tr.box=d.box; tr.seenT=now; d.tid=tr.id;}
-  for(const tr of tracks) if(!usedT.has(tr)) tr.box=shiftBox(tr.box,pan);   // unseen: keep it moving with the picture
-  for(const d of persons) if(!usedD.has(d)){const tr={id:nextTid++, box:d.box, seenT:now, hotT:-1e9, vx:0}; tracks.push(tr); d.tid=tr.id;}
-  tracks=tracks.filter(tr=>now-tr.seenT<DROP_MS);
-  detRing.push({seq:r.seq, persons:persons.map(d=>({box:d.box, tid:d.tid}))}); if(detRing.length>40) detRing.shift();
-  // the vote: the person nearest the heat's peak column, weighted by size (not just any box the band crosses)
-  const prof=colProfile(); let hot=null, hotV=0, hotHeat=0;
-  if(prof) for(const d of persons){const h=heatNear(d.box,prof), v=h*sizeW(d.box); if(v>hotV&&h>HOT*0.8){hot=d; hotV=v; hotHeat=h;}}
-  if(hot){votes.push({t:now, id:hot.tid, heat:hotV});
-    if(hotHeat>HOT){const tr=tracks.find(t=>t.id===hot.tid); if(tr) tr.hotT=now;}}
-  while(votes.length&&now-votes[0].t>30000) votes.shift();}
-function colProfile(){  // the heatmap's column maxima, 0..1 (the mics give the bearing, hardly the height)
-  if(!sndMap||!snd||!snd.connected) return null;
-  const W=snd.w, H=snd.h, p=new Float32Array(W);
-  for(let x=0;x<W;x++){let m=0; for(let y=0;y<H;y++) m=Math.max(m,sndMap[y*W+x]); p[x]=m/255;}
-  return p;}
-function heatNear(b,prof){  // heat of the band nearest the box's middle: the profile, weighted around the box centre
-  const W=prof.length, c=bcx(b), sg=Math.max(0.25*(b[2]-b[0]),0.035); let m=0;
-  for(let x=0;x<W;x++){const g=Math.exp(-0.5*(((x+0.5)/W-c)/sg)**2); if(g>0.05) m=Math.max(m,prof[x]*g);}
-  return m;}
+window.kitSpeech={get tracks(){return tracks}, utts, saidBy};   // read-only look for debugging (console)
+const saidOf=u=>saidBy.get(u.source+'|'+u.utt)||null;
+function ownerTrack(u,now){  // the box of whoever said u, if they are in the picture
+  const sb=saidOf(u); if(!sb) return null;
+  const fresh=t=>now-t.seenT<=LOST_MS;
+  return (sb.pid!=null&&tracks.find(t=>t.pid===sb.pid&&fresh(t)))
+       ||(sb.track!=null&&tracks.find(t=>t.id===sb.track&&fresh(t)))||null;}
 // The deck's own speech streams (transcriber inputs): the speaking person, and a second
 // person talking at the same time (doa_live --speech2-to, only while there is one).
 const DECK=new Set(['tcp:5701','tcp:5703']);
@@ -1244,20 +1256,6 @@ function colDeg(u){  // bearing (deck frame, now) of picture column u (0..1), fr
   const c=snd&&snd.cols_deg; if(!c||c.length<2) return null;
   const x=Math.min(Math.max(u,0),1)*(c.length-1), i=Math.min(Math.floor(x),c.length-2), f=x-i;
   return ((c[i]+f*wrapDeg(c[i+1]-c[i]))%360+360)%360;}
-function byBearing(deg,now,prev){  // the person at bearing deg: a track id, null (nobody in view there), undefined (no geometry)
-  // Each box scores by how near deg is to its middle (relative to its width) times its size
-  // weight, so a big near person whose box covers deg beats a small far one that happens to
-  // sit right on it; a far person still gets it when nobody near is there.
-  let best=null, bs=0, ps=0;
-  for(const tr of tracks){if(now-tr.seenT>LOST_MS) continue;
-    const a=colDeg(tr.box[0]), b=colDeg(tr.box[2]); if(a==null||b==null) return undefined;
-    const half=Math.abs(wrapDeg(b-a))/2, c=(a+wrapDeg(b-a)/2+360)%360, d=Math.abs(wrapDeg(deg-c));
-    if(d>half+(tr.id===prev?20:8)) continue;   // its own person gets slack: the boxes lag the deck when it turns
-    const s=sizeW(tr.box)*Math.exp(-0.5*(d/(0.7*half+6))**2);
-    if(tr.id===prev) ps=s;
-    if(s>bs){best=tr; bs=s;}}
-  if(ps>0&&ps>=0.6*bs) return prev;   // a sentence stays on its person unless another fits clearly better
-  return best?best.id:null;}
 function sayDeg(r){  // the bearing the sentence r came from (deck frame, now), or null
   // Each deck stream is steered at one person ("deg", the bearing then; "deg_now", turned with
   // the deck since), but the filter turns a talker 20-40 deg away down by only a few dB, so a
@@ -1271,30 +1269,15 @@ function sayDeg(r){  // the bearing the sentence r came from (deck frame, now), 
 const STEER_TOL=15;   // deg: a heard peak this near the steered bearing is its talker
 function markCopies(){  // the same sentence from both deck streams (the other one's talker leaked in): hide one
   const us=[...utts.values()].filter(u=>u.text&&u.t1n!=null);
+  const who=x=>{const s=saidOf(x); return !s?'':s.pid!=null?'p'+s.pid:s.track!=null?'t'+s.track:'';};   // as the people service has it
   for(const u of us) u.copy=false;
   for(let i=0;i<us.length;i++) for(let j=i+1;j<us.length;j++){const u=us[i], v=us[j];
-    if(u.source===v.source||u.tid!==v.tid||u.copy||v.copy) continue;
+    if(u.source===v.source||who(u)!==who(v)||u.copy||v.copy) continue;
     const ov=Math.min(u.t1n,v.t1n)-Math.max(u.t0n,v.t0n), short=Math.min(u.t1n-u.t0n,v.t1n-v.t0n);
     if(ov<0.5*short) continue;
     // keep the one whose stream was steered where it came from; else the first stream's
     const lose=u.moved!==v.moved?(u.moved?u:v):(u.source==='tcp:5703'?u:v);
     lose.copy=true;}}
-function attribute(r,now,prev){  // whose utterance r is: a track id, or null (nobody in view)
-  // The person at the bearing it came from (sayDeg): the box there said it. This also holds
-  // when two people talk at once, where the heat would give both sentences to the louder one.
-  const deg=sayDeg(r);
-  if(deg!=null){const id=byBearing(deg,now,prev); if(id!==undefined) return id;}
-  // No bearing (or no picture geometry yet): the track that was hottest while it was spoken.
-  // A partial covers the audio up to about infer_ms ago; a final also has ~0.5 s of silence at its end.
-  const end=now-(r.infer_ms||0)-(r.type==='final'?500:0)+HEAT_LAG_MS, start=end-(r.audio_s||0)*1000-300;
-  const score=new Map();
-  for(const v of votes) if(v.t>=start&&v.t<=end) score.set(v.id,(score.get(v.id)||0)+v.heat);
-  let id=null, m=0; for(const [k,s] of score) if(s>m){m=s; id=k;}
-  if(prev!=null&&(score.get(prev)||0)>=0.6*m&&tracks.some(t=>t.id===prev)) id=prev;
-  if(id==null){  // nobody was hot while it was said: the latest speaker, if recent
-    let t=null; for(const tr of tracks) if(now-tr.hotT<SPEAKER_MS&&(!t||tr.hotT>t.hotT)) t=tr;
-    if(t) id=t.id;}
-  return id;}
 // "follow me" / "watch Anna" (voice, /modes "watch"): the deck stays on one person, and their
 // bubble only gets sentences that came from their direction, not ones from elsewhere that the
 // bearing or the people service gave them.
@@ -1325,20 +1308,20 @@ function drawBubbles(w,h,now){
   const seen=b=>{const cx=(b[0]+b[2])/2*w, cy=(b[1]*0.8+b[3]*0.2)*h; return cx>V.x0&&cx<V.x1&&cy>V.y0&&cy<V.y1;};
   if(on) for(const u of utts.values()){
     if(!u.text||u.copy||now-u.t>FINAL_MS) continue;
-    const sb=pplOn()&&saidBy.get(u.source+'|'+u.utt);   // whose sentence it is, as the people log has it
-    if(sb&&sb.pid!=null){u.who=sb.label; const tr=tracks.find(t=>t.pid===sb.pid&&now-t.seenT<=LOST_MS); u.tid=tr?tr.id:-1;}
+    if(!saidOf(u)&&now-u.first<SAY_WAIT_MS) continue;   // the people service hasn't judged it yet
     if(!newest||u.utt>newest.utt) newest=u;
-    const tr=u.tid==null?null:tracks.find(t=>t.id===u.tid); if(!tr||now-tr.seenT>LOST_MS) continue;  // turned away, out of view
+    const tr=ownerTrack(u,now); if(!tr) continue;      // nobody, or they are out of the picture
     if(!seen(tr.box)) continue;               // zoomed in: they are outside the view
     if(tr===wt&&!fromTrack(u,tr)) continue;   // following this person: only what came from their direction
-    const p=per.get(u.tid); if(!p||u.utt>p.u.utt) per.set(u.tid,{u,tr});}
+    const p=per.get(tr.id); if(!p||u.utt>p.u.utt) per.set(tr.id,{u,tr});}
   const inView=!!newest&&[...per.values()].some(p=>p.u===newest);
   const sub=$('sub'), showSub=!!(newest&&!inView);   // the newest sentence has no one in view to sit on
   if(sub.hidden===showSub){sub.hidden=!showSub;}
   const said=newest&&(newest.tr||newest.text);
   if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
     const from=newest.deg??(snd?snd.peak_deg:null);   // where its stream was listening, else the loudest sound
-    $('subDir').textContent=(newest.who?newest.who+(from!=null?' · ':''):'')+(from!=null?'from '+dirText(from):'');}
+    const who=(saidOf(newest)||{}).label;
+    $('subDir').textContent=(who?who+(from!=null?' · ':''):'')+(from!=null?'from '+dirText(from):'');}
   const fs=Math.max(15,Math.round(w/40))/Z, lh=fs*1.25, tail=fs*1.1, M=6/Z;   // same size on screen when zoomed
   // where each body wants to be: beside its speaker, on the side with more room
   const items=[];
@@ -1440,8 +1423,9 @@ function drawBubbles(w,h,now){
     g.shadowColor='rgba(255,255,255,.9)'; g.shadowBlur=fs*0.5; g.shadowOffsetY=fs*0.2; g.fill(F,'evenodd');   // a soft highlight at the top
     g.restore();
     g.lineJoin='round'; g.lineWidth=Math.max(1.5,fs*0.1); g.strokeStyle='#1a1a1f'; g.stroke(P);       // ink outline
-    const sb=pplOn()&&saidBy.get(u.source+'|'+u.utt);
-    const nm=!$('showNames').checked?null:sb&&sb.pid!=null?{pid:sb.pid, label:sb.label}:pplOf({tid:st.tid});
+    const sb=saidOf(u);
+    const nm=!$('showNames').checked?null:sb&&sb.pid!=null?{pid:sb.pid, label:sb.label}
+            :st.own&&st.own.pid!=null?{pid:st.own.pid, label:st.own.plabel}:null;
     if(nm){   // who said it: a tag in their colour on the bubble's top edge
       g.font='700 '+Math.round(fs*0.62)+'px system-ui'; const ph=fs*0.86, pw=g.measureText(nm.label).width+fs*0.7, px=bx+fs*0.7, py=by-ph*0.55;
       g.fillStyle=pcol(nm.pid); g.beginPath(); g.roundRect(px,py,pw,ph,ph/2); g.fill(); g.lineWidth=Math.max(1,fs*0.06); g.strokeStyle='#1a1a1f'; g.stroke();
@@ -1509,14 +1493,12 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
     if(u) Object.assign(u,{text:r.text, tr:null});
     if(item){item.text=r.text; item.tr=null; translate(r.text).then(tr=>{if(tr){item.tr=tr; if(u) u.tr=tr; showTx();}});}
     showTx(); return;}
-  if(!u){u={utt:r.utt, tid:null}; utts.set(r.utt,u);}
-  const deg=sayDeg(r), steer=r.deg_now??r.deg, tid=attribute(r,now,u.tid);
-  // re-decided on each partial, fixed by the final; a bearing with nobody there: a caption
-  if(tid!=null||(deg!=null&&snd&&snd.cols_deg)) u.tid=tid;
+  if(!u){u={utt:r.utt, first:now}; utts.set(r.utt,u);}
+  const deg=sayDeg(r), steer=r.deg_now??r.deg;   // where it came from: for the caption and "watch"
   Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source,
     moved:steer!=null&&deg!==steer, t0n:r.t_start_ns, t1n:r.t_end_ns}); speech=u;   // speech: the latest, for the transcript
   markCopies();
-  if(u.final&&!u.copy){const it={utt:r.utt, source:r.source, text:r.text, who:pplOf({tid:u.tid}), t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
+  if(u.final&&!u.copy){const it={utt:r.utt, source:r.source, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
     heard.unshift(it); heard.length=Math.min(heard.length,30);
     translate(r.text).then(tr=>{if(tr&&it.text===r.text){it.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
@@ -1524,7 +1506,7 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
 const heard=[];
 function showTx(){const box=$('tx'); box.hidden=!$('showTx').checked; if(box.hidden) return;
   const p=speech&&!speech.final?`<li><time>now</time><span class="p">${esc(speech.text)}</span></li>`:'';
-  const who=x=>{const s=(pplOn()&&saidBy.get(x.source+'|'+x.utt))||x.who;   // the people service's say, else the box's name
+  const who=x=>{const s=saidOf(x);   // whose it is, as the people service has it
     return s?`<span class="who" style="color:${pcol(s.pid)}">${esc(s.label||'?')}</span>`:'';};
   $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${who(x)}${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
     ||'<li class="none">Nothing said yet</li>';}
@@ -1605,7 +1587,7 @@ let setDef=null;
 function langShow(l){for(const b of document.querySelectorAll('.lang button')) b.classList.toggle('on',b.dataset.lang===l);}
 for(const b of document.querySelectorAll('.lang button')) b.onclick=()=>{langShow(b.dataset.lang); setSend({language:b.dataset.lang});};
 function setRender(d){
-  const langWas=setDef&&setDef.values.language; setDef=d; HOT=+d.values.hot; langShow(d.values.language);
+  const langWas=setDef&&setDef.values.language; setDef=d; langShow(d.values.language);
   if(langWas!==d.values.language){trObj=null; trKey=''; trCheck();}
   $('setTag').textContent=d.changed.length?`${d.changed.length} changed`:'defaults';
   $('setNote').textContent=d.whisper_error||'';
@@ -1652,14 +1634,8 @@ if(Q.has('people')) $('peopleOnly').checked=true;
 // decisions the people service logs (conversations/*.jsonl), so page and log agree.
 const PCOL=['#4e9be6','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#f0a3c8','#c2c2c2'];
 const pcol=pid=>pid==null?MUT:PCOL[(pid-1)%PCOL.length];
-let ppl=null, pplT=0, saidSig='', idsSig='';
-const saidBy=new Map();                 // "source|utt" -> {pid, label}
+let ppl=null, pplT=0, idsSig='';
 const pplOn=()=>!!ppl&&performance.now()-pplT<3000;
-function pplTracks(now){   // the page's box tracks -> people: the box the people service last saw them in
-  const ps=(ppl.people||[]).filter(p=>p.box&&p.pid!=null);
-  for(const tr of tracks){if(now-tr.seenT>LOST_MS) continue;
-    let best=null, bv=0.3; for(const p of ps){const v=iou(tr.box,p.box); if(v>bv){bv=v; best=p;}}
-    if(best){tr.pid=best.pid; tr.plabel=best.label;}}}
 const hms=w=>new Date(w*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function spkShow(){
   const box=$('spk'); box.hidden=!$('showSpk').checked||!pplOn(); if(box.hidden) return;
@@ -1685,17 +1661,13 @@ $('spkIds').onclick=e=>{const b=e.target.closest('button'); if(!b) return;
   fetch('/people/name',{method:'POST',body:JSON.stringify({pid:+b.dataset.pid,name})}).then(()=>{idsSig='';});};
 async function pplPoll(){let ok=false;
   try{const r=await fetch('/people.json'); if(r.ok){ppl=await r.json(); pplT=performance.now(); ok=true;
-    for(const x of ppl.said||[]) saidBy.set(x.source+'|'+x.utt,x);
-    while(saidBy.size>200) saidBy.delete(saidBy.keys().next().value);
-    pplTracks(pplT); spkShow();
-    const sig=(ppl.said||[]).map(x=>x.utt+':'+x.pid).join(',');
-    if(sig!==saidSig){saidSig=sig; showTx();}}}
+    addSaid(ppl.said); spkShow();}}
   catch(e){}
   if(!ok){ppl=null; $('spk').hidden=true;}
   setTimeout(pplPoll,ok?250:5000);}
 pplPoll();
 $('showSpk').addEventListener('change',spkShow);
-new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now(); updateTracks(last,lastT);};
+new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now();};
 requestAnimationFrame(draw);
 }
 </script></body></html>"""
@@ -2308,6 +2280,7 @@ def main() -> None:
                 people = PeopleService(sound, emb, speech_url=args.speech_url, port=args.people_port,
                                        log_dir=args.people_log or None)
                 people.start(rx)
+                sound.speaker_fn = people.filter_target   # the direction filter's speaker, too
             except Exception:
                 people = None
                 log.exception("people disabled")

@@ -7,11 +7,19 @@ picture. So this keeps a short history of where every tracked person was and whe
 mics heard them, and judges each sentence against the moments it was actually spoken
 (t_start_ns..t_end_ns, Jetson monotonic):
 
-  - With a bearing ("deg": where the deck's speech stream was steered, deck frame then),
-    the room bearing is deg + the deck angle at that time, and each tracked person scores
-    by how close they were to it (Gaussian, their uncertainty plus sigma), times how much
-    the tracker heard them talking.
-  - Without one (laptop input), only the tracker's talk evidence counts.
+  - The bearing it came from (room frame): where the mics heard it while it was said
+    (`heard`, SoundOverlay.heard's peaks over t_start..t_end), see from_where(). The
+    bearing its stream was steered at ("deg", deck frame then, + the deck angle then) only
+    holds if someone was heard there: the direction filter turns a talker 20-40 deg off its
+    beam down by just a few dB, and it stays on the last speaker for a while after they
+    stop, so a stream steered at B transcribes A when A takes over. Judged by "deg" alone,
+    the first sentences after every change of speaker went to the one before.
+  - Each tracked person scores by how close they were to that bearing (Gaussian, their
+    uncertainty plus sigma, a quarter of their width as slack), times how much the
+    tracker heard them talking.
+  - Without any bearing (laptop input), only the tracker's talk evidence counts.
+  - A sentence from a person's own stream (transcriber.py --route: "stream" and "track")
+    is that track's: the transcriber only gave it what was said on their box.
 
 The sentence goes to the track with the highest score, and through identity.IdentityBook
 to a person. If that track had no identity yet (a voice behind the deck, never seen), the
@@ -27,12 +35,29 @@ import json
 import math
 import time
 
+STEER_TOL = 15.0     # deg: a heard peak this near the steered bearing is its talker
+STEER_REL = 0.35     # ... if it is at least this high relative to the strongest
+
+
+def from_where(steered, heard, tol=STEER_TOL, rel=STEER_REL):
+    """The room bearing a sentence came from, and how it was found: (deg, "steered" |
+    "heard") or (None, None). steered: where its stream was steered (room deg) or None;
+    heard: [(room deg, height relative to the strongest), ...] strongest first, or None.
+    The steered bearing holds when a peak was heard there (also when two talk at once:
+    each stream keeps its own talker); else the strongest peak, whoever the beam was on."""
+    if heard:
+        if steered is not None and any(
+                r >= rel and abs(((d - steered + 180.0) % 360.0) - 180.0) <= tol for d, r in heard):
+            return steered, "steered"
+        return float(heard[0][0]) % 360.0, "heard"
+    return steered, None if steered is None else "steered"
+
 
 class Conversation:
     def __init__(self, book, hist_s=40.0, sigma=8.0, talk_floor=0.25, near=0.15, log_path=None,
                  max_lines=500):
         self.book = book
-        self.hist = collections.deque()  # (t, [(tid, deg, sigma, talk, kind, pid)])
+        self.hist = collections.deque()  # (t, [(tid, deg, sigma, talk, kind, pid, width)])
         self.hist_s, self.sigma, self.talk_floor, self.near = hist_s, sigma, talk_floor, near
         self.utts = collections.OrderedDict()   # (source, utt) -> line
         self.max_lines = max_lines
@@ -46,7 +71,7 @@ class Conversation:
             return
         snap = [(p["id"], p["deg"], p.get("sigma") or 0.0,
                  talk.get(p["id"], 0.0) if p.get("talking") else 0.0, p["kind"],
-                 self.book.who(p["id"])) for p in people]
+                 self.book.who(p["id"]), p.get("width") or 0.0) for p in people]
         self.hist.append((t, snap))
         while self.hist and t - self.hist[0][0] > self.hist_s:
             self.hist.popleft()
@@ -58,11 +83,11 @@ class Conversation:
         for t, snap in self.hist:
             if t < t0 - 0.3 or t > t1 + 0.6:
                 continue
-            for tid, deg, sig, talk, kind, pid in snap:
+            for tid, deg, sig, talk, kind, pid, width in snap:
                 if kind == "sound":
                     continue
-                if room_deg is not None:
-                    d = ((deg - room_deg + 180.0) % 360.0) - 180.0
+                if room_deg is not None:   # a mouth is near the box's middle, not on its edge
+                    d = max(0.0, abs(((deg - room_deg + 180.0) % 360.0) - 180.0) - width / 4)
                     s2 = self.sigma ** 2 + sig ** 2
                     w = math.exp(-0.5 * d * d / s2)
                 else:
@@ -81,9 +106,20 @@ class Conversation:
         total = sum(score.values())
         return tid, pid_at.get(tid), score[tid] / total, fit[tid]
 
-    def speech(self, ev, deck_at=None):
-        """One transcriber event. deck_at(t_ns) -> deck angle (deg) then, or None. Returns the
-        line it made or changed, or None."""
+    def by_track(self, tid, t0, t1):
+        """(track id, its pid then, 1, 1): a sentence from that track's own stream."""
+        pid = None
+        for t, snap in self.hist:
+            if t0 - 0.3 <= t <= t1 + 0.6:
+                for x in snap:
+                    if x[0] == tid and x[5] is not None:
+                        pid = x[5]
+        return tid, pid, 1.0, 1.0
+
+    def speech(self, ev, deck_at=None, heard=None):
+        """One transcriber event. deck_at(t_ns) -> deck angle (deg) then, or None; heard:
+        where the mics heard it, [(room deg, relative height), ...] strongest first, or None
+        (see from_where). Returns the line it made or changed, or None."""
         typ = ev.get("type")
         if typ not in ("final", "partial"):
             return None
@@ -97,16 +133,23 @@ class Conversation:
         now = time.monotonic()
         t0 = t0n / 1e9 if t0n else now - (ev.get("audio_s") or 2.0)
         t1 = t1n / 1e9 if t1n else now
-        room = None
+        steer = None
         if ev.get("deg") is not None:
             th = deck_at(int(1e9 * (t0 + t1) / 2)) if deck_at else 0.0
-            room = (float(ev["deg"]) + (th or 0.0)) % 360.0
-        got = self.attribute(t0, t1, room)
+            steer = (float(ev["deg"]) + (th or 0.0)) % 360.0
+        room, how = from_where(steer, heard)
+        if ev.get("stream") and ev.get("track") is not None:
+            # a person's own stream (transcriber --route): only what was said on their box
+            got, how = self.by_track(int(ev["track"]), t0, t1), "stream"
+            room = steer                 # its deg is where their spot was
+        else:
+            got = self.attribute(t0, t1, room)
         old = self.utts.get(key)
+        r1 = lambda x: None if x is None else round(x, 1)
         line = {"source": key[0], "utt": key[1], "text": text, "final": typ == "final",
-                "t0": round(t0, 3), "t1": round(t1, 3), "room_deg": None if room is None else round(room, 1),
-                "track": None, "pid_at": None, "conf": None, "wall_time": ev.get("wall_time") or time.time(),
-                "revised": ev.get("revised")}
+                "t0": round(t0, 3), "t1": round(t1, 3), "room_deg": r1(room), "steer_deg": r1(steer),
+                "how": how, "stream": ev.get("stream"), "track": None, "pid_at": None, "conf": None,
+                "wall_time": ev.get("wall_time") or time.time(), "revised": ev.get("revised")}
         if got is not None:
             line["track"], line["pid_at"], line["conf"] = got[0], got[1], round(got[2], 2)
         if old is not None and old["final"] and typ == "partial":

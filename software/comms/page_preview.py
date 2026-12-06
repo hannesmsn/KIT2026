@@ -356,8 +356,8 @@ class FakeWhisper:
                     except OSError:
                         pass
                     finally:
-                        with fw.lock:
-                            fw.subs.remove(q)
+                        with fw.lock:     # by identity: list.remove() would take any equal (empty) queue,
+                            fw.subs[:] = [x for x in fw.subs if x is not q]   # e.g. the people service's
                     self.close_connection = True
                 elif self.path == "/raw.json":
                     self._json(fw.raw)

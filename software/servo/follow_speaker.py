@@ -52,7 +52,8 @@ The map fades with a half-life of --memory s, so people who take turns in a conv
 all stay on it. Its peaks (at least --min-sep deg apart, at least --rel of the strongest)
 are the speakers:
   - one peak: aim at it. If the camera sees that person talking (/sound's speech_filter
-    bearing, from the YOLO box under the heat), aim at the box's centre instead;
+    bearing: the people service's speaker with --people, else the YOLO box under the
+    heat), aim at their bearing instead;
   - several peaks: aim at the centre of the smallest arc that holds them all. With
     --max-spread D, a group wider than D deg falls back to the strongest speaker.
 
