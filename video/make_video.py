@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Cut the ~2 min project video from the recorded takes (tools/record_take.py).
 
-    python pitch/video/make_video.py            -> pitch/video/kit2026_video.mp4
+    python video/make_video.py            -> video/kit2026_video.mp4
 
 Picture: the device's own web page (website.mp4 of each take: the camera with the speech
 bubbles, speaker box, scope and transcript, as the deck shows them live). Sound: the deck's
 microphones (deck_mono.wav), noise-reduced and levelled. Each cut is placed between two of
-Whisper's segments, so no sentence is cut in half. The story follows pitch/VIDEO_PLAN.md:
+Whisper's segments, so no sentence is cut in half. The story:
 start the meeting, the 360° turn to the empty chairs, then the plan at the whiteboard.
 
 The laptop has no ffmpeg: frames are written with OpenCV, the sound with numpy, and
@@ -23,7 +23,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
+ROOT = os.path.dirname(HERE)
 TAKES = os.path.join(ROOT, "recordings", "takes")
 WORK = os.environ.get("VIDEO_WORK", os.path.join(TAKES, "_edit"))
 OUT = os.path.join(HERE, "kit2026_video.mp4")

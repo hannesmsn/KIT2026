@@ -2,7 +2,7 @@
 
 About 2:18, 1920×1080, H.264 + AAC, about 68 MB.
 
-**What it shows:** the deck's own web page, recorded live (camera with speech bubbles, speaker box, scope and transcript), with the sound from the deck's microphones. It follows the skit from [VIDEO_PLAN.md](../VIDEO_PLAN.md):
+**What it shows:** the deck's own web page, recorded live (camera with speech bubbles, speaker box, scope and transcript), with the sound from the deck's microphones. The story is a short meeting skit: start the meeting by voice, turn to the room, present the plan at the whiteboard, end the meeting and show the minutes the deck wrote.
 
 | Time | Content | Source |
 |---|---|---|
@@ -23,7 +23,7 @@ About 2:18, 1920×1080, H.264 + AAC, about 68 MB.
 The takes are in `recordings/takes/` (not in git: people on camera). On Windows, without ffmpeg:
 
 ```
-python pitch/video/make_video.py
+python video/make_video.py
 ```
 
 It cuts the frames with OpenCV and the sound with numpy (noise reduction, levelling), then `video_render.ps1` muxes both with Windows' own media engine (`Windows.Media.Editing`) at 4 Mbit/s (`VIDEO_KBPS` changes it). The cut list is `EDIT` at the top of `make_video.py`.
