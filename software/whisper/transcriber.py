@@ -74,7 +74,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -494,13 +494,27 @@ def clean_segments(res, min_logprob=-1.0, max_no_speech=0.6, hallucinations="uns
 
 # --------------------------------------------------------------------------- transcriber
 
+def voice_end_ns(job):
+    """When the voice in a job (uid, kind, t_start, audio[, meta]) ended: a person stream's
+    last own frame (meta "voice_end", samples), else the end of its audio."""
+    meta = job[4] if len(job) > 4 and job[4] else {}
+    n = meta.get("voice_end", len(job[3]))
+    return job[2] + int(n * 1e9 / RATE)
+
+
 class Scheduler:
     """One Whisper worker for any number of Transcribers. whisper-server runs one request at
-    a time anyway; with one worker the order is ours: finals first, oldest first (a final
-    is what stays on the page), then the partial of the input that waited longest for
-    one, so two inputs share the partials evenly instead of one starving the other.
-    Each input keeps only its newest partial, so partials thin out by themselves when
-    the GPU is busy (two talkers: about half as many each).
+    a time anyway; with one worker the order is ours. Finals first (a final is what stays on
+    the page): those that need no Whisper run at all (a person stream's final its last
+    partial already covered, Transcriber.reusable) right away, then by when their voice
+    ended, earliest first: whoever stopped talking first has waited longest. When one long
+    utterance of the input ends, all its people's finals are queued at once; before
+    2026-12-06 they ran in queue order, so the person who had stopped talking first could
+    wait for everyone else's run. Then the partial of the input that waited longest for one,
+    so two inputs share the partials evenly instead of one starving the other; a stream on
+    nobody's box ("-") only when no person's stream wants one. Each input keeps only its
+    newest partial, so partials thin out by themselves when the GPU is busy (two talkers:
+    about half as many each).
 
     It also closes an utterance whose input stopped sending (`idle_s`): a stream that
     only runs while there is a second talker (doa_live --speech2-to) just stops."""
@@ -525,13 +539,16 @@ class Scheduler:
 
     def _next(self):
         """(transcriber, job) to run next, or None. Call with cv held."""
-        fin = [t for t in self.trs if t.finals]
+        fin = [(not t.reusable(job), voice_end_ns(job), q, t, k)
+               for t in self.trs for k, (q, job) in enumerate(t.finals)]
         if fin:
-            t = min(fin, key=lambda t: t.finals[0][0])
-            return t, t.finals.popleft()[1]
+            *_, t, k = min(fin, key=lambda x: x[:3])
+            job = t.finals[k][1]
+            del t.finals[k]
+            return t, job
         par = [t for t in self.trs if t.partial]
         if par:
-            t = min(par, key=lambda t: t.last_partial_run)
+            t = min(par, key=lambda t: (t.extra.get("stream") == "-", t.last_partial_run))
             job, t.partial = t.partial, None
             t.last_partial_run = time.monotonic()
             return t, job
@@ -604,6 +621,9 @@ class Transcriber:
         self.finals = deque()          # (time queued, job)
         self.partial = None            # the newest partial job, or None
         self.last_partial_run = 0.0
+        # a person stream's last partial result per utterance: (samples, result, language),
+        # for a final that adds nothing to it (reusable)
+        self.partial_res = OrderedDict()
         # what the input said about itself (stamped tcp, doa_live): the bearing each block
         # was steered at, [(t0_ns, t1_ns, deg)], and the level of every 20 ms frame,
         # [(t_ns, dB)], for the talker's bearing in results and for PairJudge
@@ -611,7 +631,7 @@ class Transcriber:
         self.levels = deque(maxlen=50 * 60)
         self.stats = {"utterances": 0, "dropped": 0, "empty": 0, "partials": 0,
                       "errors": 0, "last_infer_ms": None, "last_rtf": None,
-                      "last_error": None, "queue": 0, "audio_s": 0.0}
+                      "last_error": None, "queue": 0, "audio_s": 0.0, "reused": 0}
         self.extra = {}                # added to every result and raw event (a person's stream)
         self.router = None             # PersonRouter: the utterances go to per-person streams
         self.sched = scheduler or Scheduler()
@@ -786,7 +806,19 @@ class Transcriber:
             self.lang_lock.pop(next(iter(self.lang_lock)))
         return res, lang
 
-    def _run(self, uid, kind, t_start, audio):
+    def reusable(self, job):
+        """A person stream's final whose words its last partial already had: that partial ran
+        at full quality (not fast) on audio that reached past the person's last own frame
+        (meta "voice_end"); everything after it is other people's, muted. Its result is the
+        final's, without another Whisper run."""
+        uid, kind = job[0], job[1]
+        meta = job[4] if len(job) > 4 and job[4] else None
+        if kind != "final" or meta is None or "voice_end" not in meta:
+            return False
+        got = self.partial_res.get(uid)
+        return got is not None and got[0] >= meta["voice_end"]
+
+    def _run(self, uid, kind, t_start, audio, meta=None):
         peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
         gain = min(0.5 / peak, 100.0) if peak > 1e-4 else 1.0
         audio = audio * gain                                # quiet mics: bring up to -6 dBFS
@@ -794,9 +826,16 @@ class Transcriber:
         info = {"kind": kind, "utt": uid, "audio_s": round(dur, 2),
                 "peak_dbfs": round(20 * np.log10(max(peak, 1e-6)), 1),
                 "gain_db": round(20 * np.log10(gain), 1), "language_set": self.language}
+        fast = bool(kind == "partial" and self.fast_partials)
         t = time.perf_counter()
+        reuse = self.reusable((uid, kind, t_start, audio, meta))
         try:
-            res, lang = self._transcribe(uid, audio, kind == "partial" and self.fast_partials)
+            if reuse:                                       # the last partial had it all
+                _, res, lang = self.partial_res[uid]
+                info["reused_partial"] = True
+                self.stats["reused"] += 1
+            else:
+                res, lang = self._transcribe(uid, audio, fast)
         except Exception as e:                              # server down, timeout, ...
             self.stats["errors"] += 1
             self.stats["last_error"] = f"{type(e).__name__}: {e}"
@@ -805,6 +844,12 @@ class Transcriber:
         finally:
             if kind == "final":
                 self.lang_lock.pop(uid, None)
+                self.partial_res.pop(uid, None)
+        if kind == "partial" and meta is not None and not fast:
+            self.partial_res[uid] = (len(audio), res, lang)
+            self.partial_res.move_to_end(uid)
+            while len(self.partial_res) > 50:              # utterances that never got a final
+                self.partial_res.popitem(last=False)
         info["language_used"] = lang
         ms = (time.perf_counter() - t) * 1000
         judged = judge_segments(res, self.min_logprob, self.max_no_speech, self.hallucinations)
@@ -1001,6 +1046,12 @@ class PersonRouter:
     results carry "track" (the people service's track id; None for "-", a spot on nobody)
     and "stream", and "deg" is where its spot was (deck frame), not the steered bearing.
 
+    Fewer Whisper runs (2026-12-06): a box gets a partial only when it has frames it didn't
+    have at its last one (someone who stopped talking isn't transcribed again every second
+    while the others go on), and every job carries "voice_end", the end of the box's last
+    own frame, so the Scheduler runs finals by when each person stopped talking and a final
+    that its last partial already covered needs no run of its own (Transcriber.reusable).
+
     lead_ms: the heatmap fades over ~0.6 s, so its loudest spot moves to a new talker a
     few hundred ms after they start; a frame takes the label of lead_ms later. Without
     labels for 3 s (the receiver is down or runs without --people) the input transcribes
@@ -1015,6 +1066,7 @@ class PersonRouter:
         self.streams = {}                                   # key -> Transcriber
         self.used = {}                                      # key -> time.monotonic() last job
         self.utts = {}                                      # input utt -> {key: person utt}
+        self.part_n = {}            # (input utt, key) -> the box's frames at its last partial
         self.stats = {"routed": 0, "short": 0, "unrouted": 0, "fallback": 0}
 
     def _stream(self, key):
@@ -1068,7 +1120,13 @@ class PersonRouter:
         for key, c in count.items():
             if c < self.min_frames:
                 continue
-            mask = np.repeat(np.array([k == key for k in held], dtype=np.float64), FRAME)[:n]
+            own = np.array([k == key for k in held])
+            n_own = int(own.sum())
+            if kind == "partial" and self.part_n.get((uid, key)) == n_own:
+                continue                # nothing new from this box since its last partial
+            self.part_n[(uid, key)] = n_own
+            voice_end = min(n, (int(np.nonzero(own)[0][-1]) + 1) * FRAME)
+            mask = np.repeat(own.astype(np.float64), FRAME)[:n]
             gain = np.convolve(mask, np.ones(self.RAMP) / self.RAMP, mode="same")
             st = self._stream(key)
             for f in range(nf):                             # where this box's spot was
@@ -1077,7 +1135,8 @@ class PersonRouter:
                     st.bearings.append((a, a + int(FRAME * 1e9 / RATE), degs[f] % 360.0))
             if key not in mine:
                 mine[key] = next(self.parent.ids)
-            st._queue((mine[key], kind, t_start, (audio * gain).astype(audio.dtype)))
+            st._queue((mine[key], kind, t_start, (audio * gain).astype(audio.dtype),
+                       {"voice_end": voice_end}))
             got.add(key)
         if kind == "final":
             if got:
@@ -1097,6 +1156,8 @@ class PersonRouter:
         self._retract(uid, keep=set())
 
     def _retract(self, uid, keep):
+        for k in [k for k in self.part_n if k[0] == uid or len(self.part_n) > 400]:
+            del self.part_n[k]                              # (and never-ended ones, if many)
         for key, pu in self.utts.pop(uid, {}).items():
             st = self.streams.get(key)
             if key in keep or st is None:
@@ -1697,6 +1758,55 @@ def selftest():
     par.router.drop(3)
     check("a dropped utterance takes back its boxes' partials",
           any(r.get("retracted") == "route" and r["stream"] == "t1" for r in got) and 3 not in pu, got[-1:])
+    # which person's stream gets the next Whisper run
+    labels.lab.clear()
+    t0 += int(20e9)
+    for t in list(st.values()):
+        t.finals.clear()
+        t.partial = None
+    say([(1.5, "t1"), (1.7, "t2")])
+    par.router.route(5, "partial", t0, np.ones(int(1.6 * RATE), np.float32))
+    pa = st["t1"].partial
+    par.router.route(5, "partial", t0, np.ones(int(2.8 * RATE), np.float32))
+    check("A stopped: no new partial for A, B (1.3 s) gets one",
+          st["t1"].partial is pa and st["t2"].partial is not None, None)
+    ua = pa[0]
+    fake = {"language": "en", "segments": [{"text": " Hello there.", "start": 0.0, "end": 1.4,
+                                             "avg_logprob": -0.2, "no_speech_prob": 0.01}]}
+    st["t1"].partial, st["t1"].last_partial_run = None, 1.0       # A's partial ran:
+    st["t1"].partial_res[ua] = (len(pa[3]), fake, "en")
+    st["t2"].last_partial_run = 2.0
+    par.router.route(5, "final", t0, np.ones(int(3.2 * RATE), np.float32))
+    ja, jb = st["t1"].finals[0][1], st["t2"].finals[0][1]
+    check("A's final: its last partial reached past A's voice, B's: not",
+          st["t1"].reusable(ja) and not st["t2"].reusable(jb),
+          (ja[4], len(pa[3]), jb[4]))
+    with sched.cv:
+        st["t2"].finals[0] = (0.0, jb)                              # B queued first, even
+        first = sched._next()
+        second = sched._next()
+    check("the final that needs no Whisper run goes first, then by when the voice ended",
+          first[0] is st["t1"] and second[0] is st["t2"], None)
+    n_got = len(got)
+    st["t1"]._run(*ja)
+    check("A's final from its partial, without Whisper (the server here doesn't exist)",
+          len(got) == n_got + 1 and got[-1]["text"] == "Hello there." and got[-1]["type"] == "final"
+          and st["t1"].stats["reused"] == 1 and ua not in st["t1"].partial_res, got[-1:])
+    labels.lab.clear()
+    t0 += int(20e9)
+    say([(1.2, "t1"), (1.2, "-")])
+    par.router.route(6, "partial", t0, np.ones(int(2.4 * RATE), np.float32))
+    st["-"].last_partial_run, st["t1"].last_partial_run = 0.0, 5.0
+    with sched.cv:
+        nxt = sched._next()
+    check("a partial on nobody's box waits for the people's", nxt[0] is st["t1"], None)
+    with sched.cv:
+        nxt = sched._next()
+    check("... and runs when nobody else wants one", nxt[0] is st["-"], None)
+    j_early = (1, "final", t0, np.ones(RATE, np.float32), {"voice_end": RATE // 2})
+    j_late = (2, "final", t0, np.ones(RATE, np.float32), {"voice_end": RATE})
+    check("voice end: own frames for a person's stream, the audio's end otherwise",
+          voice_end_ns(j_early) == t0 + int(0.5e9) and voice_end_ns(j_late[:4]) == t0 + int(1e9), None)
     labels.last_rx = 0
     check("no labels lately: the input runs its utterance itself",
           par.router.route(4, "final", t0, audio) is False, None)

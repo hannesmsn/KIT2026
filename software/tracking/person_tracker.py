@@ -30,7 +30,8 @@ Rules:
     out of sight, it gets that person's id (they moved while nobody looked).
   - a track that should be in the picture (inside the field of view, not hidden behind a
     nearer box) but isn't seen for drop_view_s has left: it is dropped. One outside the
-    picture is kept for memory_s, since the camera simply isn't looking.
+    picture is kept for memory_s (30 s since it was last seen or heard; 60 s before
+    2026-12-06), since the camera simply isn't looking.
   - sound peaks are matched to tracks by bearing; voice_n peaks within voice_s s (one alone
     may be an echo) make a person talking for talk_hold s, and the median of those peaks
     updates the bearing of someone the camera doesn't see right now.
@@ -169,7 +170,7 @@ class Track:
 class PersonTracker:
     def __init__(self, fov=(318.1, 221.9), cam_sigma=1.5, audio_sigma=5.0, accel=40.0,
                  gate=3.5, max_jump=25.0, audio_gate=18.0, confirm_hits=3, drop_tentative_s=0.4,
-                 drop_view_s=1.5, memory_s=60.0, audio_confirm=4, audio_drop_s=1.5,
+                 drop_view_s=1.5, memory_s=30.0, audio_confirm=4, audio_drop_s=1.5,
                  sound_memory_s=60.0, talk_hold=0.8, merge_deg=8.0, vel_tau=1.0, max_sigma=35.0,
                  reid_max_deg=60.0, turn_rate=45.0, turn_noise=3.0, spawn_rel=0.5, view_margin=4.0, remember_hits=12,
                  reacquire_s=0.5, width_log=0.2, walking=12.0,

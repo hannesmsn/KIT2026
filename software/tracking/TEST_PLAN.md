@@ -85,6 +85,6 @@ python3 tools/replay_people.py recordings/<date_time> --embedder color --embedde
 ## Known limits going in
 
 - **Real crops:** colour descriptors were tuned on rendered people. The thresholds now set themselves from the room (same person vs. two people seen at once), but how well colour separates real people is the main unknown. The verdict on the people page answers it within minutes.
-- **Similar clothes:** two people in plain dark clothes will be confused by colour. The fix is a person re-ID network (`tools/export_reid.py`, then `--people-reid color+osnet.onnx`). It is prepared but not exported yet, because that needs downloads.
+- **Similar clothes:** two people in plain dark clothes will be confused by colour. The fix is a person re-ID network: since 2026-12-06 the deck runs colour + OSNet-AIN x1.0 (`--people-reid color+…/osnet_ain_x1_0_msmt17.onnx`, see README.md, "Re-ID network").
 - **Without the deck angle:** if `follow_speaker.py` (or `spin_panorama.py`) isn't running while the deck turns, positions are wrong. Names then rest on appearance alone.
 - **Never-seen voices:** a voice the camera never sees stays `voice at X°` in the transcript until the deck looks there.

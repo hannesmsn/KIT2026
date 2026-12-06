@@ -132,6 +132,8 @@ class Decoder:
                 pass
         self.src = self.pipeline.get_by_name("src")
         self._infos = {}
+        self.info_near = self.info_miss = 0   # _info: found by a nearby stamp / not found
+        self._info_logged = -1e9
         self._on_bgr = on_bgr
         self._on_jpeg = on_jpeg
         self.pipeline.get_by_name("jpeg").connect("new-sample", self._jpeg_sample)
@@ -179,7 +181,31 @@ class Decoder:
         return True
 
     def _info(self, buf) -> Optional[FrameInfo]:
-        return self._infos.get(buf.pts)
+        """The FrameInfo pushed with this frame. On the deck (2026-12-06) about 1 detection
+        frame in 9 came back from the decoder with a time stamp that wasn't one we pushed,
+        so it had no frame number and no capture time: the people service then paired its
+        boxes with the deck angle of when the result arrived, and the page couldn't find the
+        service's names for that frame. A stamp within 15 ms of a pushed one (frames are
+        33 ms apart) is taken as that frame."""
+        pts = buf.pts
+        info = self._infos.get(pts)
+        if info is not None:
+            return info
+        items = list(self._infos.items())      # push() changes the dict from another thread
+        if not items:
+            return None
+        k, info = min(items, key=lambda kv: abs(kv[0] - pts))
+        d = abs(k - pts)
+        if d <= 15_000_000:
+            self.info_near += 1
+            return info
+        self.info_miss += 1
+        now = time.monotonic()
+        if now - self._info_logged > 60:
+            self._info_logged = now
+            log.info("decoder frame without info: pts %d, nearest pushed %+.1f ms "
+                     "(%d near, %d missed so far)", pts, (k - pts) / 1e6, self.info_near, self.info_miss)
+        return None
 
     def _jpeg_sample(self, sink):
         sample = sink.emit("pull-sample")
@@ -1298,6 +1324,12 @@ function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur=''
 // so while the body is aside the tail stretches.
 const BUB={TAU:0.16, ITER:24};               // easing time constant (s); passes of the overlap solve
 const bubSim=new Map();                      // tid -> {x,y,side}: where each body is now
+// The layout is worked out again every frame from jittery boxes, so every either/or in it (push two
+// bubbles apart sideways or up/down, dodge a head upwards or downwards) remembers what it chose and
+// only changes its mind when the other way is clearly better. Without that, two bubbles that just
+// touch flip between the two answers frame by frame and the bodies jump back and forth.
+const bubPair=new Map();                     // "tidA|tidB" -> {ax:'x'|'y', aFirst, t}: how a pair is kept apart
+const BUB_MEM_MS=1500;                       // a choice is forgotten when unused this long
 let simT=null;
 function drawBubbles(w,h,now){
   const on=$('showSpeech').checked, per=new Map(), wt=watchedTrack(now); let newest=null;
@@ -1339,9 +1371,10 @@ function drawBubbles(w,h,now){
       const [a1,b1,a2,b2]=o.box; if(b2*h<y1*h||b1*h>y1*h+bh0*0.45) continue;
       if(a1>=x2-0.02) limR=Math.min(limR,a1*w); else if(a2<=x1+0.02) limL=Math.max(limL,a2*w);}
     const roomR=limR-x2*w-tail*0.6-2*M, roomL=x1*w-limL-tail*0.6-2*M;
-    const fits=sd=>(sd==='r'?roomR:roomL)>=need;
-    if(st.side==null||st.side==='a'||!fits(st.side)||(st.side==='r'?roomL>roomR+fs*4:roomR>roomL+fs*4))
-      st.side=fits('r')||fits('l')?(roomR>=roomL?'r':'l'):'a';
+    const fits=(sd,ex=0)=>(sd==='r'?roomR:roomL)>=need+ex;
+    if(st.side==null||st.side==='a'||!fits(st.side)||(st.side==='r'?roomL>roomR+fs*4:roomR>roomL+fs*4)){
+      const ex=st.side==='a'?fs*2:0;              // from above the head back to the side only with room to spare
+      st.side=fits('r',ex)||fits('l',ex)?(roomR>=roomL?'r':'l'):'a';}
     const size=room=>{const lines=wrapText(u.tr||u.text,Math.max(fs*5,Math.min((V.x1-V.x0)*0.36,420/Z,room-2*fs*0.95)));
       const tw=Math.max(...lines.map(l=>ctx.measureText(l).width)), th=fs+(lines.length-1)*lh;
       return {lines,bw:tw+2*fs*0.95,bh:th+2*fs*0.7+(u.final?0:fs*0.6)};};   // a partial keeps room for its dots
@@ -1378,22 +1411,41 @@ function drawBubbles(w,h,now){
     inside(st);};
   const heads=others.filter(t=>t.box).map(t=>({t,x1:t.box[0]*w,x2:t.box[2]*w,y1:t.box[1]*h,
                                               y2:t.box[1]*h+(t.box[3]-t.box[1])*h*0.3}));
-  const dodge=st=>{   // off other people's heads (the top of their boxes): up or down, whichever is less
+  const dodge=st=>{   // off other people's heads (the top of their boxes): up or down, whichever is less,
+    if(!st.dg) st.dg=new Map();                    // and the same way as last frame unless the other is clearly less
     for(const hd of heads){ if(hd.t===st.own&&st.side==='a') continue;
       if(st.lx+st.bw<=hd.x1||st.lx>=hd.x2||st.ly+st.bh<=hd.y1||st.ly>=hd.y2) continue;
-      const up=hd.y1-st.bh-4, dn=hd.y2+4;
-      st.ly=(up>=V.y0+M&&(st.ly-up<=dn-st.ly||dn+st.bh>V.y1-M))?up:dn; keep(st);}};
+      const up=hd.y1-st.bh-4, dn=hd.y2+4, upOK=up>=V.y0+M, dnOK=dn+st.bh<=V.y1-M, cu=st.ly-up, cd=dn-st.ly;
+      const was=st.dg.get(hd.t.id); let d=was&&now-was.t<BUB_MEM_MS?was.d:null;
+      if(d==null||(d==='u'&&!upOK)||(d==='d'&&!dnOK&&upOK)) d=upOK&&(cu<=cd||!dnOK)?'u':'d';
+      else if(d==='u'&&dnOK&&cd<cu-fs*2) d='d';
+      else if(d==='d'&&upOK&&cu<cd-fs*2) d='u';
+      st.dg.set(hd.t.id,{d,t:now});
+      st.ly=d==='u'?up:dn; keep(st);}};
+  // a fixed order (the pairwise solve below depends on it), not "whoever spoke last"
+  items.sort((a,b)=>String(a.tid)<String(b.tid)?-1:String(a.tid)>String(b.tid)?1:0);
   for(const st of items){st.lx=st.tgx; st.ly=st.tgy; keep(st); dodge(st);}
   const m=fs*0.5;   // a small margin: bubbles keep a gap
+  // which of A and B goes left (or up): by where their speakers are; ties by who spoke first
+  const firstOf=(A,B,ax)=>ax==='x'?(A.tipX<B.tipX||(A.tipX===B.tipX&&A.u.t<B.u.t))
+                                  :(A.tipY<B.tipY||(A.tipY===B.tipY&&A.u.t<B.u.t));
   for(let it=0;it<BUB.ITER;it++){let moved=false;
     for(let i=0;i<items.length;i++) for(let j=i+1;j<items.length;j++){
       const A=items[i], B=items[j];
       const ox=Math.min(A.lx+A.bw,B.lx+B.bw)-Math.max(A.lx,B.lx)+m, oy=Math.min(A.ly+A.bh,B.ly+B.bh)-Math.max(A.ly,B.ly)+m;
       if(ox<=0.5||oy<=0.5) continue; moved=true;
-      if(ox<oy){const s=(A.tipX<B.tipX||(A.tipX===B.tipX&&A.u.t<B.u.t))?-1:1; A.lx+=s*ox/2; B.lx-=s*ox/2;}
-      else     {const s=(A.tipY<B.tipY||(A.tipY===B.tipY&&A.u.t<B.u.t))?-1:1; A.ly+=s*oy/2; B.ly-=s*oy/2;}
+      // the axis with the smaller overlap, kept until the other one's is less than half of it; the
+      // order along it kept until the speakers have clearly swapped places
+      const key=A.tid+'|'+B.tid; let pr=bubPair.get(key);
+      if(!pr||now-pr.t>BUB_MEM_MS){const ax=ox<oy?'x':'y'; pr={ax, aFirst:firstOf(A,B,ax)};}
+      else if(pr.ax==='x'?oy<ox*0.5:ox<oy*0.5){pr.ax=pr.ax==='x'?'y':'x'; pr.aFirst=firstOf(A,B,pr.ax);}
+      else{const d=pr.ax==='x'?B.tipX-A.tipX:B.tipY-A.tipY; if(pr.aFirst?d<-fs:d>fs) pr.aFirst=!pr.aFirst;}
+      pr.t=now; bubPair.set(key,pr);
+      const s=pr.aFirst?-1:1;
+      if(pr.ax==='x'){A.lx+=s*ox/2; B.lx-=s*ox/2;} else {A.ly+=s*oy/2; B.ly-=s*oy/2;}
       keep(A); keep(B); dodge(A); dodge(B);}
     if(!moved) break;}
+  for(const [k,pr] of bubPair) if(now-pr.t>BUB_MEM_MS) bubPair.delete(k);
   // motion: each body eases towards its spot (exponential, frame-rate independent): fast at first, then settles
   const dt=simT==null?0:Math.min(0.1,Math.max(0,(now-simT)/1000)); simT=now;
   const a=1-Math.exp(-dt/BUB.TAU);
@@ -2175,6 +2227,9 @@ def main() -> None:
         os.path.dirname(os.path.abspath(__file__)), "models", "yolo26n.onnx"),
         help="YOLO ONNX model for detection on the GPU ('' = no detection)")
     ap.add_argument("--conf", type=float, default=0.35, help="detection confidence threshold")
+    ap.add_argument("--min-person-height", type=float, default=0.25,
+                    help="drop person boxes shorter than this share of the picture's height, "
+                         "everywhere: page, sound overlay, people service (0 = keep all)")
     ap.add_argument("--detect-fps", type=float, default=10.0,
                     help="run YOLO at most this often (default 10; 0 = on every frame, 30 fps); frees "
                          "the GPU for Whisper")
@@ -2229,7 +2284,8 @@ def main() -> None:
             try:
                 from detector import DetectorWorker, TrtYolo
                 worker = DetectorWorker(TrtYolo(args.model, conf=args.conf), None,
-                                        max_fps=args.detect_fps)
+                                        max_fps=args.detect_fps,
+                                        min_person_h=args.min_person_height)
                 worker.start()
                 rx.attach_detector(worker)
                 log.info("detector ready: %s", os.path.basename(args.model))

@@ -234,12 +234,36 @@ def _nms_per_class(boxes, scores, classes, iou_thr, max_det=300):
 
 
 # ---------------------------------------------------------------------------------------
+# Small people: too far away to matter, dropped before anything else sees them
+# ---------------------------------------------------------------------------------------
+MIN_PERSON_H = 0.25   # a person box must be at least this share of the picture's height
+
+
+def drop_small_people(dets, min_h=MIN_PERSON_H):
+    """Person boxes shorter than min_h of the picture's height (boxes normalised 0..1) are
+    left out: people across the room, on a screen or in a poster. Applied to every detection
+    result, so the page, the sound overlay (which box is talking, the speech filter's target)
+    and the people service (tracking, identities, per-person Whisper streams) never see them.
+    Other classes are kept. Takes Detection tuples or dicts; min_h 0 keeps everything."""
+    if not min_h:
+        return list(dets)
+    out = []
+    for d in dets:
+        name, box = (d.get("name"), d.get("box")) if isinstance(d, dict) else (d.name, d.box)
+        if name != "person" or box[3] - box[1] >= min_h:
+            out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------------------------------
 # Background worker: always runs on the newest frame, never queues
 # ---------------------------------------------------------------------------------------
 class DetectorWorker:
-    def __init__(self, model: TrtYolo, on_result, max_fps: float = 0.0):
+    def __init__(self, model: TrtYolo, on_result, max_fps: float = 0.0,
+                 min_person_h: float = MIN_PERSON_H):
         self.model = model
         self.max_fps = max_fps            # 0 = as fast as frames come (and the GPU allows)
+        self.min_person_h = min_person_h  # drop_small_people: 0 = keep every person box
         self.on_result = on_result
         # more consumers of each result: fn(rgb, dets, info) with the letterboxed RGB picture
         # the boxes came from (software/tracking/people_service.py). Called on this thread:
@@ -270,6 +294,7 @@ class DetectorWorker:
                 log.exception("inference failed")
                 time.sleep(1)
                 continue
+            dets = drop_small_people(dets, self.min_person_h)
             self.on_result(dets, info, (time.monotonic() - t0) * 1000)
             for fn in self.listeners:
                 try:

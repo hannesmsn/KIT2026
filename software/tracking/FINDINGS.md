@@ -49,10 +49,10 @@ Real YOLO crops will spread more because of pose, arms, partial views and blur.
 
 Most crops from a spinning camera are bad. An identity built from bad crops goes wrong and stays wrong. Rules that mattered:
 
-- **A box is used only if it is good.** It must be at least 56 px tall, have detector confidence of 0.45 or more, overlap other people by 15 % or less, not be cut off at the frame edge, and be taken while the deck turns slower than 60°/s.
+- **A box is used only if it is good.** It must be at least 56 px tall, have detector confidence of 0.45 or more, overlap other people by 15 % or less, and be taken while the deck turns slower than 60°/s. A box cut off at the left or right edge counts only if most of the person is in it (see 14).
 - **A sample is learned only if it looks like the identity already.** Without this rule, identities were 72–76 % pure: their stored looks contained other people. With it, they are 82–100 % pure.
 - **Switch detection.** If a track's last crops stop looking like its identity, the tracker probably slid the track onto another person, so the binding is cut.
-- **A new identity needs 3 consistent fresh samples.** One odd crop does not create a phantom person.
+- **A new identity needs 3 consistent fresh samples.** One odd crop does not create a phantom person. Since 2026-12-06, a track the camera has seen for 2 s without them gets one anyway, by place (`new_blind_s`): on the deck, people at the picture's edge or behind someone nearer never gave a good crop and stayed nameless boxes.
 
 ### 5. Assign everyone at once
 
@@ -101,7 +101,7 @@ When someone was heard before being seen, or found again after the deck turned a
 ### 10. Thresholds now come from the room, not from rendered people
 
 The appearance thresholds were tuned on rendered people, and a re-ID network would have a different scale altogether. Two kinds of comparisons come for free while it runs:
-- *same person:* a track's new crop against its own crops from a moment ago;
+- *same person:* a track's new crop against its own crops from before a break, at least 2 s earlier (until 2026-12-06: from a moment ago, see 14);
 - *different people:* two people in the same frame.
 
 From those it sets the score's midpoint and scale, the learning gate, the switch threshold and the merge threshold. In every simulated scene it lands on what was tuned by hand (threshold 0.58–0.61). On the deck, the people page shows the measured numbers and a verdict (good / fair / poor), so the first minutes of the test answer the biggest open question: does colour tell these people apart?
@@ -122,6 +122,15 @@ Taking out the shift a whole frame shares before matching did not help, and was 
 
 - **Waiting for a crop:** letting a new track wait up to 2 s for a crop before the tracker takes it for someone out of sight. Fewer wrong merges, but more people without a name for longer: 80 % shown instead of 86 %.
 - **Naming without a crop:** giving someone a name after 1.5 s in view without any good crop. More split names, so it was taken out.
+
+### 14. First look at the live deck (2026-12-06): crops at the edge, and a calibration that measured near-copies
+
+With two people seated at the table, only one of six names was held by look; the rest were held by place and kept swapping (P2 ↔ P7). Two causes:
+
+- **No crops at all for people at the edge.** Both people sat so close that their boxes touched the picture's left and right edge, and `quality()` dropped every box cut there. Now a cut box counts, at 0.6 of the score, if most of the person is in it: head inside, cut on one side only, at least 112 px tall, 1.3–3.5× as tall as wide (the two seated people: 1.57; an arm reaching in from the side, from an earlier recording: about 1.1). Its colour bands are laid out on the box the whole person would have.
+- **Thresholds from near-copies.** *Same person* compared a crop with the same track's crops 0.4–1 s before: 0.97 on the deck, so the midpoint went to 0.71 and the merge threshold to 0.89. A person seen again after the deck turned away scored 0.6–0.67 against their own name: a new name, and no merge. Now *same person* only counts a track's crops from before a break (no crop for 1 s or more), at least 2 s apart: what re-identification actually has to do.
+
+On the simulation bench (4 seeds) the new calibration changes nothing but walkers (names per person 6.25 → 5.65, sentences 39 → 38 %): rendered people look the same after a break as before it, so the bench can't show the live problem, only that nothing got worse. Deployed 2026-12-06 11:24; in the first 110 frames after it, 203 crops counted (before: none of the two seated people's). Whether names now hold needs a recording with people.
 
 ### Second-round results (simulation, 4 seeds)
 
@@ -148,7 +157,7 @@ Taking out the shift a whole frame shares before matching did not help, and was 
   - speech bubbles and the transcript carry the name;
   - Bench > View > People renames people and records.
 - **Recording and replay:** a session recorded on the deck (every detection result, the deck angle, the sound peaks, the transcriber's events, and every 2nd frame as JPEG) replays on the laptop with any embedder or parameters. A contact sheet shows each name's crops over time, to check by eye.
-- **Re-ID network, prepared:** `tools/export_reid.py` exports OSNet to ONNX (needs downloads, not run yet). It runs with TensorRT or onnxruntime, alone or side by side with colour (`--people-reid color+osnet.onnx`). The preprocessing is tested with a stand-in network.
+- **Re-ID network, on the deck since 2026-12-06:** colour + OSNet-AIN x1.0 (MSMT17), exported with `tools/export_reid.py` and run with TensorRT: 12 ms for 1 crop, 28 ms for 4. Model choice, GPU headroom and costs are in [README.md](README.md#re-id-network-on-the-deck-since-2026-12-06).
 - **Without mics:** the people service works without the mics running; it makes its own camera model.
 - **Starts with the receiver:** the receiver's service file now includes `--people`.
 
@@ -172,7 +181,7 @@ Share of sentences given to the right person:
 ## Limits
 
 - **Rendered people, not real crops.** The simulation uses flat colours, a simple silhouette and modelled light. Real results will be worse; how much is the first thing to measure.
-- **Similar clothes.** Colour histograms can't tell apart two people in plain dark clothes. That needs a person re-ID network. The TensorRT runner (`TrtReidEmbedder`, `--people-reid model.onnx`) is written but untested, and there is no model yet. Faces are not used.
+- **Similar clothes.** Colour histograms can't tell apart two people in plain dark clothes. The deck now also runs a person re-ID network (OSNet-AIN x1.0), but whether it separates real people better than colour has not been measured yet. Faces are not used.
 - **Walkers.** When the tracker slides a track from one walker to another, the identity follows it until 3 good crops disagree. Good crops are rare while people cross or the deck turns.
 - **Never-seen voices.** A voice that is heard but never seen stays "voice at X°".
 - **Deck angle.** Everything assumes the overlay receives the deck angle from `follow_speaker.py` / `spin_panorama.py`. Without it, the "room" frame is just the deck's frame and positions are meaningless while it spins.
@@ -181,5 +190,5 @@ Share of sentences given to the right person:
 
 1. **First run on the deck:** [TEST_PLAN.md](TEST_PLAN.md). Deploy, 4 people, about 15 minutes, recorded. The appearance verdict on the people page answers within minutes whether colour is enough in that room.
 2. **Tune on the recording:** `tools/replay_people.py` replays the session in seconds with other parameters or descriptors, and its contact sheet shows whether each name is one person.
-3. **Person re-ID model:** if colour is "fair" or "poor", or for people in similar clothes, export OSNet (`tools/export_reid.py`), compare it on the recording, then use `--people-reid color+osnet.onnx` on the deck.
+3. **Person re-ID model:** running on the deck (colour + OSNet-AIN). Compare `color`, the network alone and both on a recording with people (`tools/replay_people.py --embedder ...`), and keep whichever separates them best.
 4. **Label the recording:** write down who sat where and who spoke when; that turns the recording into the benchmark instead of the simulation.

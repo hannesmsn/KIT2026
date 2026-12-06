@@ -48,6 +48,7 @@ sys.modules["gi"], sys.modules["gi.repository"] = gi, gi.repository
 
 import camera_receiver as CR   # noqa: E402
 import live_settings as LS     # noqa: E402
+from detector import drop_small_people   # noqa: E402
 
 SRC = os.path.join(JETSON, "camera_receiver.py")
 W, H = 1280, 960
@@ -139,6 +140,7 @@ class FakeRx:
         boxes.append({"cls": 56, "name": "chair", "conf": 0.61,
                       "box": [0.05, 0.62, 0.17, 0.92]})
         g.rectangle([0.05 * W, 0.62 * H, 0.17 * W, 0.92 * H], outline=(90, 80, 70), width=6)
+        boxes = drop_small_people(boxes)  # as the receiver's DetectorWorker does
         buf = io.BytesIO()
         im.filter(ImageFilter.GaussianBlur(0.6)).save(buf, "JPEG", quality=78)
         return buf.getvalue(), boxes

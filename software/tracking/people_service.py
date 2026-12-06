@@ -35,8 +35,8 @@ HTTP, on the receiver's own port under /people/ (camera_receiver.py routes it he
   /people/speakers.json who spoke when: speaker turns with their person id (also logged, and
                         written to speakers_<time>.jsonl next to the conversation file)
   POST /people/name     {"pid": 2, "name": "Hannes"}
-  POST /people/name_speaker  {"name", "source", "utt", "deg"}: names whoever said that
-                        sentence (voice command "assign name ...")
+  POST /people/name_speaker  {"name", "source", "utt", "deg"}: names the person that
+                        sentence's speech bubble is on (voice command "assign name ...")
   POST /people/reset    forget the speakers: identities, names, speaker turns, who said what;
                         the tracks (where people are) stay; new log files ("reset speakers")
   POST /people/record   {"on": true}: record the session for tools/replay_people.py
@@ -583,7 +583,11 @@ class PeopleService:
                     "speaker_pid": None if cur is None else cur["pid"],
                     "speaker_label": None if cur is None else cur["label"],
                     "turns": self.turns.lines(12) + ([cur] if cur else []),
-                    "identities": self.book.snapshot(t), "separation": self.book.separation(),
+                    # identities neither seen nor heard for memory_s (30 s) are not shown (the
+                    # book keeps them: a returning person gets their name back)
+                    "identities": [x for x in self.book.snapshot(t) if x["track"] is not None
+                                   or (x["age"] is not None and x["age"] <= self.tracker.memory_s)],
+                    "separation": self.book.separation(),
                     "events": [(round(a, 2), b) for a, b in
                                sorted(self.tracker.events[-10:] + self.book.events[-16:])][-20:],
                     "stats": dict(self.stats), "rec": self.rec.status() if self.rec else None}
@@ -617,7 +621,9 @@ class PeopleService:
         its track, pid and label, as in /people.json and the turn log); whose the recent
         sentences are (said); and everyone with an identity: in view (the camera sees them
         now), out (outside the picture, rel deg from its middle, >0 = counterclockwise) or
-        gone (last seen inside the picture, not any more: they left, or the tracker lost them)."""
+        gone (last seen inside the picture, not any more: they left, or the tracker lost them).
+        Someone neither seen nor heard for the tracker's memory_s (30 s) is not listed; their
+        identity stays, so they get their name back when they return."""
         t = time.monotonic()
         with self.lock:
             theta = self.deck.at(int(t * 1e9))
@@ -632,7 +638,7 @@ class PeopleService:
                 seen = p is not None and p["kind"] == "seen"
                 where = "in view" if seen else ("gone" if abs(rel) < half else "out")
                 age = None if ident.t_deg is None else round(t - ident.t_deg, 1)
-                if where == "gone" and age is not None and age > 120:
+                if not seen and (age is None or age > self.tracker.memory_s):
                     continue
                 people.append({"pid": ident.pid, "label": ident.label, "rel": round(rel, 1),
                                "in_view": seen, "where": where, "kind": p["kind"] if p else "away",
@@ -668,22 +674,31 @@ class PeopleService:
         return [{"source": x["source"], "utt": x["utt"], "pid": x["pid"], "label": x["label"],
                  "track": x["track"], "final": x["final"]} for x in self.conv.lines(n)]
 
-    def name_speaker(self, name, source=None, utt=None, deck_deg=None, wait=3.0):
+    def name_speaker(self, name, source=None, utt=None, deck_deg=None, wait=2.0):
         """Give a name to whoever said one sentence (a voice command "assign name ..."):
-        the person this service gave that sentence (source, utt) to; else the person nearest
-        the voice's bearing (deck frame now, within 25 deg); else the last speaker turn of the
-        last 10 s. The transcriber's event may reach us a moment after the voice command
-        script, so this waits up to `wait` s for the sentence. {"ok", "pid", "label", "how"}."""
+        the person whose speech bubble that sentence (source, utt) is on, i.e. the person this
+        service gave it to (conv.pid, what /people/live's "said" shows), partial or final:
+        voice commands often act on a partial. Not the main speaker, not the person nearest
+        the voice: when the sentence is known but its bubble has no person yet (a voice not
+        seen yet, a person not recognised yet), nobody is named. The transcriber's event may
+        reach us a moment after the voice command script, so this waits up to `wait` s for
+        the sentence and its person (keep it under the caller's HTTP timeout).
+        Without (source, utt), as before: the person nearest the voice's bearing (deck frame
+        now, within 25 deg), else the last speaker turn of the last 10 s.
+        {"ok", "pid", "label", "how"}."""
         t_end = time.monotonic() + wait
         pid, how = None, None
+        by_bubble = source is not None and utt is not None
+        line = None
         while True:
             with self.lock:
-                if source is not None and utt is not None:
+                if by_bubble:
                     line = self.conv.utts.get((source, utt))
-                    if line is not None and line["final"]:
+                    if line is not None:
                         pid = self.conv.pid(line)
-                        how = "said it" if pid is not None else None
-                if pid is None and deck_deg is not None:
+                        how = ("the speech bubble's person" + ("" if line["final"] else " (partial)")
+                               if pid is not None else None)
+                elif pid is None and deck_deg is not None:
                     t = time.monotonic()
                     best = None
                     for p in self.tracker.people(t, self.deck.at(int(t * 1e9))):
@@ -691,9 +706,9 @@ class PeopleService:
                         d = abs(PT.wrap180(p["deck_deg"] - float(deck_deg)))
                         if q is not None and d <= 25.0 and (best is None or d < best[0]):
                             best = (d, q)
-                    if best is not None and (source is None or time.monotonic() >= t_end):
+                    if best is not None:
                         pid, how = best[1], f"nearest to the voice ({best[0]:.0f} deg off)"
-                if pid is None and source is None and deck_deg is None:
+                if pid is None and not by_bubble and deck_deg is None:
                     now = time.monotonic()
                     for turn in reversed(self.turns.lines(20) + ([self.turns.current()] if self.turns.cur else [])):
                         if turn["pid"] is not None and now - turn["t1"] < 10.0:
@@ -710,8 +725,15 @@ class PeopleService:
                                  self.book.label(int(pid)), how)
                     return {"ok": ok, "pid": pid, "label": self.book.label(pid), "was": old, "how": how}
             if time.monotonic() >= t_end:
-                return {"ok": False, "pid": None, "label": None,
-                        "how": "nobody known said it (not seen by the camera yet?)"}
+                if not by_bubble:
+                    why = "nobody known said it (not seen by the camera yet?)"
+                elif line is None:
+                    why = "that sentence hasn't reached the people service"
+                elif line["track"] is None:
+                    why = "its speech bubble is on nobody (a voice nobody was seen at)"
+                else:
+                    why = f"its speech bubble's person (track #{line['track']}) isn't recognised yet"
+                return {"ok": False, "pid": None, "label": None, "how": why}
             time.sleep(0.15)
 
     def speakers(self, n=200):
@@ -1188,6 +1210,19 @@ def selftest():
           r["ok"] and r["pid"] == left["pid"] and r["was"] == "Kai" and svc.book.label(left["pid"]) == "Hannes")
     r = svc.name_speaker("Nobody", "tcp:5701", 999, wait=0.2)
     check("unknown sentence: nobody is named", not r["ok"])
+    # "Cookie, my name is Tom" still a partial, its bubble on the right person, while the voice's
+    # bearing (and the main speaker) is the left one: the bubble's person gets the name
+    old_r = svc.book.label(right["pid"])
+    svc.speech(dict(ev, type="partial", utt=5, text="Cookie, my name is Tom", stream=f"t{ppl_r['id']}",
+                    track=ppl_r["id"], deg=left["deck_deg"]))
+    r = svc.name_speaker("Tom", "tcp:5701", 5, deck_deg=left["deck_deg"], wait=0.2)
+    check(f"voice naming follows the speech bubble, also on a partial, not the voice's bearing ({r['how']})",
+          r["ok"] and r["pid"] == right["pid"] and svc.book.label(right["pid"]) == "Tom"
+          and svc.book.label(left["pid"]) == "Hannes" and "bubble" in r["how"])
+    r = svc.name_speaker("Nobody", "tcp:5701", 998, deck_deg=left["deck_deg"], wait=0.2)
+    check(f"no bubble: nobody is named, not the person nearest the voice ({r['how']})",
+          not r["ok"] and svc.book.label(left["pid"]) == "Hannes")
+    svc.set_name(right["pid"], old_r if old_r and not old_r.startswith("P") else "")
     svc.set_name(left["pid"], "Kai")
     # who spoke when: the left person talked from frame 20 on; nobody after that
     with svc.lock:

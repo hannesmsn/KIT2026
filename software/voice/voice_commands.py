@@ -97,7 +97,7 @@ What it switches on the camera receiver (software/comms/jetson/camera_receiver.p
   POST /modes {"marking", "meeting", "voice"}   the page's "Mark speaker", "Speech bubbles"
                                        and "Transcript" checkboxes, and the last command
   POST /speech_filter, POST /settings  speech filter, Whisper language and prompt
-  POST /people/name_speaker {"name", "source", "utt", "deg"}   names whoever said it
+  POST /people/name_speaker {"name", "source", "utt", "deg"}   names the person its speech bubble is on
   GET /people.json, GET /follow.json   watch: where the person is, whether a turn is on
   POST /people/reset                   reset speakers
 Only the Python standard library.
@@ -977,13 +977,13 @@ class Http:
     def __init__(self, base, dry_run=False):
         self.base, self.dry = base.rstrip("/"), dry_run
 
-    def post(self, path, body):
+    def post(self, path, body, timeout=3):
         if self.dry:
             log.info("dry run: POST %s %s", path, json.dumps(body))
             return {}
         req = urllib.request.Request(self.base + path, json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
 
     def get(self, path):
@@ -1251,7 +1251,9 @@ class Voice:
             body = {"name": cmd.arg, "source": ev.get("source"), "utt": ev.get("utt"),
                     "deg": ev.get("deg_now", ev.get("deg"))}
             try:
-                r = h.post("/people/name_speaker", body)
+                # names the person the sentence's speech bubble is on; the service waits up to
+                # 2 s for the sentence to reach it, so give it more than that
+                r = h.post("/people/name_speaker", body, timeout=6)
             except urllib.error.HTTPError as e:
                 try:
                     why = json.loads(e.read() or b"{}").get("how") or str(e)
@@ -1865,7 +1867,7 @@ def selftest():
         def __init__(self):
             self.calls = []
 
-        def post(self, path, body):
+        def post(self, path, body, timeout=3):
             self.calls.append((path, body))
             return {}
 
@@ -1943,7 +1945,7 @@ def selftest():
         act("the same command from the other mic within 3 s: once", [], posts())
         fake.calls.clear()
         v.on_event(ev("Keksimperium, assign name Hannes.", 11, deg=280.0))
-        act("assign name: names whoever said it", [("/people/name_speaker",
+        act("assign name: names the person the speech bubble is on", [("/people/name_speaker",
             {"name": "Hannes", "source": "tcp:5701", "utt": 11, "deg": 280.0})], posts())
         fake.calls.clear()
         v.on_event(ev("Why isn't he listening? Cookie Empire, turn.", 101))

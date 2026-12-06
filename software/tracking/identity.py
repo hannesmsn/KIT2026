@@ -19,7 +19,9 @@ from two kinds of evidence:
 Every update, all live tracks are assigned to identities at once (Hungarian, so two tracks
 can't both be P2), with a bonus (stick) for the current binding that fades while its track
 goes unseen. A track that matches nobody becomes a new identity once it has min_new
-consistent crops. A heard-only track (a voice behind the deck) can be bound by place alone;
+consistent crops, or once the camera has seen it for new_blind_s without enough crops good
+enough to learn from (cut off at the picture's edge, overlapped by someone nearer): it then
+starts by place alone and learns its look from the first good crops. A heard-only track (a voice behind the deck) can be bound by place alone;
 when the camera turns there, appearance confirms or corrects it.
 
 Keeping the galleries clean is most of the work:
@@ -95,8 +97,15 @@ class Calib:
     runs (the thresholds would otherwise be guesses tuned on rendered people, and a re-ID
     network has a different scale altogether). Two kinds of comparisons come for free:
 
-      same person       a track's new vector against its own vectors from at least
-                        pos_gap s earlier (the tracker followed them in between)
+      same person       a track's new vector against its own vectors from before a break
+                        (no crop for at least seg_gap s: the deck turned away, someone
+                        stood in front) and at least pos_gap s earlier; the tracker
+                        followed them in between. Comparing with the last second instead
+                        (the first version) measured near-copies of the same crop: on the
+                        deck (2026-12-06) same 0.97, so the midpoint went to 0.71 and the
+                        merge threshold to 0.89, while people seen again after a turn
+                        scored 0.6-0.67 against their own name, got new ones and never
+                        merged back
       different people  a vector against another track's vectors when both are in the
                         same frame (two people at once can't be one)
 
@@ -105,9 +114,11 @@ class Calib:
     learning gate, the switch threshold and the merge threshold. Until enough comparisons
     are in, the embedder's prior ({"pos", "neg"} medians) fills in."""
 
-    def __init__(self, prior=None, n0=150, keep=3000, pos_gap=0.4, pos_max=30.0):
+    def __init__(self, prior=None, n0=150, keep=3000, pos_gap=2.0, pos_max=120.0, seg_gap=1.0,
+                 hist_every=0.5):
         self.prior = dict(prior or {"pos": 0.85, "neg": 0.30})
         self.n0, self.pos_gap, self.pos_max = n0, pos_gap, pos_max
+        self.seg_gap, self.hist_every = seg_gap, hist_every
         self.pos = collections.deque(maxlen=keep)
         self.neg = collections.deque(maxlen=keep)
         self.cur = None
@@ -150,6 +161,8 @@ class TrackLook:
     def __init__(self, t, tid=None):
         self.tid = tid
         self.buf = collections.deque(maxlen=10)    # (t, vector, quality, learned)
+        self.hist = collections.deque(maxlen=40)   # (t, vector, segment), one per Calib.hist_every
+        self.seg = 0                               # bumps after a break without crops
         self.n = 0
         self.ver = 0                               # bumps when buf changes
         self._V = None
@@ -163,10 +176,13 @@ class IdentityBook:
                  drift_rate=1.0, moved=0.1, max_pos_sigma=120.0, stick=2.5, new_score=0.0, min_new=3, gallery_max=40,
                  topk=3, learn_margin=2.0, learn_sim=0.5, switch_sim=0.4, merge_sim=0.75,
                  merge_every=2.0, forget_s=1800.0, max_ids=40, auto=True, prior=None,
-                 calib_every=2.0, stale_rate=0.1, ghost_llr=3.0):
+                 calib_every=2.0, stale_rate=0.1, ghost_llr=3.0, new_blind_s=2.0):
         """auto: app_mid, app_scale, learn_sim, switch_sim and merge_sim follow Calib (what
         the room's similarities turn out to be); the values given here are only used with
-        auto=False. prior: the embedder's {"pos", "neg"} similarity medians."""
+        auto=False. prior: the embedder's {"pos", "neg"} similarity medians.
+        new_blind_s: a track the camera has seen this long without an identity gets a new one
+        even without min_new good crops (None: never without them); with min_new crops that
+        don't agree with each other, after 3x as long."""
         for k, v in dict(app_mid=app_mid, app_scale=app_scale, app_full=app_full,
                          pos_sigma=pos_sigma, drift=drift, drift_rate=drift_rate, moved=moved,
                          max_pos_sigma=max_pos_sigma,
@@ -174,7 +190,7 @@ class IdentityBook:
                          gallery_max=gallery_max, topk=topk, learn_margin=learn_margin,
                          learn_sim=learn_sim, switch_sim=switch_sim, merge_sim=merge_sim, merge_every=merge_every, forget_s=forget_s,
                          max_ids=max_ids, auto=auto, calib_every=calib_every, stale_rate=stale_rate,
-                         ghost_llr=ghost_llr).items():
+                         ghost_llr=ghost_llr, new_blind_s=new_blind_s).items():
             setattr(self, k, v)
         self.calib = Calib(prior)
         self._last_calib = -1e9
@@ -190,6 +206,7 @@ class IdentityBook:
         self._live_now = {}              # track id -> people() entry, this update
         self.track_alias = {}            # vanished track -> the track it merged into
         self._last_pos = {}              # track id -> room bearing at the last update
+        self._unbound_seen = {}          # track id -> since when the camera sees it without an identity
         self.next_pid = 1
         self.events = []                 # (t, text)
         self.tracker = None              # set by attach(): stale duplicate tracks are folded in
@@ -204,7 +221,12 @@ class IdentityBook:
         lk = self.looks.get(tid)
         if lk is None:
             lk = self.looks[tid] = TrackLook(t, tid)
+        c = self.calib
+        if lk.n and t - lk.last > c.seg_gap:
+            lk.seg += 1
         self._measure(t, tid, vec, lk)
+        if not lk.hist or t - lk.hist[-1][0] >= c.hist_every:
+            lk.hist.append((t, vec, lk.seg))
         lk.buf.append([t, vec, q, False])
         lk.n += 1
         lk.ver += 1
@@ -226,7 +248,8 @@ class IdentityBook:
     def _measure(self, t, tid, vec, lk):
         """Comparisons for Calib: vec against its own track's older vectors (same person)
         and against the other tracks in this frame (different people)."""
-        old = [b[1] for b in lk.buf if self.calib.pos_gap <= t - b[0] <= self.calib.pos_max]
+        c = self.calib
+        old = [v for tb, v, seg in lk.hist if seg < lk.seg and c.pos_gap <= t - tb <= c.pos_max]
         if len(old) >= 2:
             self.calib.pos.append(self._topk(vec, np.asarray(old)))
         ft, members = self._frame
@@ -257,6 +280,8 @@ class IdentityBook:
         for tid in list(self.looks):
             if tid not in ids_live and t - self.looks[tid].last > 2.0:
                 del self.looks[tid]
+        for tid in [k for k in self._unbound_seen if k not in ids_live]:
+            del self._unbound_seen[tid]
         for tid, deg in list(self._last_pos.items()):
             if tid in ids_live:
                 continue
@@ -519,9 +544,12 @@ class IdentityBook:
             ident, s = newbind.get(tid, (None, None))
             old = self.bind.get(tid)
             lk = self.looks.get(tid)
+            if old is None and p["kind"] == "seen":
+                self._unbound_seen.setdefault(tid, t)
+            else:
+                self._unbound_seen.pop(tid, None)
             if ident is None:
-                if old is None and (lk.free if lk else 0) >= self.min_new and p["kind"] == "seen" \
-                        and self._consistent(lk):
+                if old is None and p["kind"] == "seen" and self._ready_new(t, tid, lk):
                     ident = self._create(t, p, lk)
                 elif old is not None:
                     # lost its identity (another track took it, or it doesn't look like them
@@ -583,6 +611,8 @@ class IdentityBook:
         keep = list(lk.buf)[-3:]
         lk.buf.clear()
         lk.buf.extend(keep)
+        # its older looks were someone else: not "same person" for Calib
+        lk.hist = collections.deque([h for h in lk.hist if h[0] >= keep[0][0]], maxlen=lk.hist.maxlen)
         lk.ver += 1
         lk._V = None
         lk.free = 0
@@ -666,6 +696,24 @@ class IdentityBook:
                 self._remove(ident, drop)
                 self.events.append((t, f"{ident.label}: {len(drop)} stray crops taken out"))
 
+    def _ready_new(self, t, tid, lk):
+        """May unbound track tid (seen now, matching nobody known) become a new identity?
+        With min_new consistent crops, yes. Without them, once the camera has seen it for
+        new_blind_s: someone the camera keeps seeing at the picture's edge or behind another
+        person never gives a crop good enough to learn from, and would otherwise stay
+        nameless however long they sit there (seen on the deck, 2026-12-06). It starts by
+        place, learns its look from its first good crops, and a duplicate of someone known
+        is merged once both look alike (_merge). Crops that don't agree with each other (a
+        track that slid between people) hold it 3x as long."""
+        free = lk.free if lk else 0
+        if free >= self.min_new and self._consistent(lk):
+            return True
+        since = self._unbound_seen.get(tid)
+        if since is None or self.new_blind_s is None:
+            return False
+        waited = t - since
+        return waited >= (self.new_blind_s if free < self.min_new else 3 * self.new_blind_s)
+
     def _consistent(self, lk):
         """The track's newest min_new vectors look like one person (not a track that slid
         from one person to another): mean pairwise similarity at least learn_sim."""
@@ -681,7 +729,10 @@ class IdentityBook:
         self.next_pid += 1
         ident.deg, ident.t_deg, ident.how = p["deg"], t, "new"
         self.ids[ident.pid] = ident
-        self.events.append((t, f"new person {ident.label} at {p['deg']:.0f} deg"))
+        self._unbound_seen.pop(p["id"], None)
+        blind = (lk.free if lk else 0) < max(1, self.min_new)
+        self.events.append((t, f"new person {ident.label} at {p['deg']:.0f} deg"
+                            + (" (no clear look yet)" if blind else "")))
         return ident
 
     def gallery_sim(self, a, b):
@@ -810,7 +861,8 @@ def selftest():
 
     rng = np.random.default_rng(3)
     emb = A.ColorEmbedder()
-    looks = {"red": A.Look(rng, shirt=0), "blue": A.Look(rng, shirt=1), "white": A.Look(rng, shirt=2)}
+    looks = {"red": A.Look(rng, shirt=0), "blue": A.Look(rng, shirt=1), "white": A.Look(rng, shirt=2),
+             "green": A.Look(rng, shirt=4)}
 
     def vec(name, deg):
         lt, gain = A.lighting(rng, deg, deg)
@@ -855,6 +907,26 @@ def selftest():
                           {"id": 11, "deg": 200, "kind": "seen", "sigma": 2}])
         t += 0.2
     check("a new person gets a new identity", b.get(11) not in (None, red, blue) and len(bk.ids) == 3)
+    # someone at the picture's edge: seen all along, never a crop good enough to learn from
+    n0 = len(bk.ids)
+    got = None
+    for k in range(15):
+        b = bk.update(t, [{"id": 7, "deg": 300, "kind": "seen", "sigma": 2, "seen_age": 0.0},
+                          {"id": 11, "deg": 200, "kind": "seen", "sigma": 2, "seen_age": 0.0},
+                          {"id": 12, "deg": 140, "kind": "seen", "sigma": 2, "seen_age": 0.0}])
+        if got is None and b.get(12) is not None:
+            got = round(k * 0.2, 1)
+        t += 0.2
+    check(f"someone seen without a usable crop gets an identity after {bk.new_blind_s} s (after {got} s)",
+          got is not None and bk.new_blind_s - 0.01 <= got <= bk.new_blind_s + 0.4
+          and b.get(12) not in (red, blue, b.get(11)) and len(bk.ids) == n0 + 1)
+    for _ in range(4):                    # their first good crops teach it their look
+        bk.observe(t, 12, vec("green", 140))
+        b = bk.update(t, [{"id": 7, "deg": 300, "kind": "seen", "sigma": 2},
+                          {"id": 11, "deg": 200, "kind": "seen", "sigma": 2},
+                          {"id": 12, "deg": 140, "kind": "seen", "sigma": 2}])
+        t += 0.2
+    check(f"it learns its look from the first good crops ({bk.ids[b[12]].n} learned)", bk.ids[b[12]].n >= 3)
     # a duplicate identity of red, made early by mistake, gets merged
     bk2 = IdentityBook()
     t = 0.0

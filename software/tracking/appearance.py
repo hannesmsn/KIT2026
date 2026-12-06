@@ -67,11 +67,21 @@ def _cover(a, b):
 
 
 def quality(dets, frame_size, img_hw, deck_rate=0.0, min_h=56, min_conf=0.45, max_cover=0.15,
-            max_rate=60.0, edge=0.02):
+            max_rate=60.0, edge=0.02, cut_h=2.0, cut_aspect=1.3, cut_max_aspect=3.5, cut_q=0.6):
     """For each detection (dicts with "box", "conf", "name"): 0..1, how good it is for learning
-    what this person looks like (0 = don't use it). Small boxes, boxes cut off at the edge,
-    boxes another person overlaps, low confidence and a fast-turning deck (smeared picture)
-    give 0; above that, bigger and sharper is better."""
+    what this person looks like (0 = don't use it). Small boxes, boxes another person overlaps,
+    low confidence and a fast-turning deck (smeared picture) give 0; above that, bigger and
+    sharper is better.
+
+    Boxes cut off at the picture's left or right edge: people seated close to the deck are
+    nearly always cut there (seen on the deck 2026-12-06: both people at the table cut, so
+    none of their crops counted and their names came from place alone). Such a box counts,
+    at cut_q of the score, if most of the person is still in the picture: the head inside
+    (not cut at the top too), not cut on both sides, at least cut_h * min_h tall and at least
+    cut_aspect times as tall as wide. An arm reaching in from the side (a box about as wide
+    as tall, often cut at the top) stays out, and so does a sliver of someone mostly outside
+    the picture (taller than cut_max_aspect times its width; a seated person's whole box is
+    about 1.6)."""
     persons = [d for d in dets if d.get("name", "person") == "person"]
     out = []
     for d in dets:
@@ -80,14 +90,20 @@ def quality(dets, frame_size, img_hw, deck_rate=0.0, min_h=56, min_conf=0.45, ma
             continue
         x1, y1, x2, y2 = d["box"]
         r = letterbox_rect(d["box"], frame_size, img_hw)
-        h = r[3] - r[1]
+        h, w = r[3] - r[1], r[2] - r[0]
         cov = max((_cover(d["box"], o["box"]) for o in persons if o is not d), default=0.0)
-        if (h < min_h or (r[2] - r[0]) < min_h / 4 or (d.get("conf") or 1.0) < min_conf
-                or x1 < edge or x2 > 1 - edge or cov > max_cover or abs(deck_rate) > max_rate):
+        cut_l, cut_r = x1 < edge, x2 > 1 - edge
+        cut = cut_l or cut_r
+        if (h < min_h or w < min_h / 4 or (d.get("conf") or 1.0) < min_conf
+                or cov > max_cover or abs(deck_rate) > max_rate
+                or (cut and (cut_l and cut_r or y1 < edge or h < cut_h * min_h
+                             or h < cut_aspect * w or h > cut_max_aspect * w))):
             out.append(0.0)
             continue
         q = min(1.0, h / (3 * min_h)) * (1.0 - cov / max_cover * 0.5)
         q *= 1.0 - 0.5 * abs(deck_rate) / max_rate
+        if cut:
+            q *= cut_q
         out.append(round(q, 3))
     return out
 
@@ -120,7 +136,14 @@ class ColorEmbedder:
     bg_sub: the colours just left and right of the box (same rows) are the background behind
     the person; the share of each band's histogram that looks like them is taken out. So a
     wall or the table behind two people doesn't make them look alike, and the same person in
-    front of another wall still looks like themself."""
+    front of another wall still looks like themself.
+
+    cut_hw: a box cut off at the picture's left or right edge (within edge of it) is narrower
+    than the person, so bands measured from its width would be too short and off-centre. The
+    bands are then laid out on the box the whole person would have: cut_hw is a seated
+    person's box height over width as the deck sees them (1.57 for both people at the table,
+    2026-12-06), capped at twice the visible width, continuing past the edge; the part of each
+    band outside the picture is left out. None: as uncut."""
 
     # layout "fraction": (name, top, bottom, left, right, weight)
     PARTS = (("head", 0.00, 0.16, 0.30, 0.70, 0.6),
@@ -132,7 +155,8 @@ class ColorEmbedder:
 
     def __init__(self, hue_bins=16, sat_split=0.55, grey_bins=5, min_sat=0.22, min_val=0.18,
                  max_px=48 * 24, grey=110.0, layout="width", bg_sub=True, strip=0.3,
-                 bg_max=0.6):
+                 bg_max=0.6, cut_hw=1.6, edge=0.02):
+        self.cut_hw, self.edge = cut_hw, edge
         self.grey = grey                # the picture's mean after white balance (0..255)
         self.hue_bins, self.sat_split, self.grey_bins = hue_bins, sat_split, grey_bins
         self.min_sat, self.min_val = min_sat, min_val
@@ -216,16 +240,26 @@ class ColorEmbedder:
         wx1, wx2 = max(cx1, x1 - sw), min(cx2, x2 + sw)
         wide = img[y1:y2, wx1:wx2]
         ml, mr = x1 - wx1, wx2 - x2
+        e = self.edge * (cx2 - cx1)
+        cut_l, cut_r = x1 <= cx1 + e, x2 >= cx2 - e
         if flipped:                     # picture upside down: head at the bottom of the box
             wide = wide[::-1, ::-1]
             ml, mr = mr, ml
+            cut_l, cut_r = cut_r, cut_l
         crop = wide[:, ml:ml + w]
         h = crop.shape[0]
         sides = [s for s in (wide[:, :ml], wide[:, ml + w:]) if s.shape[1] >= 2]
+        # the whole person's box, in crop columns: [-off, wv - off) (= [0, w) when not cut)
+        wv, off = w, 0
+        if self.cut_hw and cut_l != cut_r:
+            wv = int(round(max(w, min(2 * w, h / self.cut_hw))))
+            off = wv - w if cut_l else 0
         parts = []
-        for r0, r1, left, right, wt in self._bands(h, w):
-            c0, c1 = int(left * w), max(int(left * w) + 1, int(right * w))
-            if r1 - r0 < 2:
+        for r0, r1, left, right, wt in self._bands(h, wv):
+            v0 = int(left * wv) - off
+            v1 = max(int(left * wv) + 1, int(right * wv)) - off
+            c0, c1 = max(0, v0), min(w, v1)
+            if r1 - r0 < 2 or c1 - c0 < 2:
                 parts.append(np.zeros(self.part_dim, np.float32))
                 continue
             p = crop[r0:r1, c0:c1]
@@ -235,7 +269,7 @@ class ColorEmbedder:
                 parts.append(np.zeros(self.part_dim, np.float32))
                 continue
             # where in the band each pixel is across: 0 at the middle, 1 at its sides
-            ub = (np.arange(0, p.shape[1], step) + 0.5) / p.shape[1]
+            ub = (c0 + np.arange(0, p.shape[1], step) + 0.5 - v0) / (v1 - v0)
             edge = np.broadcast_to(np.abs(2 * ub - 1), (len(range(0, p.shape[0], step)), len(ub))).ravel()
             wts = 1.0 - 0.75 * edge ** 2        # the middle of the body counts most
             bins = self._bins(px)
@@ -280,31 +314,48 @@ class _ReidBase:
 
     MEAN = np.array([0.485, 0.456, 0.406], np.float32)
     STD = np.array([0.229, 0.224, 0.225], np.float32)
+    # (x / 255 - MEAN) / STD as one multiply and one subtract, per channel of (3, H, W)
+    _SCALE = (1.0 / (255.0 * STD))[:, None, None]
+    _SHIFT = (MEAN / STD)[:, None, None]
     # cosine similarities of OSNet-like features: same person, different people (a start
-    # for identity.Calib, which measures them in the room)
-    PRIOR = {"pos": 0.75, "neg": 0.35}
+    # for identity.Calib, which measures them in the room). OSNet's features come after a
+    # ReLU, so even strangers score well above 0: OSNet-AIN x1.0 on the self-test's rendered
+    # people gave 0.83 same, 0.55 different.
+    PRIOR = {"pos": 0.8, "neg": 0.5}
     hw = (256, 128)
 
+    @staticmethod
+    def _taps(n_out, n_in):
+        """Bilinear sample positions: first index, second index, weight of the second."""
+        s = np.clip((np.arange(n_out) + 0.5) * n_in / n_out - 0.5, 0, n_in - 1)
+        i0 = np.floor(s).astype(np.intp)
+        return i0, np.minimum(i0 + 1, n_in - 1), (s - i0).astype(np.float32)
+
     def _resize(self, crop):
-        """Bilinear resize to the network's input with numpy (no OpenCV on the Jetson)."""
+        """Bilinear resize to the network's input with numpy (no OpenCV on the Jetson): rows
+        first, then columns, so each step only touches what it needs."""
         H, W = self.hw
         h, w = crop.shape[:2]
-        ys = np.clip((np.arange(H) + 0.5) * h / H - 0.5, 0, h - 1)
-        xs = np.clip((np.arange(W) + 0.5) * w / W - 0.5, 0, w - 1)
-        y0, x0 = np.floor(ys).astype(int), np.floor(xs).astype(int)
-        y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
-        fy, fx = (ys - y0)[:, None, None], (xs - x0)[None, :, None]
-        c = crop.astype(np.float32)
-        top = c[y0][:, x0] * (1 - fx) + c[y0][:, x1] * fx
-        bot = c[y1][:, x0] * (1 - fx) + c[y1][:, x1] * fx
-        return top * (1 - fy) + bot * fy
+        y0, y1, fy = self._taps(H, h)
+        x0, x1, fx = self._taps(W, w)
+        rows = crop[y0].astype(np.float32)
+        rows += (crop[y1].astype(np.float32) - rows) * fy[:, None, None]
+        out = rows[:, x0]
+        out += (rows[:, x1] - out) * fx[None, :, None]
+        return out
 
-    def _prep(self, img, rect, flipped):
+    def _prep(self, img, rect, flipped, out=None):
+        """One crop as (3, H, W), ImageNet-normalised; written into out if given."""
         x1, y1, x2, y2 = rect
         crop = img[y1:y2, x1:x2]
         if flipped:
             crop = crop[::-1, ::-1]
-        return ((self._resize(crop) / 255.0 - self.MEAN) / self.STD).transpose(2, 0, 1)
+        x = self._resize(crop).transpose(2, 0, 1)
+        if out is None:
+            out = np.empty(x.shape, np.float32)
+        np.multiply(x, self._SCALE, out=out)
+        out -= self._SHIFT
+        return out
 
     @staticmethod
     def _unit(v):
@@ -337,7 +388,7 @@ class OrtReidEmbedder(_ReidBase):
             chunk = idx[k:k + self.batch]
             x = np.zeros((self.batch, 3) + self.hw, np.float32)
             for b, i in enumerate(chunk):
-                x[b] = self._prep(img, rects[i], flipped)
+                self._prep(img, rects[i], flipped, out=x[b])
             if not isinstance(self.sess.get_inputs()[0].shape[0], int):
                 x = x[:len(chunk)]
             y = self.sess.run(None, {self.inp: x})[0]
@@ -422,13 +473,19 @@ class TrtReidEmbedder(_ReidBase):
         idx = [i for i, r in enumerate(rects) if r[2] - r[0] >= 8 and r[3] - r[1] >= 16]
         for k in range(0, len(idx), self.batch):
             chunk = idx[k:k + self.batch]
-            self.h_in[...] = 0
+            # a dynamic engine runs just the crops there are; a static one is padded with zeros
+            n = len(chunk) if self.dynamic else self.batch
+            if self.dynamic:
+                self.context.set_input_shape(self.inp, (n, 3) + self.hw)
+            else:
+                self.h_in[len(chunk):] = 0
             for b, i in enumerate(chunk):
-                self.h_in[b] = self._prep(img, rects[i], flipped)
-            self.cuda.copy(self.d_in, self.h_in.ctypes.data, self.h_in.nbytes, self.cuda.H2D, self.stream)
+                self._prep(img, rects[i], flipped, out=self.h_in[b])
+            n_in, n_out = self.h_in[:n].nbytes, self.h_out[:n].nbytes
+            self.cuda.copy(self.d_in, self.h_in.ctypes.data, n_in, self.cuda.H2D, self.stream)
             if not self.context.execute_async_v3(self.stream):
                 raise RuntimeError("TensorRT execution failed")
-            self.cuda.copy(self.h_out.ctypes.data, self.d_out, self.h_out.nbytes, self.cuda.D2H, self.stream)
+            self.cuda.copy(self.h_out.ctypes.data, self.d_out, n_out, self.cuda.D2H, self.stream)
             self.cuda.sync(self.stream)
             for b, i in enumerate(chunk):
                 out[i] = self._unit(self.h_out[b])
@@ -690,6 +747,42 @@ def selftest():
     q = quality(dets, (1640, 1232), (640, 640))
     check("quality: overlapping and cut-off boxes are not used", q[0] == 0 and q[1] == 0 and q[2] > 0 and q[3] == 0)
     check("quality: nothing while the deck turns fast", max(quality(dets, (1640, 1232), (640, 640), 90.0)) == 0)
+    # boxes from the deck, 2026-12-06: two people seated at the table, each cut at one edge
+    # (they count, less), an arm reaching in from the right (as wide as tall), the same arm
+    # higher up and cut at the top, and a sliver of someone at the edge
+    seated = quality([{"name": "person", "conf": 0.95, "box": [0.0008, 0.214, 0.373, 0.9883]}],
+                     (1640, 1232), (640, 640))[0]
+    seated_r = quality([{"name": "person", "conf": 0.95, "box": [0.6426, 0.2083, 0.9995, 0.9539]}],
+                       (1640, 1232), (640, 640))[0]
+    whole = quality([{"name": "person", "conf": 0.95, "box": [0.3, 0.214, 0.67, 0.9883]}],
+                    (1640, 1232), (640, 640))[0]
+    junk = quality([{"name": "person", "conf": 0.81, "box": [0.8068, 0.6134, 0.9996, 0.8669]},
+                    {"name": "person", "conf": 0.92, "box": [0.6172, 0.0052, 0.9994, 0.702]}],
+                   (1640, 1232), (640, 640)) + \
+        quality([{"name": "person", "conf": 0.9, "box": [0.0, 0.2, 0.1, 0.9]}], (1640, 1232), (640, 640))
+    check(f"quality: seated people cut at the edge count, less ({seated:.2f}, {seated_r:.2f} vs {whole:.2f} uncut);"
+          f" arms and slivers don't", 0 < seated < whole and 0 < seated_r < whole and max(junk) == 0)
+
+    # the colour bands of a box cut at the edge are laid out on the whole person: the same
+    # person cut at the right edge still looks like themself
+    rng2 = np.random.default_rng(11)
+    lk2 = Look(rng2, shirt=1)
+    emb2 = ColorEmbedder()
+    pic = np.full((640, 640, 3), 120, np.uint8)
+    pw, ph = 160, 256
+    person = lk2.render(ph, pw, rng2, sway=False)
+    pic[180:180 + ph, 300:300 + pw] = person
+    v_whole = emb2.embed(pic, [(300, 180, 300 + pw, 180 + ph)])[0]
+    cutpic = pic.copy()
+    cutpic[:, 300 + int(0.7 * pw):] = 0      # the picture ends 70 % into the person
+    plain = ColorEmbedder(cut_hw=None)
+    rect = (300, 180, 300 + int(0.7 * pw), 180 + ph)
+    content = (0, 0, 300 + int(0.7 * pw), 640)
+    v_cut = emb2.embed_one(cutpic, rect, emb2._balance(pic, None), content=content)
+    v_plain = plain.embed_one(cutpic, rect, plain._balance(pic, None), content=content)
+    s_cut, s_plain = float(v_whole @ v_cut), float(v_whole @ v_plain)
+    check(f"a person cut at the edge looks like themself ({s_cut:.2f}; bands from the visible width: {s_plain:.2f})",
+          s_cut >= s_plain - 0.02 and s_cut > 0.8)
     print("all ok" if ok else "FAILED")
     return ok
 
