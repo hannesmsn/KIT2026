@@ -2240,7 +2240,7 @@ def main() -> None:
     ap.add_argument("--deck-angle-port", type=int, default=5902,
                     help="udp port for the deck's turn from software/servo/follow_speaker.py, so "
                          "the heatmap turns with the deck (0 = off)")
-    ap.add_argument("--speech-filter", choices=("on", "off"), default="on",
+    ap.add_argument("--speech-filter", choices=("on", "off"), default="off",
                     help="start with the speech direction filter on or off (the page switches it); "
                          "needs doa_live --speech-filter 5901")
     ap.add_argument("--speech-filter-port", type=int, default=5901)

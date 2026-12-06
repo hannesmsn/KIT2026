@@ -137,7 +137,7 @@ CI runs the self-tests and the room simulation on every push ([`.github/workflow
 | Mics → direction → sound map on the camera page | Live on the deck |
 | Camera stream, YOLO26s, camera page | Live on the deck |
 | Turning to the speaker, voice commands, meeting minutes | Live on the deck (as in the video) |
-| Whisper transcription, steered toward the speaker | Live on the deck |
+| Whisper transcription, one stream per person | Live on the deck |
 | Names and who said what, one Whisper stream per person | On the deck. Identities by appearance (colour + OSNet-AIN re-ID) are tuned in simulation (85–92 % of people named right, 88–90 % of sentences to the right person in seated groups); how much the re-ID network adds on real people is not measured yet |
 | Two people talking at once | Partly: each moment of audio goes to the stream of the person it came from; separating overlapping voices (MVDR) is bench only |
 | Distance and 3D position of sounds | Test stage, not used live ([`tools/`](tools/)) |
