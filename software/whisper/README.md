@@ -195,7 +195,9 @@ The live filter now does `filter_pair` whenever the sound map shows a second sou
 
 **Done (2026-12-05):** the sound map shows two sources 20–40° apart as two spots much more often: 48–80% of the time against 16–45% in simulation, and never a false second spot with one source (`tools/multi_source_bench.py`, see `software/comms/README.md`). `/sound` lists the separate sources. That is the trigger for the second stream below.
 
-### Live: one transcript per talker (2026-12-05)
+### Live: one transcript per talker (2026-12-05, now off)
+
+> **Off since 2026-12-06:** there is no second-talker detection or second stream; Whisper gets one stream, the speaking person, and the filter no longer weighs it against another nearby source. The settings for it ("Second talker's own transcript", "Two talkers: MVDR", "Filter frame length") are gone from the camera page. To bring it back: `two_talkers` and `pair_deg` in `SoundOverlay`, `--speech2-to 127.0.0.1:5703` in `kit2026-doa.service`, `--input tcp:5703@48000 --pair tcp:5701,tcp:5703` in `kit2026-transcriber.service`.
 
 When the sound map shows a second person talking next to the speaking one, a second stream goes to Whisper, and each person gets their own transcript.
 
@@ -216,7 +218,7 @@ camera receiver ──"deg", "second"──► doa_live ──tcp:5701 (first ta
    - `/stats.json` counts them under `crosstalk`; the raw events list each cut (`"kind": "crosstalk"`).
 5. **Page:** results carry `source` (`tcp:5701` or `tcp:5703`) and `deg`. The camera receiver adds `deg_now` (turned with the deck since), and the page puts each text on the person box at that bearing. A revised final replaces its bubble and transcript line, and a retracted one removes them (`software/comms/README.md`, speech bubbles).
 
-Switch it with the camera page setting "Second talker's own transcript" (`two_talkers`; 0 = one stream as before, frees the GPU). It needs the direction filter on.
+It was switched with the camera page setting "Second talker's own transcript" (`two_talkers`), now removed; see the note above.
 
 **Bench** (`two_talker_bench.py`): runs this whole chain in simulated time on two-talker mixes: the map, `talkers()`, both filters, two transcribers and `PairJudge`, against whisper-server. It compares the result with one stream (the system before). Score: the share of each talker's words that end up in a transcript tagged with their bearing, i.e. on their person.
 - `--tts DIR`: two synthetic voices (Windows' Zira and Hedda reading `record_prompts.py`'s sentences) placed in `tools/sim_room.py`'s room at known bearings. The first talker is in the picture; the second starts 0.3–1.5 s later, at equal level. Exact references.
@@ -284,9 +286,10 @@ Results (2026-12-05, whisper large-v3-turbo; the Jetson's VAD settings, 7 dB, 50
 - **MVDR doesn't beat the mask.** At the same settings they are within 0.2 dB. Even the oracle MVDR gets only about +5 dB: in a reverberant room, three mics can't null one talker much deeper.
 - **The mask is the bottleneck.** With the ideal mask driving it, the same MVDR estimator gives +3 dB on its own and +7.8 dB with the mask afterwards (steady synthetic voices). With the phase mask it gives +0.5 dB on its own.
 - **Without a mask it fails.** MPDR steered from the bearing cancels the target (−0.9 to −2.7 dB). A null steered at the other bearing (LCMV) gains about 0 dB, because the room's reflections arrive from everywhere else.
-- **Longer frames help most.** 4096 samples (85 ms) instead of 1024 (21 ms) add 1–3 dB. With finer frequency resolution, more bins hold only one voice, and the narrowband model fits the room's reflections better. The cost is 64 ms more delay, which Whisper doesn't notice, and about twice the CPU (6% of a laptop core per stream; 8% with MVDR).
+- **Longer frames help most.** 4096 samples (85 ms) instead of 1024 (21 ms) add 1–3 dB. With finer frequency resolution, more bins hold only one voice, and the narrowband model fits the room's reflections better. The cost is 64 ms more delay, which Whisper doesn't notice. On the Jetson the filter takes 16–20% of a core per stream with the mask and 19–26% with MVDR, at either frame length. MVDR first took 67%, until its batched `np.linalg.solve` on 3×3 matrices was replaced by a closed-form inverse.
 - **Not yet known: what Whisper makes of it.** MVDR's output is linear and has no masking artifacts, so it may still transcribe better at equal SI-SDR.
-- **Next:** check both switches with Whisper on the Jetson, then set them in `kit2026-doa.service`:
+- **Switches:** `doa_live --speech-pair-base mvdr` and `--speech-filter-nfft 4096` (default mask, 1024). The camera page settings for them were removed on 2026-12-06 with two-talker mode; `doa_live` still takes `pair_mvdr` and `filter_nfft` over the filter link if they are sent.
+- **Next:** compare the switches with Whisper end to end:
   ```
   python software/whisper/two_talker_bench.py --tts DIR                          # as live
   python software/whisper/two_talker_bench.py --tts DIR --nfft 4096

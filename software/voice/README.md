@@ -1,5 +1,7 @@
 # Voice commands: `voice_commands.py`
 
+> **Don't use the voice commands.** Don't run `deploy.sh` here, and don't install or start `kit2026-voice` on the Jetson.
+
 Say the wake word, then a command: **"Keksimperium, start meeting"** or **"Cookie Empire, turn left 45"**. Runs on the Jetson next to the camera receiver (`software/comms`) and the transcriber (`software/whisper`), and switches what the camera page switches.
 
 ## Commands

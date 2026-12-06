@@ -685,14 +685,32 @@ class PairMvdr:
             x = X[k].T                                                  # (B, 3)
             xx = x[:, :, None] * x.conj()[:, None, :]                   # (B, 3, 3)
             wts = np.stack([np.ones_like(m[k]), m[k] > self.hi, m[k] < self.lo]).astype(np.float32)
-            self.S = a * self.S + wts[:, :, None, None] * xx[None]
+            self.S *= a
+            self.S += wts[:, :, None, None] * xx[None]
             self.N = a * self.N + wts
-            phi = self.S / np.maximum(self.N, 1e-6)[:, :, None, None]
-            p_all = np.trace(phi[0], axis1=1, axis2=2).real / 3            # (B,) mean mic power
-            load = self.load * p_all + 1e-6 * p_all.mean() + 1e-20
-            num = np.linalg.solve(phi[2] + load[:, None, None] * self.eye, phi[1])
-            w = num[:, :, ref] / (np.trace(num, axis1=1, axis2=2)[:, None] + 1e-20)
-            y = np.einsum("bm,bm->b", w.conj(), x)
+            inv_n = 1 / np.maximum(self.N, 1e-6)
+            p_all = (self.S[0, :, 0, 0] + self.S[0, :, 1, 1] + self.S[0, :, 2, 2]).real * inv_n[0] / 3
+            load = self.load * p_all + 1e-6 * p_all.mean() + 1e-20      # (B,) x mean mic power
+            pt = self.S[1] * inv_n[1][:, None, None]
+            A = self.S[2] * inv_n[2][:, None, None] + load[:, None, None] * self.eye
+            # A^-1 in closed form (adjugate / determinant): batched np.linalg.solve on 3 x 3
+            # matrices calls LAPACK once per bin, 4x the CPU of everything else on the Jetson
+            c00 = A[:, 1, 1] * A[:, 2, 2] - A[:, 1, 2] * A[:, 2, 1]
+            c01 = A[:, 0, 2] * A[:, 2, 1] - A[:, 0, 1] * A[:, 2, 2]
+            c02 = A[:, 0, 1] * A[:, 1, 2] - A[:, 0, 2] * A[:, 1, 1]
+            c10 = A[:, 1, 2] * A[:, 2, 0] - A[:, 1, 0] * A[:, 2, 2]
+            c11 = A[:, 0, 0] * A[:, 2, 2] - A[:, 0, 2] * A[:, 2, 0]
+            c12 = A[:, 0, 2] * A[:, 1, 0] - A[:, 0, 0] * A[:, 1, 2]
+            c20 = A[:, 1, 0] * A[:, 2, 1] - A[:, 1, 1] * A[:, 2, 0]
+            c21 = A[:, 0, 1] * A[:, 2, 0] - A[:, 0, 0] * A[:, 2, 1]
+            c22 = A[:, 0, 0] * A[:, 1, 1] - A[:, 0, 1] * A[:, 1, 0]
+            adj = np.stack([np.stack([c00, c01, c02], 1), np.stack([c10, c11, c12], 1),
+                            np.stack([c20, c21, c22], 1)], 1)           # (B, 3, 3), A^-1 * det
+            # w = A^-1 pt u_ref / trace(A^-1 pt): the determinant cancels
+            num = (adj * pt[:, None, :, ref]).sum(2)                    # (B, 3)
+            tr = (adj * pt.transpose(0, 2, 1)).sum((1, 2))
+            w = num / (tr[:, None] + 1e-30)
+            y = (w.conj() * x).sum(1)
             beta = np.clip(self.N[1] / self.n_min, 0, 1)
             beta[self.bypass] = 0
             out[k] = beta * y + (1 - beta) * x[:, ref]
@@ -754,7 +772,9 @@ class SpatialFilter:
         self.floor = 10 ** (floor_db / 20)
         self.tol = tol
         self.pair_sharp = pair_sharp
-        self.mvdr = PairMvdr(f[self.kb], self.H / fs, **(mvdr_kw or {})) if pair_base == "mvdr" else None
+        self.fs, self.freqs = fs, f[self.kb]
+        self.mvdr, self.mvdr_at = None, None
+        self.set_pair_base(pair_base, mvdr_kw)
         self.mvdr_move = mvdr_move
         self.reset()
         self.last_mask = None
@@ -771,6 +791,15 @@ class SpatialFilter:
         steer = np.stack([np.exp(-1j * np.outer(tau[:, i] - tau[:, j], self.w))
                           for i, j in PAIRS])                                    # (P, D, B)
         return az, tau, np.ascontiguousarray(steer.transpose(2, 0, 1)).astype(np.complex64)
+
+    def set_pair_base(self, pair_base, mvdr_kw=None):
+        """"mask" or "mvdr" (see the class doc); can change between calls of process()."""
+        self.pair_base = pair_base
+        if pair_base == "mvdr" and self.mvdr is None:
+            self.mvdr = PairMvdr(self.freqs, self.H / self.fs, **(mvdr_kw or {}))
+        elif pair_base != "mvdr":
+            self.mvdr = None
+        self.mvdr_at = None
 
     def reset(self):
         self.inbuf = np.zeros((NCH, 0), np.float32)
@@ -875,7 +904,8 @@ class FilterControl(threading.Thread):
     SpatialFilter's two-talker mode. With slot=2 they give the second talker's stream
     (--speech2-to): "second" as the target, the first talker as the other.
     Optional fields set the speech path's values from the camera page's settings:
-    "tol" and "floor_db" (SpatialFilter), "switch_deg" (closest-mic hysteresis)."""
+    "tol" and "floor_db" (SpatialFilter), "switch_deg" (closest-mic hysteresis),
+    "pair_mvdr" (0/1: SpatialFilter pair_base) and "filter_nfft" (its frame length)."""
 
     def __init__(self, port):
         super().__init__(daemon=True)
@@ -916,7 +946,7 @@ class FilterControl(threading.Thread):
         m = self.msg
         if not m or time.monotonic() - self.t > 2.0:
             return {}
-        return {k: float(m[k]) for k in ("tol", "floor_db", "switch_deg")
+        return {k: float(m[k]) for k in ("tol", "floor_db", "switch_deg", "pair_mvdr", "filter_nfft")
                 if isinstance(m.get(k), (int, float))}
 
 
@@ -962,8 +992,9 @@ class SpeechSender(threading.Thread):
         self.switch_deg = 20.0       # hysteresis of the closest-mic choice
         self.control = control
         self.hit = None              # (time, bearing) of the last sound onset
-        self.filt = SpatialFilter(st.rate, st.adc_rate, args.radius, args.mics, ch=self.ch,
-                                  floor_db=args.speech_filter_floor, base=args.speech_filter_base,
+        self.filt_args = (st.rate, st.adc_rate, args.radius, args.mics)
+        self.filt_kw = dict(floor_db=args.speech_filter_floor, base=args.speech_filter_base)
+        self.filt = SpatialFilter(*self.filt_args, ch=self.ch, **self.filt_kw,
                                   nfft=getattr(args, "speech_filter_nfft", 1024),
                                   pair_base=getattr(args, "speech_pair_base", "mask"))
         self.floor_db = args.speech_filter_floor
@@ -1002,7 +1033,23 @@ class SpeechSender(threading.Thread):
         return self.ch
 
     def _apply(self, p):
-        """Values from the camera page's settings (FilterControl.params)."""
+        """Values from the camera page's settings (FilterControl.params). Returns True when
+        the filter was rebuilt (a new frame length): its output then starts at the block
+        given next, so the caller restarts its output count there."""
+        rebuilt = False
+        nfft = int(p.get("filter_nfft", self.filt.N))
+        if nfft != self.filt.N and nfft in (512, 1024, 2048, 4096, 8192):
+            tol = self.filt.tol
+            self.filt = SpatialFilter(*self.filt_args, ch=self.ch, **self.filt_kw, nfft=nfft,
+                                      pair_base=self.filt.pair_base)
+            self.filt.tol = tol
+            rebuilt = True
+            print(f"{self.name_}: direction filter frame length {nfft}", flush=True)
+        if "pair_mvdr" in p:
+            pb = "mvdr" if p["pair_mvdr"] >= 0.5 else "mask"
+            if pb != self.filt.pair_base:
+                self.filt.set_pair_base(pb)
+                print(f"{self.name_}: two-talker filter {pb}", flush=True)
         if "tol" in p:
             self.filt.tol = min(max(p["tol"], 0.05), 5.0)
         if "floor_db" in p:
@@ -1012,6 +1059,7 @@ class SpeechSender(threading.Thread):
         two = self.control is not None and self.control.target(2) is not None
         self.filt.floor = 10 ** ((min(self.floor_db, self.pair_floor_db) if two else self.floor_db) / 20)
         self.filt.pair_sharp = self.pair_sharp if two else 4.0
+        return rebuilt
 
     def _stamp(self, frame):
         """Jetson monotonic_ns when ring frame `frame` was sampled, or 0 (unknown)."""
@@ -1094,10 +1142,10 @@ class SpeechSender(threading.Thread):
                         else:
                             if base is None:
                                 base, n_out = pos, 0
-                            pos = end
+                            start, pos = pos, end
                             x = x - (ADC_MAX + 1) / 2
-                            if self.control:
-                                self._apply(self.control.params())
+                            if self.control and self._apply(self.control.params()):
+                                base, n_out = start, 0     # new filter: its output starts at x
                             bearing = self._bearing(target)
                             self.ch = self._pick_mic(bearing)
                             if (target is not None) != self.active:

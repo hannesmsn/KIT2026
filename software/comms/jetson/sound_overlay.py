@@ -149,12 +149,13 @@ class SoundOverlay:
         # the speaking person (speaker_target): heat needed, sector margin and minimum
         self.hot, self.margin, self.min_half = 0.5, 10.0, 15.0
         self.min_cap = 5.0                # narrowest sector when another source is close
-        self.pair_deg = 90.0              # another source this close is the filter's "other"
+        self.pair_deg = 0.0               # another source this close is the filter's "other"; 0 = off
         self.other = None                 # its bearing (speaker_target), or None
         # a second talker, for its own speech stream and transcript (talkers())
-        self.two_talkers = 1.0            # 0 = off
+        self.two_talkers = 0.0            # 0 = off (no second-talker detection or stream)
         self.second_hold = 2.5            # s the second talker is kept without being on the ring
         self.first_hold = 4.0             # s the first keeps its bearing while the second is the loudest
+        self.first_hold_one = 1.5         # same with two_talkers off (one stream: hand it on sooner)
         self.second_sep = 15.0            # deg: closer to the first than this is the first's own sound
         self._slot1 = self._slot2 = None  # {"deg", "half", "t"}
         self._cands = collections.deque(maxlen=5)   # recent second-talker candidates (deg or None)
@@ -584,7 +585,8 @@ class SoundOverlay:
         srcs = sorted((abs((deg - centre + 180) % 360 - 180), deg) for deg, _ in self.sources())
         if srcs and srcs[0][0] <= half:
             srcs = srcs[1:]
-        self.other = next((round(deg, 1) for d, deg in srcs if d <= self.pair_deg), None)
+        self.other = (next((round(deg, 1) for d, deg in srcs if d <= self.pair_deg), None)
+                      if self.pair_deg > 0 else None)
         for d, _ in srcs:
             if d < half + 5.0:
                 half = min(half, max(self.min_cap, d / 2))
@@ -638,18 +640,28 @@ class SoundOverlay:
         Only when nothing was near its bearing for first_hold s and there is no second
         talker does it move to the hottest person. The second follows the ring source
         nearest its bearing and is dropped second_hold s after it was last there (a pause
-        between sentences: the hottest person then moves to the first stream, if free)."""
+        between sentences: the hottest person then moves to the first stream, if free).
+
+        With two_talkers off there is no second talker, but the first stream still keeps
+        its talker: its sentences carry that talker's bearing ("deg"), which puts their
+        bubble on them, instead of a mean of whoever was hottest while they spoke. It moves
+        to the hottest person after first_hold_one s with nothing near its bearing (shorter
+        than first_hold: nobody else has a stream meanwhile)."""
         now = time.monotonic() if now is None else now
         first = self.speaker_target(dets, now)
-        if first is None or not self.two_talkers:
+        if first is None:
             self._slot1 = self._slot2 = None
             self._cands.clear()
             return first, None
+        two = bool(self.two_talkers)
+        hold1 = self.first_hold if two else self.first_hold_one
         dist = lambda a, b: abs((a - b + 180) % 360 - 180)
         srcs = [deg for deg, _ in self.sources()]
         near = lambda deg, tol: min(((dist(s, deg), s) for s in srcs if dist(s, deg) <= tol),
                                     default=(None, None))[1]
-        s1, s2 = self._slot1, self._slot2
+        s1, s2 = self._slot1, (self._slot2 if two else None)
+        if not two:
+            self._cands.clear()
         if s1 is None or dist(first[0], s1["deg"]) <= 12.0:
             s1 = {"deg": first[0], "half": first[1], "t": now}
         else:                                                 # someone else is the hottest
@@ -657,7 +669,7 @@ class SoundOverlay:
             if m is not None:
                 s1["deg"] = (s1["deg"] + 0.5 * ((m - s1["deg"] + 180) % 360 - 180)) % 360
                 s1["t"] = now
-            if s2 is None and now - s1["t"] > self.first_hold:   # first talker gone
+            if s2 is None and now - s1["t"] > hold1:          # first talker gone
                 s1 = {"deg": first[0], "half": first[1], "t": now}
                 self._cands.clear()
         # second talker
@@ -680,7 +692,7 @@ class SoundOverlay:
                         best = (c, h, box)
             return best
 
-        if s2 is None:
+        if s2 is None and two:
             cand = next((d for d in srcs if dist(d, s1["deg"]) >= self.second_sep), None)
             if cand is not None and self._in_view(cand) and box_at(cand) is None:
                 cand = None                                   # in view, but nobody there
@@ -861,7 +873,8 @@ class SpeechFilterLink(threading.Thread):
     talker (SoundOverlay.talkers) or null, **params}. doa_live
     filters the audio it sends to Whisper while enabled and a bearing is given; otherwise
     Whisper gets the closest mic as it is. `enabled` is switched from the camera page
-    (/speech_filter); `params` (tol, floor_db, switch_deg) come from its settings."""
+    (/speech_filter); `params` (live_settings.SCHEMA's "filter" values: tol, floor_db,
+    switch_deg) come from its settings."""
 
     def __init__(self, overlay, dets_fn, port=5901, enabled=True):
         super().__init__(daemon=True)

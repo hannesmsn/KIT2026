@@ -107,13 +107,6 @@ SCHEMA = {
                 (2, 30, 1), 5.0,
                 "When another sound source is inside the sector (a second talker close by), "
                 "the sector is narrowed to half the way to it, but not below this."),
-    "two_talkers": ("overlay", "Speaking person", "Second talker's own transcript (1 = on)",
-                    "num", (0, 1, 1), 1,
-                    "1: when the map shows a second source next to the speaking person for "
-                    "about 0.6 s (on a person, if it is in the picture), a second stream, "
-                    "filtered toward them, goes to Whisper as well (tcp:5703), and the same "
-                    "words heard in both are kept only where they were louder. Needs the "
-                    "speech filter on. 0: one stream, as before; frees the GPU."),
     # ---- heatmap (overlay)
     "tau": ("overlay", "Heatmap", "Smoothing (s)", "num", (0.1, 3, 0.1), 0.6,
             "Time constant of the heatmap. Longer: steadier, slower."),

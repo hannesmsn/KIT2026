@@ -681,7 +681,7 @@ PAGE = r"""<!doctype html>
    <div class="rng"><label for="sndThr">Hide below</label><input type="range" id="sndThr" min="0" max="0.9" step="0.05" value="0.45"><output id="sndThrV"></output></div>
    <div class="rng"><label for="sndPal">Colours</label><select id="sndPal" class="keep"><option value="inferno">Inferno</option><option value="turbo">Turbo</option><option value="viridis">Viridis</option><option value="ice">Ice</option><option value="orange">Orange</option><option value="white">White</option></select></div>
    <div class="rng"><label for="sndGam">Contrast</label><input type="range" id="sndGam" class="keep" min="0.4" max="3" step="0.1" value="0.6"><output id="sndGamV"></output></div>
-   <div class="rng"><label for="sndGlow">Afterglow</label><input type="range" id="sndGlow" class="keep" min="0" max="3" step="0.1" value="0.3"><output id="sndGlowV"></output></div>
+   <div class="rng"><label for="sndGlow">Afterglow</label><input type="range" id="sndGlow" class="keep" min="0" max="3" step="0.1" value="0"><output id="sndGlowV"></output></div>
    <div class="rng"><label for="sndBlend">Blend</label><select id="sndBlend" class="keep"><option value="source-over">Normal</option><option value="screen">Screen</option><option value="lighter">Add</option><option value="multiply">Multiply</option></select></div>
    <div class="chips opts"><label><input type="checkbox" id="sndHeight" checked>Height</label>
     <label><input type="checkbox" id="sndSmooth" checked>Smooth</label>
