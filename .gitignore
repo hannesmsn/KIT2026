@@ -4,3 +4,6 @@ __pycache__/
 .DS_Store
 software/whisper/downloads/
 recordings/speech/
+
+# video takes (tools/record_take.py): people on camera, not for git
+recordings/takes/

@@ -6,7 +6,7 @@
 
 ## Try it out: version "Hannes test", for the Claude session connected to the device
 
-Two changes to test **directly on the real deck, in this order**. Don't run the simulations: they already passed on the laptop on 2026-12-05 (tracker self-test, `sim_people.py` bench below, `point_map_simtest.py`, `point_map.py --selftest`). Write what you find under each part: what worked, what didn't, numbers.
+Two changes to test **directly on the real deck, in this order**. Don't run the simulations: they already ran on the laptop on 2026-12-05/06. That covers the tracker self-test, the `sim_people.py` bench below, `point_map_simtest.py` and `point_map.py --selftest`, and this whole test plan, simulated: `sim_people.py --two` and `distance_device_sim.py`. The simulated sound peaks follow what the real sound chain gives on simulated audio (`tools/sound_model_check.py`). Each step below says what the simulation expects. Write what you find under each part: what worked, what didn't, numbers.
 
 ### Part 1: two-person tracking (this folder)
 
@@ -14,14 +14,26 @@ Two changes to test **directly on the real deck, in this order**. Don't run the 
    - each detection result: `tracker.camera(t, deck_angle, boxes_to_people(dets, overlay.cam, overlay._flipped()))`;
    - each ring: `tracker.sound(t, deck_angle, overlay.sources())`;
    - the deck angle is the second value of `overlay._deck_at(t_ns)`, from follow_speaker's feed; with the servo off, it is 0.
+   - **Timing matters most.** For a detection result, use the deck angle at the frame's **capture** time, not at the time the result arrives: the frame's `FrameInfo` carries it on the Jetson's clock (`local`, the one `capture_to_jetson_ms` is measured from). Decoding and YOLO take 100–200 ms.
+     In simulation, pairing a picture with the deck angle from just 50–100 ms later gives 5–7 ids per person instead of 1, because at 120°/s every box lands 6–12° off in the room. For safety, the tracker ignores camera results while the deck turns faster than 10°/s (`cam_turn_rate`). With that, 100–200 ms of lag still gives 1.1–1.2 ids per person.
 
    Log `tracker.people(t)` and `tracker.events`, or serve them as `/people`. Deploy with `software/comms/deploy.sh`.
-2. **Two people on the deck:**
+2. **Timing check, before the two-person tests:** one person sits in the picture; turn the deck back and forth (`follow_speaker.py --check` turns it 30° left).
+   - Their room bearing (`people()` "deg") should stay put. If it swings with the turn, the camera lags: lag ≈ swing ÷ turn speed.
+   - Under about 20 ms of lag, `PersonTracker(cam_turn_rate=1e9)` keeps using the camera while the deck turns. That tracks walking people better: in the walkers scene, 94 % in view instead of 80 %.
+3. **Two people on the deck:**
    - **a.** Both in the picture, taking turns talking. Does each keep one id, and is the speaker right?
+     *Simulation:* 1.00 ids per person, speaker right 99 % of the time.
    - **b.** Switch "Turn to the speaker" on and seat them about 90–150° apart, so the deck turns between them. When the camera comes back to someone, do they still have their id?
+     *Simulation:* 1.05 ids per person; speaker right 99 % overall and 93 % while they are outside the picture. The page's current tracker gives 9.9 ids per person.
    - **c.** One person sits behind the deck and talks. Do they show up as `heard`, and become `seen` with the same id once the deck turns to them?
+     *Simulation:* 1.20 ids per person; speaker right 94 % while behind.
    - **d.** A phone plays speech or music where nobody sits. Does it end up as `sound` and stop pulling the deck?
+     *Simulation:* marked `sound` in 10 of 10 runs, 3.4 s after it starts; the camera points at it 16 % of the time it plays.
+     This needs one rule the simulated deck has and `follow_speaker.py` doesn't yet: when what the deck turned to is marked `sound`, turn back to the last person who spoke.
    - **e.** The two people walk past each other in the picture. Do their ids swap?
+     *Simulation:* 1.00 ids per person at 2.0 and 2.7 m, 1.10 at 2.2 and 2.4 m.
+   - **What the simulation says matters, besides timing:** noisier sound bearings cost speaker accuracy, but gradually. At 6° of noise instead of 3°: 1.25–1.55 ids per person, speaker 91–93 %. At 10°: 1.6–1.85 ids, speaker 77–80 %. YOLO missing even 35 % of boxes hardly matters.
 
    For each test, note the id changes from `tracker.events`.
 
@@ -29,14 +41,24 @@ Two changes to test **directly on the real deck, in this order**. Don't run the 
 
 How these tools work is in the main README ("Distance map", "3D point map"). They read the Feather over USB, so plug it into the laptop, or stop the Pi's forwarder first: `ssh pi sudo systemctl stop kit2026-mic-forwarder`.
 
-1. **Calibrate:** `python3 tools/point_map.py --calibrate`. Snap your fingers 12 times, 30–50 cm straight above the middle of the deck. This writes `recordings/level_cal.json`.
-2. **Measured spots:** run `python3 tools/point_map.py --save` and snap or clap at taped spots:
-   - 0.5, 1, 1.5 and 2 m from the deck's centre;
-   - straight ahead of the camera and 90° to the side;
-   - at mic height and about 30 cm above.
+This part runs the other way round: no taped spots, no tape measure. The tool says where each sound is, and Hannes checks by eye whether that is right.
 
-   Compare bearing, elevation and distance with the tape measure. The free-field distance (`dist_map.py`'s method) is printed alongside, for comparison.
-3. Expectation from simulation: distance usable up to about 1–1.5 m, and worse with echoes at 2 m. Note how far it really works, and whether claps clip (clipped sounds get no distance).
+1. **Run it:** `python3 tools/point_map.py --save --record`. Each clap or snap prints bearing, elevation, distance and height: in the terminal and in the table next to the 3D map. `--record` keeps the audio, so the same claps can be run again later with `--replay`.
+2. **Clap around the deck** at different spots: near and far (roughly arm's length up to 2 m), ahead of the camera and to the side, at mic height and higher up. For each clap, Hannes says whether the shown distance, direction and height look right, or roughly how far off they are. Note both.
+3. **Calibration is optional.** It needs no measuring: `python3 tools/point_map.py --calibrate`, then snap 12 times 30–50 cm straight above the middle of the deck, within about 5 cm of the centre. Without it the map shows "NOT CALIBRATED", and the simulation expects much worse distances (see below). If you skip it, say so with the results.
+4. **What the simulation expects** (`tools/distance_device_sim.py`: 3 random decks with each mic's gain off by 1.5 dB standard deviation, in a room with echoes):
+   - **Calibration** recovers each mic's gain to within 0.15 dB, also when the mics are off by 3 dB. Without it, only 0–42 % of claps get a distance within 20 %. Snaps 10 cm off-centre drop the 2 m results from 80 % to 67 %, 20 cm off to 59 %.
+   - **Stand the deck on a table**, so a hard surface is 11.6 cm below the mics, which is what `point_map.py`'s level model assumes (`--table`). Then, calibrated, 80–98 % of claps are within 20 % at every distance up to 2 m. With only the floor 0.9 m below, it is 100 % at 0.5 m, 92 % at 1 m, 69 % at 1.5 m and 25 % at 2 m.
+   - Bearing within 1° and elevation within about 5°.
+
+   | distance | table 11.6 cm below, calibrated | table, not calibrated | floor 0.9 m below, calibrated |
+   |---|---|---|---|
+   | 0.5 m | 93 % | 42 % | 100 % |
+   | 1 m | 97 % | 16 % | 92 % |
+   | 1.5 m | 98 % | 9 % | 69 % |
+   | 2 m | 80 % | 0 % | 25 % |
+
+   Note up to what distance the shown values still look right, and whether claps clip (clipped sounds get no distance).
 
 Afterwards start the forwarder again: `ssh pi sudo systemctl start kit2026-mic-forwarder`.
 
@@ -54,13 +76,17 @@ The camera page (`camera_receiver.py`, `updateTracks`) follows boxes by how much
   - A new box becomes a person after 3 matches.
   - Someone unseen for more than 0.5 s is picked up again only through a newly confirmed track near where they were last seen. That keeps a single false box from moving them.
   - A box cut off at the picture's edge moves the position but not the rate.
+  - Two tracks the camera has each followed are merged only after 1 s on one box. Someone walking past behind another person is hidden for less than that.
 - **Leaving:** someone who should be in the picture, isn't hidden behind a nearer box, and isn't seen for 1.5 s has left.
   - Outside the picture, a person is kept for 60 s (8 s if they were walking when last seen).
   - Someone seen for less than about 0.8 s is not remembered once out of view.
-- **Sound peaks:** matched by bearing (18° gate). A matched person is *talking* for 0.8 s, and the voice updates the bearing of someone the camera doesn't see.
+- **Sound peaks:** matched by bearing (18° gate). Two peaks within 0.5 s make a person *talking* for 0.8 s; a single peak may be an echo. The median of their recent peaks updates the bearing of someone the camera doesn't see.
+  - The speaker is whoever has the strongest peaks over the last 0.5 s. The ring is smoothed, so a voice that just stopped fades and a new one grows.
   - Repeated sound where nobody is starts a *heard* person: someone talking behind the deck. When the camera turns there and sees someone, the heard person becomes them.
-  - If the camera sees nobody there, it becomes a *sound* (a radio) and is dropped 5 s after it goes quiet.
+  - If the camera sees nobody there, it becomes a *sound* (a radio). It is kept 60 s after it was last heard, so its next burst doesn't pull the deck again.
+  - Sound moves a person's position but never their rate: a single stray peak would otherwise set them drifting.
   - While the deck turns faster than 45°/s, sound counts as 3× less precise and starts nothing new.
+- **Camera while the deck turns:** ignored above 10°/s (`cam_turn_rate`), because any video lag misplaces every box (see "Timing matters most" above).
 - **Output:** `people(t)` gives id, room and deck bearing, uncertainty, and a kind: `seen`, `remembered`, `heard` or `sound`. It also says whether they are talking and in view. `speaker(t)` gives who is talking now.
 
 ```
@@ -69,6 +95,8 @@ python tools/sim_people.py                          # bench: 5 scenarios x 5 see
 python tools/sim_people.py --scenario behind --log  # what the tracker decided, when
 python tools/sim_people.py --scenario table --anim out.gif   # top view + picture
 python tools/sim_people.py --set memory_s=30        # try a parameter
+python tools/sim_people.py --two --seeds 10         # the device test plan's two-person tests, simulated
+python tools/distance_device_sim.py                 # the device test plan's distance test, simulated
 ```
 
 ## Simulation (`tools/sim_people.py`)
@@ -76,7 +104,13 @@ python tools/sim_people.py --set memory_s=30        # try a parameter
 The scene has people sitting or walking around the deck and a conversation, with turns and some overlap.
 - **Deck:** turns to the tracker's speaker like `follow_speaker.py`.
 - **Camera boxes:** projected through the deck camera's `CameraModel` (about 97° wide). Edges and occlusion make boxes miss, with jitter and false boxes.
-- **Sound peaks:** 3° noise plus a fixed 2° bias per person. Talkers within 20° merge into one peak. Peaks lag the voice by 0.2–0.5 s.
+- **Sound peaks** (`--sound chain`, the default) follow what `tools/sound_model_check.py` measured on the real sound chain (sim_room audio through doa_live and SoundOverlay):
+  - a peak shows up over the first 0.5 s of talking and fades over about 1 s after;
+  - the quieter of two simultaneous talkers is often missing;
+  - stray peaks: 0.06 per ring with someone talking, and a peak in 16 % of silent rings.
+
+  Talkers within 20° merge into one peak. The bearing noise is kept at 3° plus a fixed 2° per person, on purpose worse than the chain's 0.7° on simulated audio.
+- **Harsher sensors:** `--sound-sigma`, `--sound-bias`, `--miss` (YOLO) and `--video-lag` (picture older than the deck angle it is paired with).
 
 These are **measurement models**, not the audio chain or real YOLO. The numbers compare tracking methods on the same inputs. They are not what the deck will reach in a real room.
 
@@ -84,16 +118,18 @@ These are **measurement models**, not the audio chain or real YOLO. The numbers 
 
 | scenario | tracker | in view | out of view | false / frame | ids / person | speaker | speaker out of view |
 |---|---|---|---|---|---|---|---|
-| table (4 seated, taking turns) | room | 100 % | 86 % | 0.42 | 1.6 | 97 % | 92 % |
-| | picture | 100 % | 2 % | 1.09 | 9.4 | 80 % | 0 % |
-| crossing (2 walk across each other, deck still) | room | 98 % | – | 0.10 | 2.9 | 84 % | – |
-| | picture | 99 % | – | 0.37 | 5.7 | 80 % | – |
-| walkers (5 wandering) | room | 93 % | 47 % | 1.98 | 12.4 | 83 % | 63 % |
-| | picture | 96 % | 4 % | 2.13 | 27.2 | 58 % | 1 % |
-| behind (voice behind the deck, a radio) | room | 100 % | 97 % | 0.68 | 1.5 | 98 % | 93 % |
-| | picture | 100 % | 1 % | 0.87 | 9.1 | 79 % | 1 % |
-| party (6: sitting, walking, one enters, one leaves) | room | 94 % | 66 % | 1.19 | 5.9 | 88 % | 82 % |
-| | picture | 97 % | 3 % | 1.33 | 15.5 | 72 % | 0 % |
+| table (4 seated, taking turns) | room | 100 % | 97 % | 0.09 | 1.0 | 98 % | 89 % |
+| | picture | 100 % | 2 % | 1.08 | 9.7 | 82 % | 0 % |
+| crossing (2 walk across each other, 1 seated, deck still) | room | 99 % | – | 0.19 | 1.5 | 76 % | – |
+| | picture | 99 % | – | 0.39 | 5.9 | 80 % | – |
+| walkers (5 wandering) | room | 80 % | 51 % | 3.63 | 13.2 | 74 % | 65 % |
+| | picture | 97 % | 3 % | 2.01 | 27.2 | 63 % | 1 % |
+| behind (voice behind the deck, a radio) | room | 100 % | 99 % | 0.90 | 1.0 | 99 % | 98 % |
+| | picture | 100 % | 2 % | 0.84 | 9.4 | 81 % | 0 % |
+| party (6: sitting, walking, one enters, one leaves) | room | 89 % | 71 % | 2.01 | 4.8 | 79 % | 65 % |
+| | picture | 96 % | 4 % | 1.35 | 16.1 | 67 % | 1 % |
+
+With the default `cam_turn_rate=10`. With the camera used while turning (`--set cam_turn_rate=1e9`, right only once the timing is right), walkers reach 94 % in view, 2.1 false per frame and 10.6 ids per person, and the party 96 % in view and 4.4 ids per person.
 
 What the columns mean:
 - **in view / out of view:** people with a track within 15°.
@@ -102,13 +138,15 @@ What the columns mean:
 - **speaker:** one person talking for 1 s or more, and the system names them.
 
 What it shows:
-- Seated people keep their ids through the deck's turns: 1.5–1.6 ids per person instead of about 9.
+- Seated people keep their ids through the deck's turns: 1.0 ids per person instead of about 9.
 - The speaker is named even while they are outside the picture.
 
 Limits:
 - Walkers out of view can only be followed while they talk. Their remembered bearing goes stale, which shows as false tracks and new ids.
+- While the deck follows walkers it rarely stops, so with the safe default the camera is ignored a lot: 80 % in view against 97 % for the page's tracker.
+- A walker talking as they pass within about 15° of someone seated: sound can't tell the two apart (crossing: speaker 76 %, page 80 %).
 - Someone who leaves while the camera looks elsewhere stays as a remembered person until the camera looks back or memory runs out.
-- Two people crossing at a similar distance can swap ids. Box width is the only cue telling them apart; there is no appearance model.
+- Two people crossing can swap ids if one stays hidden behind the other for over a second (standing still behind them). Box width and motion are the only cues; there is no appearance model.
 
 ## To wire it in (not done)
 
@@ -153,9 +191,12 @@ On top of the tracker: each person gets one **identity** for the whole session (
   | `/people/state.json` | the same once |
   | `/people/conversation.json` | the transcript with names |
   | `POST /people/name {"pid": 2, "name": "…"}` | name a person |
+  | `/people/speakers.json` | who spoke when |
+  | `POST /people/name {"pid": 2, "name": "…"}` | name a person |
+  | `POST /people/name_speaker`, `POST /people/reset` | voice commands "assign name …", "reset speakers" |
   | `POST /people/record {"on": true}` | start or stop recording |
 
-  `--people-port` (default 0, off) serves the same on a port of its own. Port 8083 is the voice commands' page.
+  `--people-port` (default 8083) serves the same on a port of its own, also without `/people/`; the voice service reads `/conversation.json` there. The receiver's `/people.json` is `page_state()` (speaker turns, who said which sentence).
 
 ## How the identity layer decides
 
@@ -178,6 +219,13 @@ On top of the tracker: each person gets one **identity** for the whole session (
   - `attach(tracker)` lends appearance to the tracker's own box matching.
 
 **Cost:** no extra decode. The detector's 640×640 letterboxed RGB picture is the one the boxes came from, so crops line up with their boxes even while the deck turns (`DetectorWorker.listeners`). On the Mac, a frame with 2–3 people takes about 2–4 ms (vectors 1.7 ms). Expect a few times that on the Jetson; the people page shows `ms per frame`.
+
+**Who spoke when** (`conversation.SpeakerTurns`): the tracker's speaker as turns with the person's id: start, end, length, bearing. A new speaker takes over after 0.3 s, a turn ends after 0.7 s of quiet, turns under 0.4 s are dropped. They go to the journal (`speaker P1 (pid 1, track #2) spoke 00:24:45 - 00:24:48 (2.7 s) at 300 deg`), to `conversations/speakers_<start>.jsonl` and to `/speakers.json`. A sentence or turn that was logged before its voice had a person (heard behind the deck, seen later) is logged again with `"resolved": true` once it has one. Names given on the page are logged as `{"event": "name", ...}`.
+
+**Also on the camera page (Hannes):** with `--people`, the receiver also serves `/people.json` and `POST /people/name`. The page shows each person's name on their box, a "Speakers" panel (people, click to name them; a 2-minute timeline of who spoke when; the last turns) and the speaker's name in the transcript and on captions. Bubbles go to the person the people service says said it, so the page and the log agree. View options: Names, Speakers.
+
+**Voice inside a seen person's box:** the tracker matches a sound peak to someone the camera saw in the last 2 s with slack of 35 % of their box's width (at most 20°, `voice_box`, `voice_box_max`), because the mouth is rarely at the box's middle. On the deck, a person leaning over a laptop had a 54° box whose centre was 19° from their voice, so their voice became a separate "heard" voice. In simulation this changes little (the simulated mouth sits at the box centre): crossing speaker 77 → 90 %, walkers 72 → 78 %, party 86 → 82 %, the two-person tests the same.
+
 
 **Changes outside this folder:**
 - `detector.py`: `DetectorWorker.listeners`.

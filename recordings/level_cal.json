@@ -1,0 +1,11 @@
+{
+ "gains_db": [
+  -0.8,
+  -0.26,
+  1.24
+ ],
+ "spread_db": 0.43,
+ "snaps": 12,
+ "created": "2026-12-06T03:07:29",
+ "how": "snaps 30-50 cm above the deck centre (same distance to all mics), tools/dist_map.py --calibrate"
+}

@@ -163,14 +163,40 @@ class Segmenter:
 
     A frame counts as loud when it is `snr_db` above the noise floor. `start_ms` of loud
     frames start an utterance (with `preroll_ms` of audio before it); `hang_ms` of quiet
-    end it. Utterances longer than `max_s` are cut there. This only decides what to send
-    to Whisper; the confidence filters in clean_segments() then drop what wasn't speech.
+    end it. This only decides what to send to Whisper; the confidence filters in
+    clean_segments() then drop what wasn't speech.
+
+    Long speech: from `soft_s` on, a shorter pause (`soft_hang_ms`) already ends the
+    utterance, so it ends between sentences. Speech that reaches `max_s` without one is
+    cut at the quietest 100 ms of its last `cut_back_s` (a breath or a gap between words),
+    not mid-word, and the rest starts the next utterance.
+
+    Speaker change: a stamped stream (doa_live) says which bearing each block was steered
+    at (`bearing`, set before push()). When it stays more than `change_deg` away from the
+    bearing the utterance started at for `change_ms`, someone else has taken over without
+    a pause: the utterance is cut at the quietest frame of the `change_back_ms` before the
+    change (people mostly breathe in between) and the rest starts a new one. Not in the
+    first `change_min_s` (that is the steering catching up with the new speaker: the
+    utterance then takes the new bearing). change_deg = 0 switches it off.
     """
 
     def __init__(self, snr_db=10.0, min_db=-62.0, start_ms=80, hang_ms=900,
                  preroll_ms=300, max_s=12.0, min_voiced_ms=250, partial_s=1.0,
-                 floor_hint=None):
+                 floor_hint=None, change_deg=35.0, change_ms=300, change_back_ms=800,
+                 change_min_s=1.5, soft_s=7.0, soft_hang_ms=300, cut_back_s=3.0):
         self.snr_db = snr_db
+        self.soft_n = int(soft_s * 50)
+        self.soft_hang_n = max(1, soft_hang_ms // 20)
+        self.cut_back_n = max(1, int(cut_back_s * 50))
+        self.change_deg = change_deg
+        self.change_n = max(1, change_ms // 20)
+        self.change_back_n = max(1, change_back_ms // 20)
+        self.change_min_n = int(change_min_s * 50)
+        self.bearing = None                                 # steered bearing of the frames now
+        self.utt_deg = None                                 # bearing the utterance belongs to
+        self.change_run = 0                                 # frames off utt_deg in a row
+        self.utt_db = []                                    # level of each frame of the utterance
+        self.splits = 0
         # floor_hint() -> dB or None: where the noise floor starts (another input's floor,
         # for a stream that only runs now and then; see Transcriber.floor_from)
         self.floor_hint = floor_hint
@@ -231,6 +257,8 @@ class Segmenter:
                 if len(self.loud_run) >= self.start_n:
                     pre = list(self.pre)
                     self.utt = pre + self.loud_run
+                    self.utt_db = [-120.0] * len(pre) + [db] * len(self.loud_run)
+                    self.utt_deg, self.change_run = self.bearing, 0
                     self.utt_start = idx - len(self.utt) + 1
                     self.voiced = len(self.loud_run)
                     self.quiet = 0
@@ -245,24 +273,76 @@ class Segmenter:
             return
 
         self.utt.append(f)
+        self.utt_db.append(db)
         if db > self.threshold_db - 3.0:                    # 3 dB hysteresis
             self.voiced += 1
             self.quiet = 0
         else:
             self.quiet += 1
-        if self.quiet >= self.hang_n:
+        if self.change_deg and self.bearing is not None and self.quiet < self.hang_n:
+            if self.utt_deg is None:
+                self.utt_deg = self.bearing
+            elif abs((self.bearing - self.utt_deg + 180.0) % 360.0 - 180.0) > self.change_deg:
+                self.change_run += 1
+                if self.change_run >= self.change_n:
+                    at = len(self.utt) - self.change_run      # where the new bearing began
+                    if at < self.change_min_n:              # the steering catching up
+                        self.utt_deg, self.change_run = self.bearing, 0
+                    else:
+                        lo = max(self.min_voiced_n, at - self.change_back_n)
+                        cut = min(range(lo, at + 1), key=lambda i: self.utt_db[i]) if lo <= at else at
+                        yield from self._split(cut)
+                        return
+            else:
+                self.change_run = 0
+        if self.quiet >= self.hang_n or (len(self.utt) >= self.soft_n
+                                         and self.quiet >= self.soft_hang_n):
             keep = len(self.utt) - self.quiet + min(self.quiet, 10)   # keep 200 ms tail
             yield from self._close(keep)
         elif len(self.utt) >= self.max_n:
-            yield from self._close(len(self.utt), continue_speech=True)
+            yield from self._split(self._quietest_cut(), new_speaker=False)
         elif self.partial_n and len(self.utt) >= self.next_partial:
             self.next_partial = len(self.utt) + self.partial_n
             yield "partial", self.utt_start, np.concatenate(self.utt)
+
+    def _quietest_cut(self):
+        """Where to cut an utterance that reached max_s: the middle of its quietest 100 ms
+        (5 frames) within the last cut_back_s, so the cut falls in a breath or between words."""
+        n = len(self.utt)
+        lo = max(self.min_voiced_n, n - self.cut_back_n)
+        if n - lo < 5:
+            return n
+        db = np.asarray(self.utt_db[lo:], dtype=np.float64)
+        smooth = np.convolve(db, np.ones(5) / 5.0, mode="valid")    # smooth[i] ~ frames i..i+4
+        return lo + int(np.argmin(smooth)) + 2
+
+    def _split(self, cut, new_speaker=True):
+        """utt[:cut] is a final, utt[cut:] the start of the next one. new_speaker: cut for a
+        speaker change (the rest takes the bearing now); else for length (same talker)."""
+        frames, start = self.utt[:cut], self.utt_start
+        rest, rest_db = self.utt[cut:], self.utt_db[cut:]
+        thr = self.threshold_db - 3.0
+        voiced = sum(1 for d in self.utt_db[:cut] if d > thr)
+        self.utt, self.utt_db = rest, rest_db
+        self.utt_start = start + cut
+        self.voiced = sum(1 for d in rest_db if d > thr)
+        self.next_partial = len(rest) + self.partial_n
+        self.quiet = min(self.quiet, len(rest))           # trailing quiet frames stay trailing
+        self.change_run = min(self.change_run, len(rest))
+        if new_speaker:
+            self.utt_deg, self.change_run = self.bearing, 0
+            self.splits += 1
+        if voiced >= self.min_voiced_n and frames:
+            yield "final", start, np.concatenate(frames)
+        else:
+            self.last_drop = (len(frames) * FRAME / RATE, voiced * FRAME / RATE)
+            yield "drop", start, None
 
     def _close(self, keep, continue_speech=False):
         frames, start, voiced = self.utt[:keep], self.utt_start, self.voiced
         if continue_speech:
             self.utt = []
+            self.utt_db = []
             self.utt_start = start + keep
             self.voiced = 0
             self.next_partial = self.partial_n
@@ -564,6 +644,8 @@ class Transcriber:
             self.stats["audio_s"] += len(x) / rate
             if deg is not None and t_ns is not None:
                 self.bearings.append((t_ns, t_ns + int(len(x) * 1e9 / rate), float(deg) % 360))
+            if deg is not None:
+                self.seg.bearing = float(deg) % 360          # for the speaker-change cut
             for kind, start_frame, audio in self.seg.push(y):
                 self._emit(kind, start_frame, audio)
             self._drain_levels()
@@ -620,7 +702,12 @@ class Transcriber:
                              start_ms=self.seg.start_n * 20, hang_ms=self.seg.hang_n * 20,
                              preroll_ms=self.seg.pre_n * 20, max_s=self.seg.max_n / 50,
                              min_voiced_ms=self.seg.min_voiced_n * 20,
-                             partial_s=self.seg.partial_n / 50, floor_hint=self.seg.floor_hint)
+                             partial_s=self.seg.partial_n / 50, floor_hint=self.seg.floor_hint,
+                             change_deg=self.seg.change_deg, change_ms=self.seg.change_n * 20,
+                             change_back_ms=self.seg.change_back_n * 20,
+                             change_min_s=self.seg.change_min_n / 50,
+                             soft_s=self.seg.soft_n / 50, soft_hang_ms=self.seg.soft_hang_n * 20,
+                             cut_back_s=self.seg.cut_back_n / 50)
 
     def _emit(self, kind, start_frame, audio):
         if self.open_utt is None:
@@ -753,6 +840,7 @@ class Transcriber:
         "start_ms": int, "hang_ms": int, "min_voiced_ms": int, "preroll_ms": int,
         "max_utterance_s": float, "partial_s": float, "min_logprob": float,
         "max_no_speech": float, "hallucinations": str, "fast_partials": int,
+        "change_deg": float, "change_ms": int,
     }
 
     def config(self):
@@ -762,7 +850,8 @@ class Transcriber:
                 "min_voiced_ms": g.min_voiced_n * 20, "preroll_ms": g.pre_n * 20,
                 "max_utterance_s": g.max_n / 50, "partial_s": g.partial_n / 50,
                 "min_logprob": self.min_logprob, "max_no_speech": self.max_no_speech,
-                "hallucinations": self.hallucinations, "fast_partials": self.fast_partials}
+                "hallucinations": self.hallucinations, "fast_partials": self.fast_partials,
+                "change_deg": g.change_deg, "change_ms": g.change_n * 20}
 
     def apply(self, cmd):
         """Change settings (names as in config()); unknown names raise ValueError."""
@@ -795,11 +884,15 @@ class Transcriber:
                     g.max_n = max(50, int(v * 50))
                 elif k == "partial_s":
                     g.partial_n = int(v * 50) if v > 0 else 0
+                elif k == "change_deg":
+                    g.change_deg = max(0.0, v)
+                elif k == "change_ms":
+                    g.change_n = frames(v)
 
     def status(self):
         s = dict(self.stats)
         s["audio_s"] = round(s["audio_s"], 1)
-        s.update(level_db=round(self.seg.level_db, 1),
+        s.update(level_db=round(self.seg.level_db, 1), speaker_splits=self.seg.splits,
                  floor_db=round(self.seg.floor, 1) if self.seg.floor is not None else None,
                  threshold_db=round(self.seg.threshold_db, 1),
                  speaking=self.seg.utt is not None, language=self.language,
@@ -1279,6 +1372,73 @@ def start_server(args):
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=sys.stderr)
 
 
+def selftest():
+    """The segmenter's speaker-change cut on synthetic audio (no whisper-server needed)."""
+    ok = True
+
+    def check(name, cond, got):
+        nonlocal ok
+        ok &= bool(cond)
+        print("%-58s %s  (%s)" % (name, "ok  " if cond else "FAIL", got))
+
+    rng = np.random.default_rng(1)
+
+    def run(spans, **kw):
+        """spans: [(seconds, bearing, level)]; returns [(kind, start s, length s)]."""
+        g = Segmenter(partial_s=0, **kw)
+        out = []
+        frames = [rng.normal(0, 1e-4, FRAME).astype(np.float32) for _ in range(50)]   # quiet start
+        for f in frames:
+            out += [(k, st / 50, 0 if a is None else len(a) / RATE) for k, st, a in g.push(f)]
+        for sec, deg, lvl in spans:
+            g.bearing = deg
+            for _ in range(int(sec * 50)):
+                f = rng.normal(0, lvl, FRAME).astype(np.float32)
+                out += [(k, st / 50, 0 if a is None else len(a) / RATE) for k, st, a in g.push(f)]
+        g.bearing = None
+        for _ in range(100):
+            out += [(k, st / 50, 0 if a is None else len(a) / RATE)
+                    for k, st, a in g.push(rng.normal(0, 1e-4, FRAME).astype(np.float32))]
+        return [o for o in out if o[0] == "final"]
+
+    loud, dip = 0.1, 0.02
+    # A talks 3 s at 100 deg, a breath, B takes over at 220 deg; the steering follows B 0.5 s late
+    r = run([(3.0, 100, loud), (0.12, 100, dip), (0.5, 100, loud), (3.0, 220, loud)])
+    check("speaker change without a pause: two utterances", len(r) == 2, r)
+    if len(r) == 2:
+        check("cut at the breath before the steering moved", abs((r[0][1] + r[0][2]) - 4.1) < 0.2,
+              "cut at %.2f s" % (r[0][1] + r[0][2]))
+    r = run([(0.8, 100, loud), (4.0, 220, loud)])
+    check("bearing moves in the first 1.5 s (steering catching up): one", len(r) == 1, r)
+    r = run([(2.0, 100, loud)] + [(0.1, 220, loud), (0.1, 100, loud)] * 15)
+    check("bearing flickering (reflections): one utterance", len(r) == 1, r)
+    r = run([(2.0, 100, loud), (3.0, 120, loud)])
+    check("20 deg drift of one talker: one utterance", len(r) == 1, r)
+    r = run([(3.0, 100, loud), (3.0, 220, loud)], change_deg=0)
+    check("change_deg 0: off", len(r) == 1, r)
+    r = run([(3.0, None, loud), (3.0, None, loud)])
+    check("no bearing (laptop mic): as before", len(r) == 1, r)
+
+    # long speech: end between sentences, never cut mid-word at max_s
+    hush = 1e-4
+    r = run([(4.0, 100, loud), (0.4, 100, hush), (3.0, 100, loud)])
+    check("0.4 s pause after 4 s: still one utterance", len(r) == 1, r)
+    r = run([(8.0, 100, loud), (0.4, 100, hush), (3.0, 100, loud)])
+    check("0.4 s pause after 8 s: ends there (two)", len(r) == 2 and abs(r[1][1] - 9.3) < 0.2, r)
+    r = run([(10.4, 100, loud), (0.12, 100, dip), (5.0, 100, loud)])
+    cut = r[0][1] + r[0][2] if r else 0
+    check("no pause until max_s: cut at the breath, not at 12.7 s",
+          len(r) == 2 and abs(cut - 11.46) < 0.15, "cut at %.2f s" % cut)
+    r = run([(25.0, 100, loud)])
+    check("25 s without any dip: pieces <= 12 s, nothing lost",
+          len(r) >= 3 and max(x[2] for x in r) <= 12.01
+          and abs(sum(x[2] for x in r) - (r[-1][1] + r[-1][2] - r[0][1])) < 0.05, r)
+    r = run([(10.4, 100, loud), (0.12, 100, dip), (3.5, 100, loud), (3.0, 220, loud)])
+    check("length cut, then a speaker change 3.5 s later: both cuts", len(r) == 3, r)
+    print("self-test", "passed" if ok else "FAILED")
+    return ok
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
@@ -1299,6 +1459,11 @@ def main():
     ap.add_argument("--snr-db", type=float, default=10.0,
                     help="how far above the noise floor speech must be (default 10)")
     ap.add_argument("--max-utterance", type=float, default=12.0, help="seconds (default 12)")
+    ap.add_argument("--change-deg", type=float, default=35.0,
+                    help="stamped streams: cut an utterance where the steered bearing moves this "
+                         "far away for --change-ms (someone else took over); 0 = off (default 35)")
+    ap.add_argument("--change-ms", type=int, default=300, help="see --change-deg (default 300)")
+    ap.add_argument("--selftest", action="store_true", help="offline test of the segmenter, then exit")
     ap.add_argument("--hallucinations", choices=HALLUCINATION_MODES, default="unsure",
                     help="drop an utterance that is only one of Whisper's usual phrases over "
                          "noise ('Thank you.'): never, when the decoder was unsure (default), "
@@ -1323,6 +1488,8 @@ def main():
     ap.add_argument("--exit-after-input", action="store_true",
                     help="quit when a wav/stdin input ends (default for wav/stdin)")
     args = ap.parse_args()
+    if args.selftest:
+        sys.exit(0 if selftest() else 1)
 
     hub = Hub(log_path=args.log)
     ids = itertools.count(1)
@@ -1341,7 +1508,8 @@ def main():
         if kind not in ("tcp", "alsa", "wav", "stdin"):
             sys.exit(f"unknown input {spec!r}")
         seg = Segmenter(snr_db=args.snr_db, max_s=args.max_utterance,
-                        partial_s=0 if args.no_partials else args.partial_s)
+                        partial_s=0 if args.no_partials else args.partial_s,
+                        change_deg=args.change_deg, change_ms=args.change_ms)
         inputs.append((kind, arg, rate, Transcriber(
             args.server, lambda r: publish[0](r), args.language, args.prompt,
             server_vad=args.server_vad, segmenter=seg, source=spec, ids=ids,

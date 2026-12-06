@@ -592,6 +592,82 @@ class NetStream(SerialStream):
         return self.device_time(frame, ch) - cache[2]
 
 
+class TapStream(SerialStream):
+    """The 3-mic stream from another doa_live's --tap (--source tap:HOST:PORT), e.g. the
+    Jetson's :5702 through `ssh -N -L 5702:127.0.0.1:5702 jetson`, while the Jetson keeps
+    running. The tap sends s16 = (ADC counts - 2048) x 16; they are turned back into ADC
+    counts here. The tap skips gaps in its own stream without marking them, so those are
+    not seen here; a reconnect shows up as a gap. No device clock: host_time() is None."""
+
+    def __init__(self, host, port, rate=RATE, ring=1 << 19, record=False):
+        super().__init__(None, rate, ring, record)
+        self.host, self.tap_port = host, port
+        self.tap_meta = None
+        self.connections = 0
+        self.idx = 0                 # samples (frames x NCH) received, as the board's index
+
+    def run(self):
+        while not self.stop and not self.error:
+            try:
+                s = socket.create_connection((self.host, self.tap_port), timeout=3)
+            except OSError as e:
+                print(f"tap {self.host}:{self.tap_port}: {e}, retrying", flush=True)
+                time.sleep(2)
+                continue
+            self.connections += 1
+            try:
+                self._serve(s)
+            except (OSError, ValueError) as e:
+                print(f"tap {self.host}:{self.tap_port}: {e}", flush=True)
+            finally:
+                s.close()
+            if not self.stop:
+                time.sleep(1)
+
+    def _serve(self, s):
+        s.settimeout(3.0)            # the stream never pauses: 3 s quiet = gone, reconnect
+        buf = bytearray()
+        while b"\n" not in buf:
+            d = s.recv(4096)
+            if not d:
+                return
+            buf += d
+        line, _, rest = bytes(buf).partition(b"\n")
+        meta = json.loads(line)
+        if int(meta["channels"]) != NCH or meta.get("format") != "s16le":
+            raise ValueError(f"unexpected tap header {meta}")
+        self.tap_meta = meta
+        self.rate, self.adc_rate = float(meta["rate"]), float(meta["adc_rate"])
+        if self.connections > 1:
+            self.idx += NCH          # reconnect: a gap
+        buf = bytearray(rest)
+        fb = 2 * NCH
+        while not self.stop and not self.error:
+            n = len(buf) // fb
+            if n:
+                v = np.frombuffer(bytes(buf[:n * fb]), "<i2").reshape(-1, NCH)
+                del buf[:n * fb]
+                self._push(self.idx, n * NCH, v.astype(np.float32) / 16 + (ADC_MAX + 1) / 2)
+                self.idx += n * NCH
+                self.arrivals.append((time.perf_counter(), self.idx // NCH))
+            d = s.recv(65536)
+            if not d:
+                return
+            buf += d
+
+    def wait_ready(self, timeout=20.0):
+        print(f"waiting for the mic stream from tap {self.host}:{self.tap_port} ...", flush=True)
+        super().wait_ready(timeout)
+
+    def host_time(self, frame, ch=0):
+        return None
+
+    def meta(self):
+        m = super().meta()
+        m["firmware"] = f"firmware/mic_test via tap {self.host}:{self.tap_port}"
+        return m
+
+
 class AudioTap(threading.Thread):
     """--tap PORT: serves the raw 3-mic stream to any number of TCP clients, e.g.
     software/whisper/record_prompts.py on the laptop, while direction finding and
@@ -1370,12 +1446,16 @@ def fmt_hit(fs, hit, extra=""):
 
 
 def open_stream(args, record=False):
-    """The Feather over USB, or (--source tcp:PORT) forwarded from the Pi."""
+    """The Feather over USB, (--source tcp:PORT) forwarded from the Pi, or
+    (--source tap:HOST:PORT) from another doa_live's --tap."""
     if args.source:
-        kind, _, port = args.source.partition(":")
-        if kind != "tcp" or not port.isdigit():
-            sys.exit("--source must look like tcp:5800")
-        return NetStream(int(port), args.rate, record=record)
+        kind, _, rest = args.source.partition(":")
+        host, _, port = rest.rpartition(":")
+        if kind == "tcp" and rest.isdigit():
+            return NetStream(int(rest), args.rate, record=record)
+        if kind == "tap" and port.isdigit():
+            return TapStream(host or "127.0.0.1", int(port), args.rate, record=record)
+        sys.exit("--source must look like tcp:5800 or tap:127.0.0.1:5702")
     return SerialStream(find_port(args.port), args.rate, record=record,
                         oversample=args.oversample)
 
@@ -1624,7 +1704,9 @@ def add_common_args(p):
     """Stream and direction-finding options, shared with tools/sound_map.py."""
     p.add_argument("--port", help="serial port (default: auto)")
     p.add_argument("--source", metavar="tcp:PORT",
-                   help="take the stream from the network instead (software/mics/pi_forwarder.py)")
+                   help="take the stream from the network instead: tcp:PORT listens for "
+                        "software/mics/pi_forwarder.py, tap:HOST:PORT reads another doa_live's --tap "
+                        "(the Jetson's: ssh -N -L 5702:127.0.0.1:5702 jetson, then tap:127.0.0.1:5702)")
     p.add_argument("--rate", type=int, default=RATE, help="per channel, Hz")
     p.add_argument("--oversample", type=int, default=0,
                    help="ADC conversions averaged per sample (0 = as many as 500 kS/s allows)")

@@ -243,3 +243,5 @@ Run the timing tools with `sudo` for real-time priority; the spin tests turn the
 - **Status byte:** in every reply it carries protection flags (voltage, angle sensor, overheat, overcurrent, overload). They are recorded in `bus.status_flags`, not raised.
 - **Factory defaults:** id 1, 1 Mbaud, position mode. `spin` switches to wheel mode and `goto` back; the mode isn't saved over a power cycle.
 - **Adapter echo:** detected on the first reply and skipped; this board doesn't echo.
+
+**Full turns** (voice "turn 360", "turn all around"): a turn request of 355° or more is driven in pieces of at most 120° (each from the last piece's target, so nothing adds up), because a target bearing can't tell 0° from 360°. It is one continuous motion: 45° before a piece's target (`FULL_TURN_LEAD`) the next piece's target takes over, so the deck runs through at `--max-speed` and only slows down at the very end. `turning_by_request` stays on until the last piece is done; `{"turn": null}` cancels the rest.
