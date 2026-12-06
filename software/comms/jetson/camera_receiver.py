@@ -300,6 +300,7 @@ class CameraReceiver:
         self._bgr_cond = threading.Condition()
         self._latency_ms = None
         self._callbacks = []
+        self.jpeg_listeners = []      # fn(jpeg bytes, FrameInfo) per encoded frame (people recording)
         self.detector = None          # detector.DetectorWorker, set by attach_detector()
         self.det_size = 0
         self.det_rate = P.RateMeter()
@@ -505,6 +506,11 @@ class CameraReceiver:
             self._jpeg = (data, info)
             self._jpeg_id += 1
             self._jpeg_cond.notify_all()
+        for fn in self.jpeg_listeners:
+            try:
+                fn(data, info)
+            except Exception:
+                log.exception("jpeg listener failed")
 
     def _on_bgr(self, img, info) -> None:
         with self._bgr_cond:
@@ -584,6 +590,10 @@ PAGE = r"""<!doctype html>
  .sw[aria-checked=true] .k:after{left:14px;background:var(--bg)}
  #folState{font:12px var(--mono);color:var(--mut)} #folState.bad{color:var(--red)}
  #voiceState{font:12px var(--mono);color:var(--or)} #voiceState.bad{color:var(--red)}
+ #pplBar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+ #pplBar .pp{border:2px solid;padding:2px 9px;cursor:pointer;font:13px var(--sans,system-ui);background:none;color:var(--ink);border-radius:12px}
+ #pplBar .pp i{font-style:normal;color:var(--mut);font-size:11px;margin-left:5px}
+ #pplBar .st{font:12px var(--mono);color:var(--mut)} #pplRec.on{border-color:var(--red);color:var(--red)}
  .lang{display:inline-flex;border:1px solid var(--line);margin-left:auto}
  .lang button{font:500 13px var(--mono);background:none;border:0;color:var(--mut);padding:0 12px;height:38px;cursor:pointer}
  .lang button.on{background:var(--ink);color:var(--bg)}
@@ -671,10 +681,13 @@ PAGE = r"""<!doctype html>
  <div id="panel">
   <section><h2>View<small>stays when Bench is closed</small></h2><div class="chips opts">
    <label><input type="checkbox" id="showBoxes" checked>Boxes</label>
+   <label><input type="checkbox" id="showNames" checked>Names</label>
    <label><input type="checkbox" id="peopleOnly" checked>People only</label>
    <label><input type="checkbox" id="markSpk" checked>Mark speaker</label>
    <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
    <label><input type="checkbox" id="showTx">Transcript</label></div></section>
+  <section id="pplSec" hidden><h2>People<small><a href="/people/" target="_blank">people page</a></small></h2>
+   <div id="pplBar"></div></section>
   <section><h2>Sound in the picture</h2>
    <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="glow">Glow</button><button data-v="off">Off</button></div>
    <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
@@ -982,6 +995,58 @@ function folShow(){const f=snd&&snd.follow, st=$('folState');
   st.textContent=s; st.className=cls; $('folDetail').textContent=d; $('folTag').textContent=s;
   led('lSrv',!f.running?null:f.error?false:f.active?true:null,!f.running?'off':f.error?'error':f.active?'':'idle');}
 // ---- draw loop: band, boxes, bubble, scope
+// ---- people: who is who (software/tracking/people_service.py, receiver --people). The service
+// names the person in each detection result's boxes (by look and place, kept while the camera
+// looks elsewhere); its boxes are matched to this page's tracks by frame (seq) and box, so a
+// track keeps its name between messages. People out of the picture get a chip at the side
+// they are on, with how far the deck would have to turn.
+const PCOL=['#4e9be6','#f08a4b','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#d3d3d3','#ff7fbf','#9acd32'];
+const pcol=pid=>PCOL[((pid||1)-1)%PCOL.length];
+let ppl=null, pplErr=0, pplBarT=0;
+const tidPid=new Map(), detRing=[];    // page track id -> {pid, label, t}; recent results with their track ids
+function pplOf(d){const m=d&&d.tid!=null?tidPid.get(d.tid):null; return m&&performance.now()-m.t<10000?m:null;}
+function pplMatch(m){
+  const exact=detRing.find(x=>x.seq===m.seq), r=exact||detRing[detRing.length-1]; if(!r) return;
+  const now=performance.now(), boxIou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[2],b[2]),y2=Math.min(a[3],b[3]);
+    const i=Math.max(0,x2-x1)*Math.max(0,y2-y1), u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i; return u>0?i/u:0;};
+  for(const b of m.boxes||[]){let best=null, bv=exact?0.97:0.5;
+    for(const d of r.persons){const v=boxIou(d.box,b.box); if(v>bv){bv=v; best=d;}}
+    if(!best||best.tid==null) continue;
+    if(b.pid==null) tidPid.delete(best.tid); else tidPid.set(best.tid,{pid:b.pid,label:b.label,t:now});}}
+function chip(text,x,y,colour,fs,alpha){ctx.font='600 '+fs+'px system-ui'; const pw=ctx.measureText(text).width+fs*0.8, ph=fs*1.45;
+  ctx.globalAlpha=alpha??1; ctx.fillStyle=colour; ctx.beginPath(); ctx.roundRect(x,y,pw,ph,4); ctx.fill();
+  ctx.fillStyle='#111'; ctx.textAlign='left'; ctx.textBaseline='middle'; ctx.fillText(text,x+fs*0.4,y+ph/2+1); ctx.globalAlpha=1; return [pw,ph];}
+function drawNames(dets,w,h){const fs=Math.max(12,Math.round(w/85));
+  for(const d of dets){const nm=pplOf(d); if(!nm) continue;
+    const X=d.box[0]*w, Y=d.box[1]*h, ph=fs*1.45, y=Y-ph-3<2?Y+3:Y-ph-3;
+    chip(nm.label,Math.max(2,X),y,pcol(nm.pid),fs);}}
+function drawAway(w,h){if(!ppl||!ppl.people) return;
+  const fs=Math.max(12,Math.round(w/90)), a=colDeg(0), b=colDeg(1), left=[], right=[];
+  for(const p of ppl.people){if(p.in_view) continue;
+    (p.rel>0?left:right).push(p);}
+  const show=(list,side)=>{list.sort((p,q)=>Math.abs(p.rel)-Math.abs(q.rel)); let y=h*0.3;
+    for(const p of list){const deg=p.where==='gone'?'gone':Math.round(Math.abs(p.rel))+'°', t=side<0?`‹ ${p.label} ${deg}`:`${p.label} ${deg} ›`;
+      ctx.font='600 '+fs+'px system-ui'; const pw=ctx.measureText(t).width+fs*0.8;
+      const [,ph]=chip(t,side<0?6:w-6-pw,y,pcol(p.pid),fs,p.talking?1:p.where==='gone'?0.45:0.75); y+=ph+5;}};
+  // which side of the picture a bearing is on: the side whose edge is nearer (the picture may be flipped)
+  const flip=a!=null&&b!=null&&wrapDeg(a-b)<0;
+  show(flip?right:left,-1); show(flip?left:right,1);}
+function pplBar(m){const now=performance.now(); if(now-pplBarT<1000) return; pplBarT=now;
+  $('pplSec').hidden=false;
+  const c=m.calib||{}, r=m.rec||{};
+  const chips=(m.people||[]).map(p=>`<button class="pp" data-pid="${p.pid}" style="border-color:${pcol(p.pid)}" title="click to name">${esc(p.label)}<i>${p.in_view?'in view':p.where==='gone'?'gone':Math.round(Math.abs(p.rel))+'°'}</i></button>`).join('');
+  $('pplBar').innerHTML=(chips||'<span class="st">nobody yet</span>')+
+    `<button class="pp" id="pplRec" style="border-color:var(--line)">${r.on?'stop recording':'record'}</button>`+
+    `<span class="st">${r.on?`rec ${r.s}s ${r.frames} frames ${r.mb} MB`:''} look ${c.verdict||'-'}${c.d!=null?' d\' '+c.d.toFixed(1):''}</span>`;
+  const rb=$('pplRec'); rb.classList.toggle('on',!!r.on);}
+$('pplBar').onclick=e=>{const b=e.target.closest('button'); if(!b) return;
+  if(b.id==='pplRec'){fetch('/people/record',{method:'POST',body:JSON.stringify({on:!(ppl&&ppl.rec&&ppl.rec.on)})}); pplBarT=0; return;}
+  const name=prompt('Name for '+b.firstChild.textContent+':'); if(name==null) return;
+  fetch('/people/name',{method:'POST',body:JSON.stringify({pid:+b.dataset.pid,name})}); pplBarT=0;};
+function pplStart(){const es=new EventSource('/people/live');
+  es.onmessage=e=>{pplErr=0; try{ppl=JSON.parse(e.data);}catch(_){return;} pplMatch(ppl); pplBar(ppl);};
+  es.onerror=()=>{if(++pplErr>=3&&!ppl){es.close(); setTimeout(pplStart,60000);}};}   // receiver without --people: try again later
+pplStart();
 function draw(){
   const w=img.clientWidth, h=img.clientHeight, now=performance.now();
   fit(cv,w,h); drawSound(w,h); srcName=null;
@@ -992,9 +1057,13 @@ function draw(){
     if($('showBoxes').checked) for(const d of dets){          // no labels; slightly rounded corners
       const [x1,y1,x2,y2]=d.box, X=Math.round(x1*w), Y=Math.round(y1*h), W=Math.round((x2-x1)*w), H=Math.round((y2-y1)*h);
       const r=Math.min(10,W*0.08,H*0.08);
+      const nm=$('showNames').checked?pplOf(d):null;
       if(d===best&&$('markSpk').checked){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
+      else if(nm){ctx.lineWidth=2; ctx.strokeStyle=pcol(nm.pid); ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.roundRect(X+.5,Y+.5,W,H,r); ctx.stroke(); ctx.globalAlpha=1;}}
+    if($('showNames').checked) drawNames(dets,w,h);
   }
+  if($('showNames').checked) drawAway(w,h);
   drawBubbles(w,h,now); drawScope();
   requestAnimationFrame(draw);
 }
@@ -1042,6 +1111,7 @@ function updateTracks(r,now){  // per detection result: track ids and the heat v
   for(const tr of tracks) if(!usedT.has(tr)) tr.box=shiftBox(tr.box,pan);   // unseen: keep it moving with the picture
   for(const d of persons) if(!usedD.has(d)){const tr={id:nextTid++, box:d.box, seenT:now, hotT:-1e9, vx:0}; tracks.push(tr); d.tid=tr.id;}
   tracks=tracks.filter(tr=>now-tr.seenT<DROP_MS);
+  detRing.push({seq:r.seq, persons:persons.map(d=>({box:d.box, tid:d.tid}))}); if(detRing.length>40) detRing.shift();
   // the vote: the person nearest the heat's peak column, weighted by size (not just any box the band crosses)
   const prof=colProfile(); let hot=null, hotV=0, hotHeat=0;
   if(prof) for(const d of persons){const h=heatNear(d.box,prof), v=h*sizeW(d.box); if(v>hotV&&h>HOT*0.8){hot=d; hotV=v; hotHeat=h;}}
@@ -1155,7 +1225,7 @@ function drawBubbles(w,h,now){
     st.tgx=Math.min(Math.max(cx-bw/2,6),w-bw-6);
     st.tgy=st.below?st.tipY+tail:st.tipY-tail-bh;
     if(st.x==null){st.x=st.tgx; st.y=st.tgy;}   // a new bubble starts where it belongs
-    Object.assign(st,{u,lines,bw,bh});
+    Object.assign(st,{u,lines,bw,bh,tid});
     bubSim.set(tid,st); items.push(st);}
   for(const k of [...bubSim.keys()]) if(!per.has(k)) bubSim.delete(k);
   // layout: start every body on its spot, then move overlapping pairs apart, each by half the overlap,
@@ -1202,6 +1272,11 @@ function drawBubbles(w,h,now){
     g.shadowColor='rgba(255,255,255,.9)'; g.shadowBlur=fs*0.5; g.shadowOffsetY=fs*0.2; g.fill(F,'evenodd');   // a soft highlight at the top
     g.restore();
     g.lineJoin='round'; g.lineWidth=Math.max(1.5,fs*0.1); g.strokeStyle='#1a1a1f'; g.stroke(P);       // ink outline
+    const nm=$('showNames').checked?pplOf({tid:st.tid}):null;
+    if(nm){   // who said it: a tag in their colour on the bubble's top edge
+      g.font='700 '+Math.round(fs*0.62)+'px system-ui'; const ph=fs*0.86, pw=g.measureText(nm.label).width+fs*0.7, px=bx+fs*0.7, py=by-ph*0.55;
+      g.fillStyle=pcol(nm.pid); g.beginPath(); g.roundRect(px,py,pw,ph,ph/2); g.fill(); g.lineWidth=Math.max(1,fs*0.06); g.strokeStyle='#1a1a1f'; g.stroke();
+      g.fillStyle='#111'; g.textAlign='left'; g.textBaseline='middle'; g.fillText(nm.label,px+fs*0.35,py+ph/2+fs*0.03);}
     g.font=bubbleFont(fs); g.fillStyle=u.final?'#141418':'#7a7a85'; g.textAlign='center'; g.textBaseline='middle';
     lines.forEach((l,i)=>g.fillText(l,bx+bw/2,by+fs*0.7+fs/2+i*lh+fs*0.06));
     if(!u.final){   // a partial: three dots that pulse under the text, so it reads as still being heard
@@ -1256,7 +1331,7 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
   Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source,
     moved:steer!=null&&deg!==steer, t0n:r.t_start_ns, t1n:r.t_end_ns}); speech=u;   // speech: the latest, for the transcript
   markCopies();
-  if(u.final&&!u.copy){const it={utt:r.utt, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
+  if(u.final&&!u.copy){const nm=pplOf({tid:u.tid}), it={utt:r.utt, text:r.text, who:nm, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
     heard.unshift(it); heard.length=Math.min(heard.length,30);
     translate(r.text).then(tr=>{if(tr&&it.text===r.text){it.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
@@ -1264,7 +1339,7 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
 const heard=[];
 function showTx(){const box=$('tx'); box.hidden=!$('showTx').checked; if(box.hidden) return;
   const p=speech&&!speech.final?`<li><time>now</time><span class="p">${esc(speech.text)}</span></li>`:'';
-  $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
+  $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${x.who?`<b style="color:${pcol(x.who.pid)}">${esc(x.who.label)}</b> `:''}${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
     ||'<li class="none">Nothing said yet</li>';}
 // ---- translation with the browser's on-device Translator API (Chrome 138+), finals only
 let trObj=null, trKey='';
@@ -1472,7 +1547,7 @@ class ModeState:
 
 def make_http_handler(rx: CameraReceiver, sound=None,
                       speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701",
-                      flink=None, settings=None, follow=None, modes=None):
+                      flink=None, settings=None, follow=None, modes=None, people=None):
     whisper_base = speech_url.rsplit("/", 1)[0]
     follow = follow or FollowState()
     modes = modes or ModeState()
@@ -1517,6 +1592,16 @@ def make_http_handler(rx: CameraReceiver, sound=None,
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path == "/people" or path.startswith("/people/"):   # software/tracking/people_service.py
+                if people is None:
+                    return self._send(503, "text/plain", b"people off: start the receiver with --people\n")
+                if path == "/people":
+                    self.send_response(301)
+                    self.send_header("Location", "/people/")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                from people_service import route
+                return route(people, self, "GET", path[len("/people"):])
             if path in ("/", "/debug"):
                 self._send(200, "text/html; charset=utf-8", PAGE.encode())
             elif path == "/stats.json":
@@ -1559,6 +1644,11 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 self._send(404, "text/plain", b"not found\n")
 
         def do_POST(self):
+            if self.path.startswith("/people/"):
+                if people is None:
+                    return self._send(503, "text/plain", b"people off\n")
+                from people_service import route
+                return route(people, self, "POST", self.path[len("/people"):])
             if self.path == "/settings":
                 if settings is None:
                     return self._send(503, "text/plain", b"no settings\n")
@@ -1778,12 +1868,14 @@ def main() -> None:
                     help="camera model overrides for the overlay (see sound_overlay.CAMERA)")
     ap.add_argument("--people", action="store_true",
                     help="people with identities and who said what (software/tracking/"
-                         "people_service.py; needs the detector and the sound overlay); its "
-                         "page is on --people-port")
-    ap.add_argument("--people-port", type=int, default=8083)
+                         "people_service.py; needs the detector and the sound overlay): names "
+                         "on the camera page, its own page at /people/")
+    ap.add_argument("--people-port", type=int, default=0,
+                    help="also serve the people page on a port of its own (0 = only /people/ here; "
+                         "8083 is the voice commands' page)")
     ap.add_argument("--people-reid", default="",
-                    help="appearance model: '' = colour histograms (numpy), or a person re-ID "
-                         ".onnx for TensorRT (untested)")
+                    help="appearance model: '' = colour histograms (numpy); x.onnx = a person re-ID "
+                         "network (TensorRT, else onnxruntime; tools/export_reid.py); color+x.onnx = both")
     ap.add_argument("--people-log", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "conversations"),
         help="folder for the attributed transcript (JSONL, one file per start; '' = none)")
@@ -1838,6 +1930,7 @@ def main() -> None:
         flink = SpeechFilterLink(sound, fresh_dets, args.speech_filter_port,
                                  enabled=args.speech_filter == "on")
         flink.start()
+    people = None
     if args.people:
         if sound is None:
             log.warning("--people needs the sound overlay (--sound-port): off")
@@ -1847,17 +1940,22 @@ def main() -> None:
                 sys.path.append(os.path.join(here, "..", "..", "tracking"))   # run from the repo
                 import appearance
                 from people_service import PeopleService
-                people = PeopleService(sound, appearance.make_embedder(args.people_reid),
-                                       speech_url=args.speech_url, port=args.people_port,
+                try:
+                    emb = appearance.make_embedder(args.people_reid)
+                except Exception:
+                    log.exception("people: appearance model %r failed, using colour", args.people_reid)
+                    emb = appearance.ColorEmbedder()
+                people = PeopleService(sound, emb, speech_url=args.speech_url, port=args.people_port,
                                        log_dir=args.people_log or None)
                 people.start(rx)
             except Exception:
+                people = None
                 log.exception("people disabled")
     from live_settings import LiveSettings
     settings = LiveSettings(args.settings, sound, flink, args.speech_url.rsplit("/", 1)[0])
     ThreadingHTTPServer.daemon_threads = True
     http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_http_handler(
-        rx, sound, args.speech_url, args.speech_source, flink, settings))
+        rx, sound, args.speech_url, args.speech_source, flink, settings, people=people))
     log.info("browser view on port %d, H.264 relay on port %s", args.http_port,
              args.relay_port or "off")
     threading.Thread(target=http.serve_forever, daemon=True).start()

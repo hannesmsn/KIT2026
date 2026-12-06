@@ -18,23 +18,36 @@ Glue between the receiver's parts and software/tracking:
                    the deck inputs only) -> conversation.Conversation: each sentence to a person.
 
 identity.IdentityBook binds the tracker's tracks to people (P1, P2, ... or names set on the
-page) by appearance and place, and lends the tracker appearance for its matching.
+page) by appearance and place, measures how alike the same / different people look in this
+room (identity.Calib) and lends the tracker appearance for its matching.
 
-It serves its own small page and JSON on --people-port (default 8083), so the camera page
-(and whoever else works on it) is untouched:
-  /                 people around the deck from above + the transcript with names
-  /people.json      tracks with identities, identities, recent decisions
-  /people           the same as server-sent events, 5 a second
-  /conversation.json  attributed sentences, newest last
-  POST /people/name {"pid": 2, "name": "Hannes"}
+HTTP, on the receiver's own port under /people/ (camera_receiver.py routes it here), or on
+--people-port as a server of its own:
+  /people/              people around the deck from above, the transcript with names, the
+                        decisions, how well appearance separates people; name people, record
+  /people/live          server-sent events for the camera page: each processed frame's boxes
+                        with their person, who is out of view and where (10 a second at most)
+  /people/events        server-sent events for the people page (5 a second)
+  /people/state.json    the same once
+  /people/conversation.json  attributed sentences, newest last
+  POST /people/name     {"pid": 2, "name": "Hannes"}
+  POST /people/record   {"on": true}: record the session for tools/replay_people.py
+
+Recording (off until switched on from the page): rec_dir/<date_time>/events.jsonl has every
+detection result (boxes, deck angle, the people as the tracker gets them), the sound peaks,
+the transcriber's events and names set on the page; frames/<seq>.jpg every 2nd detection
+frame (the receiver's JPEG of that very frame). tools/replay_people.py runs the whole
+pipeline on it offline, with any embedder or parameters.
 
 Run inside the receiver: camera_receiver.py --people (see software/tracking/README.md).
 Standalone without a camera: python3 people_service.py --selftest
 """
 
+import collections
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -53,10 +66,11 @@ log = logging.getLogger("people")
 class DeckFrame:
     """The deck's angle in one continuous room frame across follow/spin sessions."""
 
-    def __init__(self, overlay):
+    def __init__(self, overlay, on_session=None):
         self.overlay = overlay
         self.offset = {}                 # session -> offset added to its angles
         self.last = None                 # (session, angle) last seen
+        self.on_session = on_session
 
     def at(self, t_ns):
         ov = self.overlay
@@ -72,38 +86,151 @@ class DeckFrame:
             prev = 0.0 if self.last is None else self.offset.get(self.last[0], 0.0) + self.last[1]
             self.offset[session] = prev
             log.info("deck session %s: room frame continues at %.1f deg", session, prev)
+            if self.on_session:
+                self.on_session(session, prev)
         if newest is not None:
             self.last = (session, newest)
         return self.offset[session] + deg
 
 
+class Recorder:
+    """One recorded session: events.jsonl + frames/<seq>.jpg (see the module's docstring)."""
+
+    def __init__(self, root, every=2, max_mb=4000, min_free_mb=2000):
+        self.dir = os.path.join(root, time.strftime("%Y%m%d_%H%M%S"))
+        os.makedirs(os.path.join(self.dir, "frames"), exist_ok=True)
+        self.f = open(os.path.join(self.dir, "events.jsonl"), "a", buffering=1 << 16)
+        self.every, self.max_mb, self.min_free_mb = every, max_mb, min_free_mb
+        self.k = self.jpegs = self.lines = 0
+        self.bytes = 0
+        self.started = time.time()
+        self.stopped = None              # why it stopped by itself, if it did
+        self.lock = threading.Lock()
+
+    def write(self, obj):
+        with self.lock:
+            if self.f is None:
+                return
+            s = json.dumps(obj, default=_jsonable, separators=(",", ":")) + "\n"
+            self.f.write(s)
+            self.lines += 1
+            self.bytes += len(s)
+
+    def want_jpeg(self):
+        self.k += 1
+        return self.k % self.every == 0
+
+    def jpeg(self, seq, data):
+        with self.lock:
+            if self.f is None:
+                return
+            with open(os.path.join(self.dir, "frames", f"{seq}.jpg"), "wb") as f:
+                f.write(data)
+            self.jpegs += 1
+            self.bytes += len(data)
+        if self.jpegs % 50 == 0:
+            self._check_space()
+
+    def _check_space(self):
+        free = shutil.disk_usage(self.dir).free / 1e6
+        if self.bytes / 1e6 > self.max_mb or free < self.min_free_mb:
+            self.stopped = f"stopped at {self.bytes / 1e6:.0f} MB ({free:.0f} MB free on the disk)"
+            log.warning("people: recording %s", self.stopped)
+            self.close()
+
+    def close(self):
+        with self.lock:
+            if self.f is not None:
+                self.f.close()
+                self.f = None
+
+    @property
+    def on(self):
+        return self.f is not None
+
+    def status(self):
+        return {"on": self.on, "dir": self.dir, "frames": self.jpegs, "lines": self.lines,
+                "mb": round(self.bytes / 1e6, 1), "s": round(time.time() - self.started),
+                "stopped": self.stopped}
+
+
 class PeopleService:
     def __init__(self, overlay=None, embedder=None, speech_url="http://127.0.0.1:8081/events",
-                 speech_sources=("tcp:5701", "tcp:5703"), port=8083, log_dir=None, fov=None):
+                 speech_sources=("tcp:5701", "tcp:5703"), port=0, log_dir=None, fov=None,
+                 rec_dir=None):
         self.overlay = overlay
-        self.deck = DeckFrame(overlay)
-        if fov is None and overlay is not None and getattr(overlay, "cam", None) is not None:
-            cam = overlay.cam
-            hz = float(cam.project(cam.centre + np.array([0.0, -10.0, 0.0]))[1])
-            edge = cam.rays(np.array([0.0, 1.0]), np.array([hz, hz]))
-            fov = [float(np.degrees(np.arctan2(e[1], e[0])) % 360) for e in edge]
+        self.deck = DeckFrame(overlay, self._on_session)
+        self.embedder = embedder or A.ColorEmbedder()
         self.tracker = PT.PersonTracker(fov=fov) if fov else PT.PersonTracker()
-        self.book = ID.IdentityBook()
+        self._fov_set = fov is not None
+        self.book = ID.IdentityBook(prior=getattr(self.embedder, "prior", None))
         self.book.attach(self.tracker)
         log_path = None
         if log_dir:
             os.makedirs(log_dir, exist_ok=True)
             log_path = os.path.join(log_dir, time.strftime("conversation_%Y%m%d_%H%M%S.jsonl"))
         self.conv = CV.Conversation(self.book, log_path=log_path)
-        self.embedder = embedder or A.ColorEmbedder()
         self.speech_url, self.speech_sources = speech_url, set(speech_sources or ())
         self.port = port
+        self.rec_dir = rec_dir or os.path.join(log_dir or os.path.expanduser("~/kit2026"), "..", "people_rec")
+        self.rec = None
+        self._jpegs = collections.OrderedDict()   # seq -> JPEG bytes (while recording)
+        self._want = {}                  # seq -> deadline: frames to record once their JPEG is in
         self.lock = threading.Lock()
         self._frame = None
         self._cond = threading.Condition()
+        self._live = threading.Condition()
         self._last_cam = None            # (t, deck angle) of the last camera frame
-        self.stats = {"frames": 0, "samples": 0, "embed_ms": None, "speech": 0, "speech_ok": None}
+        self._cam = None                 # sound_overlay.CameraModel when the overlay has none yet
+        self.frame_ids = None            # the last processed frame's boxes with their person
+        self.stats = {"frames": 0, "samples": 0, "embed_ms": None, "frame_ms": None, "speech": 0,
+                      "speech_ok": None, "embedder": getattr(self.embedder, "name", "?")}
         self.version = 0
+
+    # -- camera geometry ----------------------------------------------------------------
+    def _camera_model(self):
+        """The overlay's camera model, which it makes when the first mic message comes;
+        until then (no mics running) one of our own from its settings."""
+        ov = self.overlay
+        cam = getattr(ov, "cam", None)
+        if cam is not None:
+            return cam
+        if self._cam is None and ov is not None:
+            try:
+                import sound_overlay as SO
+                aspect = float(ov.aspect_fn() or 4 / 3) if getattr(ov, "aspect_fn", None) else 4 / 3
+                self._cam = SO.CameraModel(getattr(ov, "camera_cfg", None), aspect)
+            except Exception:
+                log.exception("people: no camera model")
+        return self._cam
+
+    def _flipped(self, cam):
+        ov = self.overlay
+        try:
+            if getattr(ov, "cam", None) is not None:
+                return bool(ov._flipped())
+            rot = float(ov.rotation_fn() or 0) if getattr(ov, "rotation_fn", None) else 0.0
+            roll = (float(cam.cfg["mount_roll_deg"]) + rot) % 360
+            return abs(roll - 180) < 1
+        except Exception:
+            return False
+
+    def _set_fov(self, cam):
+        if self._fov_set or cam is None:
+            return
+        try:
+            hz = float(cam.project(cam.centre + np.array([0.0, -10.0, 0.0]))[1])
+            edge = cam.rays(np.array([0.0, 1.0]), np.array([hz, hz]))
+            self.tracker.set_fov([float(np.degrees(np.arctan2(e[1], e[0])) % 360) for e in edge])
+            self._fov_set = True
+            log.info("people: picture spans %.1f..%.1f deg (deck frame)", *self.tracker.fov)
+        except Exception:
+            log.exception("people: field of view")
+
+    def _on_session(self, session, offset):
+        if self.rec is not None and self.rec.on:
+            self.rec.write({"type": "deck_session", "t": time.monotonic(), "session": session,
+                            "offset": offset})
 
     # -- inputs -------------------------------------------------------------------------
     def on_frame(self, rgb, dets, info, frame_size=None):
@@ -112,11 +239,19 @@ class PeopleService:
             self._frame = (rgb, dets, info, frame_size)
             self._cond.notify()
 
-    def _flipped(self):
-        try:
-            return bool(getattr(self.overlay, "cam", None) is not None and self.overlay._flipped())
-        except Exception:
-            return False
+    def on_jpeg(self, data, info):
+        """CameraReceiver jpeg listener: keeps the last frames' JPEGs while recording."""
+        rec = self.rec
+        if rec is None or not rec.on or info is None:
+            return
+        seq = info.seq
+        if seq in self._want:
+            del self._want[seq]
+            rec.jpeg(seq, data)
+            return
+        self._jpegs[seq] = data
+        while len(self._jpegs) > 20:
+            self._jpegs.popitem(last=False)
 
     def _camera_loop(self):
         while True:
@@ -131,6 +266,7 @@ class PeopleService:
                 time.sleep(0.5)
 
     def _camera(self, rgb, dets, info, frame_size):
+        t_start = time.monotonic()
         t_ns = getattr(info, "jetson_ns", None) or time.monotonic_ns()
         t = t_ns / 1e9
         theta = self.deck.at(t_ns)
@@ -139,14 +275,15 @@ class PeopleService:
             rate = PT.wrap180(theta - self._last_cam[1]) / (t - self._last_cam[0])
         self._last_cam = (t, theta)
         dets = [d._asdict() if hasattr(d, "_asdict") else dict(d) for d in dets]
-        frame_size = frame_size or (1640, 1232)
+        frame_size = tuple(frame_size or (1640, 1232))
         img_hw = rgb.shape[:2]
-        cam = getattr(self.overlay, "cam", None)  # set once the first mic message came
-        flipped = self._flipped()
-        persons = PT.boxes_to_people(dets, cam, flipped) if cam is not None else []
+        cam = self._camera_model()
+        self._set_fov(cam)
+        flipped = self._flipped(cam) if cam is not None else False
         pdets = [d for d in dets if d.get("name", "person") == "person"]
+        persons = PT.boxes_to_people(pdets, cam, flipped) if cam is not None else []
         q = A.quality(pdets, frame_size, img_hw, rate)
-        good = [i for i, qq in enumerate(q) if qq > 0]
+        good = [i for i, qq in enumerate(q) if qq > 0 and i < len(persons)]
         t0 = time.monotonic()
         vecs = self.embedder.embed(rgb, [A.letterbox_rect(pdets[i]["box"], frame_size, img_hw) for i in good],
                                    frame_size=frame_size, flipped=flipped) if good else []
@@ -156,17 +293,51 @@ class PeopleService:
             self.stats["embed_ms"] = round(ms if e is None else 0.9 * e + 0.1 * ms, 2)
         for i, v in zip(good, vecs):
             persons[i]["vec"], persons[i]["q"] = v, q[i]
+        boxes = []
         with self.lock:
             self.tracker.camera(t, theta, persons)
-            for p in persons:
-                if p.get("vec") is None:
-                    continue
-                tr = next((x for x in self.tracker.tracks if x.box is p["box"] and x.seen == t), None)
-                if tr is not None:
+            tracks = {id(x.box): x for x in self.tracker.tracks if x.seen == t}
+            for d, p in zip(pdets, persons):
+                tr = tracks.get(id(p["box"]))
+                if tr is not None and p.get("vec") is not None:
                     self.book.observe(t, tr.id, p["vec"], p["q"])
                     self.stats["samples"] += 1
+                boxes.append((d, p, tr))
             self._after(t, theta)
+            out = []
+            for d, p, tr in boxes:
+                pid = self.book.who(tr.id) if tr is not None and tr.confirmed else None
+                pid = None if pid is None else self.book.resolve(pid)
+                out.append({"box": [round(float(x), 5) for x in d["box"]], "tid": None if tr is None else tr.id,
+                            "pid": pid, "label": self.book.label(pid) if pid is not None else None,
+                            "good": p.get("vec") is not None})
+        self.frame_ids = {"seq": getattr(info, "seq", None), "t": round(t, 3), "boxes": out}
+        rec = self.rec
+        if rec is not None and rec.on:
+            seq = getattr(info, "seq", None)
+            jpeg = rec.want_jpeg() and seq is not None
+            rec.write({"type": "cam", "t": round(t, 4), "seq": seq, "theta": round(theta, 3),
+                       "rate": round(rate, 2), "frame": list(frame_size), "img_hw": list(img_hw),
+                       "flipped": flipped, "jpeg": jpeg,
+                       "dets": [{"box": [round(float(x), 5) for x in d["box"]], "conf": round(float(d.get("conf") or 0), 3)}
+                                for d in pdets],
+                       "persons": [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in p.items()
+                                    if k in ("deg", "width", "cut")} for p in persons],
+                       "q": q, "ids": [(b["tid"], b["pid"]) for b in out]})
+            if jpeg:
+                data = self._jpegs.pop(seq, None)
+                if data is not None:
+                    rec.jpeg(seq, data)
+                else:
+                    self._want[seq] = t + 2.0
+                    for s in [s for s, dl in self._want.items() if dl < t]:
+                        del self._want[s]
+        ms = (time.monotonic() - t_start) * 1000
+        e = self.stats["frame_ms"]
+        self.stats["frame_ms"] = round(ms if e is None else 0.9 * e + 0.1 * ms, 2)
         self.stats["frames"] += 1
+        with self._live:
+            self._live.notify_all()
 
     def _sound_loop(self, period=1 / 12):
         while True:
@@ -180,6 +351,10 @@ class PeopleService:
                 with self.lock:
                     self.tracker.sound(t_ns / 1e9, theta, peaks)
                     self._after(t_ns / 1e9, theta)
+                rec = self.rec
+                if rec is not None and rec.on and peaks:
+                    rec.write({"type": "snd", "t": round(t_ns / 1e9, 4), "theta": round(theta, 3),
+                               "peaks": [(round(float(d), 2), round(float(r), 3)) for d, r in peaks]})
             except Exception:
                 log.exception("people: sound update failed")
                 time.sleep(0.5)
@@ -214,12 +389,15 @@ class PeopleService:
     def speech(self, ev):
         if self.speech_sources and ev.get("source") not in self.speech_sources:
             return None
+        rec = self.rec
+        if rec is not None and rec.on and ev.get("type") in ("final", "partial"):
+            rec.write({"type": "speech", "t": round(time.monotonic(), 4), "ev": ev})
         with self.lock:
             line = self.conv.speech(ev, self.deck.at)
             if line is not None and line["final"]:
                 self.stats["speech"] += 1
-                log.info("said by %s: %s", self.book.label(self.conv.pid(line)) if self.conv.pid(line) else "?",
-                         line["text"][:80])
+                pid = self.conv.pid(line)
+                log.info("said by %s: %s", self.book.label(pid) if pid is not None else "?", line["text"][:80])
             self.version += 1
         return line
 
@@ -232,14 +410,45 @@ class PeopleService:
             sp = self.tracker.speaker(t)
             for p in ppl:
                 pid = self.book.who(p["id"])
+                pid = None if pid is None else self.book.resolve(pid)
                 p["pid"] = pid
                 p["label"] = self.book.label(pid) if pid is not None else None
             return {"t": round(t, 3), "deck": round(theta, 1), "fov": list(self.tracker.fov),
                     "people": ppl, "speaker": None if sp is None else sp.id,
-                    "identities": self.book.snapshot(t),
+                    "identities": self.book.snapshot(t), "separation": self.book.separation(),
                     "events": [(round(a, 2), b) for a, b in
-                               (self.tracker.events[-8:] + self.book.events[-12:])][-16:],
-                    "stats": dict(self.stats)}
+                               sorted(self.tracker.events[-10:] + self.book.events[-16:])][-20:],
+                    "stats": dict(self.stats), "rec": self.rec.status() if self.rec else None}
+
+    def live(self):
+        """For the camera page: the last frame's boxes with their person, and everyone with
+        an identity: in view (the camera sees them now), out (outside the picture, rel deg
+        from its middle, >0 = counterclockwise) or gone (last seen inside the picture, not
+        any more: they left, or the tracker lost them)."""
+        t = time.monotonic()
+        with self.lock:
+            theta = self.deck.at(int(t * 1e9))
+            fc, half = self.tracker.fov_centre, self.tracker.fov_half
+            tracks = {p["id"]: p for p in self.tracker.people(t, theta)}
+            people = []
+            for ident in sorted(self.book.ids.values(), key=lambda x: x.pid):
+                if ident.deg is None:
+                    continue
+                p = tracks.get(ident.track) if ident.track is not None else None
+                rel = PT.wrap180(ident.deg - theta - fc)
+                seen = p is not None and p["kind"] == "seen"
+                where = "in view" if seen else ("gone" if abs(rel) < half else "out")
+                age = None if ident.t_deg is None else round(t - ident.t_deg, 1)
+                if where == "gone" and age is not None and age > 120:
+                    continue
+                people.append({"pid": ident.pid, "label": ident.label, "rel": round(rel, 1),
+                               "in_view": seen, "where": where, "kind": p["kind"] if p else "away",
+                               "talking": bool(p and p["talking"]), "age": age})
+            cal = self.book.calib.summary()
+        f = self.frame_ids or {}
+        return {"seq": f.get("seq"), "boxes": f.get("boxes", []), "people": people,
+                "calib": {"verdict": cal["verdict"], "d": cal["d"]},
+                "rec": self.rec.status() if self.rec else None}
 
     def conversation(self, n=100):
         with self.lock:
@@ -247,21 +456,45 @@ class PeopleService:
 
     def set_name(self, pid, name):
         with self.lock:
-            return self.book.set_name(int(pid), name)
+            ok = self.book.set_name(int(pid), name)
+        if ok and self.rec is not None and self.rec.on:
+            self.rec.write({"type": "name", "t": round(time.monotonic(), 4), "pid": int(pid), "name": name})
+        return ok
+
+    def record(self, on):
+        if on and (self.rec is None or not self.rec.on):
+            self.rec = Recorder(os.path.abspath(self.rec_dir))
+            cam = self._camera_model()
+            ov = self.overlay
+            self.rec.write({"type": "meta", "t": round(time.monotonic(), 4), "wall": time.time(),
+                            "embedder": self.stats["embedder"], "fov": list(self.tracker.fov),
+                            "camera_cfg": getattr(ov, "camera_cfg", None),
+                            "aspect": float(ov.aspect_fn() or 4 / 3) if getattr(ov, "aspect_fn", None) else None,
+                            "flipped": self._flipped(cam) if cam is not None else False,
+                            "names": {x.pid: x.name for x in self.book.ids.values() if x.name}})
+            log.info("people: recording to %s", self.rec.dir)
+        elif not on and self.rec is not None and self.rec.on:
+            self.rec.close()
+            log.info("people: recording stopped: %s", self.rec.status())
+        return self.rec.status() if self.rec else {"on": False}
 
     # -- running ------------------------------------------------------------------------
     def start(self, rx=None):
-        """Threads, the HTTP server, and (with rx, the CameraReceiver) hooking into its
-        detector as soon as it is loaded (the first TensorRT build takes minutes)."""
+        """Threads, the HTTP server (if a port is given), and (with rx, the CameraReceiver)
+        hooking into its detector as soon as it is loaded (the first TensorRT build takes
+        minutes) and into its JPEGs (for recording)."""
         for fn in (self._camera_loop, self._sound_loop, self._speech_loop):
             threading.Thread(target=fn, daemon=True, name="people-" + fn.__name__.strip("_")).start()
         if rx is not None:
             threading.Thread(target=self._attach, args=(rx,), daemon=True, name="people-attach").start()
+            if hasattr(rx, "jpeg_listeners"):
+                rx.jpeg_listeners.append(self.on_jpeg)
         if self.port:
             ThreadingHTTPServer.daemon_threads = True
             srv = ThreadingHTTPServer(("0.0.0.0", self.port), make_handler(self))
             threading.Thread(target=srv.serve_forever, daemon=True, name="people-http").start()
-            log.info("people: page on port %d (%s)", self.port, getattr(self.embedder, "name", "?"))
+            log.info("people: page on port %d", self.port)
+        log.info("people: on (%s)", self.stats["embedder"])
 
     def _attach(self, rx):
         while getattr(rx, "detector", None) is None:
@@ -287,82 +520,123 @@ def dumps(o):
     return json.dumps(o, default=_jsonable).encode()
 
 
+def _send(h, code, ctype, body):
+    h.send_response(code)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(body)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    h.wfile.write(body)
+
+
+def _sse(h, fn, period, cond=None):
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream")
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    try:
+        while True:
+            h.wfile.write(b"data: " + dumps(fn()) + b"\n\n")
+            h.wfile.flush()
+            if cond is not None:
+                with cond:
+                    cond.wait(0.5)          # a new frame, or every 0.5 s
+                time.sleep(period)          # at most 1 / period a second
+            else:
+                time.sleep(period)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+
+
+def route(svc, h, method, sub):
+    """Serve one request for the people service. sub: the path below its prefix ("/",
+    "/live", ...); h: the BaseHTTPRequestHandler. Used by the receiver's own server under
+    /people and by make_handler()."""
+    sub = sub.split("?")[0] or "/"
+    if method == "GET":
+        if sub in ("/", "/index.html"):
+            return _send(h, 200, "text/html; charset=utf-8", PAGE.encode())
+        if sub == "/state.json":
+            return _send(h, 200, "application/json", dumps(svc.snapshot()))
+        if sub == "/conversation.json":
+            return _send(h, 200, "application/json", dumps(svc.conversation()))
+        if sub == "/events":
+            def full():
+                snap = svc.snapshot()
+                snap["conversation"] = svc.conversation(30)
+                return snap
+            return _sse(h, full, 0.2)
+        if sub == "/live":
+            return _sse(h, svc.live, 0.1, svc._live)
+        return _send(h, 404, "text/plain", b"not found")
+    if method == "POST":
+        try:
+            n = int(h.headers.get("Content-Length") or 0)
+            body = json.loads(h.rfile.read(n) or b"{}")
+        except ValueError:
+            return _send(h, 400, "text/plain", b"bad json")
+        if sub == "/name":
+            try:
+                ok = svc.set_name(body["pid"], body.get("name"))
+            except (KeyError, TypeError, ValueError):
+                return _send(h, 400, "text/plain", b'want {"pid": 2, "name": "..."}')
+            return _send(h, 200 if ok else 404, "application/json", dumps({"ok": ok}))
+        if sub == "/record":
+            return _send(h, 200, "application/json", dumps(svc.record(bool(body.get("on")))))
+        return _send(h, 404, "text/plain", b"not found")
+    return _send(h, 405, "text/plain", b"method not allowed")
+
+
 def make_handler(svc):
+    """A server of its own (--people-port): the same routes at the root."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code, ctype, body):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-
         def do_GET(self):
-            path = self.path.split("?")[0]
-            if path == "/":
-                return self._send(200, "text/html; charset=utf-8", PAGE.encode())
-            if path == "/people.json":
-                return self._send(200, "application/json", dumps(svc.snapshot()))
-            if path == "/conversation.json":
-                return self._send(200, "application/json", dumps(svc.conversation()))
-            if path == "/people":
-                return self._sse()
-            self._send(404, "text/plain", b"not found")
+            p = self.path
+            route(svc, self, "GET", p[len("/people"):] if p.startswith("/people") else p)
 
         def do_POST(self):
-            if self.path.split("?")[0] != "/people/name":
-                return self._send(404, "text/plain", b"not found")
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n) or b"{}")
-                ok = svc.set_name(body["pid"], body.get("name"))
-            except (ValueError, KeyError, TypeError):
-                return self._send(400, "text/plain", b"want {\"pid\": 2, \"name\": \"...\"}")
-            self._send(200 if ok else 404, "application/json", dumps({"ok": ok}))
-
-        def _sse(self):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            try:
-                while True:
-                    snap = svc.snapshot()
-                    snap["conversation"] = svc.conversation(30)
-                    self.wfile.write(b"data: " + dumps(snap) + b"\n\n")
-                    self.wfile.flush()
-                    time.sleep(0.2)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                pass
+            p = self.path
+            route(svc, self, "POST", p[len("/people"):] if p.startswith("/people") else p)
 
     return Handler
 
 
 PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>People · who said what</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;font:14px system-ui,sans-serif;background:#111;color:#ddd;display:flex;height:100vh}
-#map{flex:0 0 46%;display:flex;align-items:center;justify-content:center}
+#map{flex:0 0 46%;display:flex;flex-direction:column;align-items:center;justify-content:center}
 #side{flex:1;display:flex;flex-direction:column;border-left:1px solid #333;min-width:0}
-h2{font-size:13px;font-weight:600;color:#999;margin:10px 14px 6px;text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:12px;font-weight:600;color:#999;margin:10px 14px 6px;text-transform:uppercase;letter-spacing:.05em}
 #tx{flex:1;overflow:auto;padding:0 14px}
 .line{margin:6px 0;line-height:1.35}.who{font-weight:600;margin-right:6px}.partial{color:#888;font-style:italic}
-.meta{color:#666;font-size:11px;margin-left:6px}
+.meta{color:#777;font-size:11px;margin-left:6px}
 #ids{padding:0 14px 8px;display:flex;flex-wrap:wrap;gap:6px}
-.id{border:1px solid #444;border-radius:12px;padding:2px 9px;cursor:pointer}
-#ev{font:11px ui-monospace,monospace;color:#777;padding:0 14px 10px;max-height:22vh;overflow:auto;white-space:pre}
+.id{border:2px solid #444;border-radius:14px;padding:3px 10px;cursor:pointer;background:#1b1b1b}
+.id:hover{background:#262626}
+#ev{font:11px ui-monospace,monospace;color:#888;padding:0 14px 10px;max-height:24vh;overflow:auto;white-space:pre}
+#bar{display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid #333;flex-wrap:wrap}
+button{background:#222;color:#ddd;border:1px solid #555;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit}
+button.on{background:#7a1d1d;border-color:#c33}
+#sep{font-size:12px;color:#aaa;padding:0 14px 6px}
+.good{color:#5c5}.fair{color:#db3}.poor{color:#e55}
+a{color:#8bf}
 </style></head><body>
-<div id="map"><canvas id="c" width="560" height="560"></canvas></div>
-<div id="side"><h2>People</h2><div id="ids"></div><h2>Who said what</h2><div id="tx"></div>
+<div id="map"><canvas id="c" width="560" height="560"></canvas><div id="stats" class="meta"></div></div>
+<div id="side">
+<div id="bar"><button id="rec">Record</button><span id="recst" class="meta"></span>
+<span style="flex:1"></span><a href="../">camera page</a></div>
+<h2>People <small class="meta">click to name</small></h2><div id="ids"></div>
+<h2>Does appearance tell them apart?</h2><div id="sep"></div>
+<h2>Who said what</h2><div id="tx"></div>
 <h2>Decisions</h2><div id="ev"></div></div>
 <script>
-const COL=['#4e9be6','#f08a4b','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#c2c2c2'];
+const COL=['#4e9be6','#f08a4b','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#d3d3d3','#ff7fbf','#9acd32'];
 const col=pid=>pid==null?'#777':COL[(pid-1)%COL.length];
 const cv=document.getElementById('c'), g=cv.getContext('2d');
 let last=null;
@@ -371,51 +645,71 @@ function draw(s){
   // room frame, seen from above, 0 deg to the right, counterclockwise
   const xy=(deg,r)=>[cx+r*Math.cos(deg*Math.PI/180), cy-r*Math.sin(deg*Math.PI/180)];
   g.strokeStyle='#333'; g.beginPath(); g.arc(cx,cy,R,0,7); g.stroke();
-  // the picture's wedge, turned with the deck
-  const a=s.fov[0]+s.deck, b=s.fov[1]+s.deck;
-  g.fillStyle='rgba(255,255,255,0.06)'; g.beginPath(); g.moveTo(cx,cy);
+  const a=s.fov[0]+s.deck, b=s.fov[1]+s.deck;          // the picture's wedge, turned with the deck
+  g.fillStyle='rgba(255,255,255,0.07)'; g.beginPath(); g.moveTo(cx,cy);
   for(let k=0;k<=24;k++){const d=a+((((b-a)%360)+360)%360-360)*k/24; const p=xy(d,R); g.lineTo(p[0],p[1]);}
   g.closePath(); g.fill();
   g.fillStyle='#555'; g.beginPath(); g.arc(cx,cy,10,0,7); g.fill();
   for(const p of s.people){
     const [x,y]=xy(p.deg,R*0.78), c=col(p.pid);
-    g.globalAlpha=p.kind==='seen'?1:0.55;
+    g.globalAlpha=p.kind==='seen'?1:0.5;
     g.fillStyle=c; g.beginPath(); g.arc(x,y,p.talking?16:11,0,7); g.fill();
     if(p.kind==='sound'){g.strokeStyle='#999'; g.setLineDash([3,3]); g.beginPath(); g.arc(x,y,14,0,7); g.stroke(); g.setLineDash([]);}
     g.globalAlpha=1; g.fillStyle='#fff'; g.font='600 13px system-ui'; g.textAlign='center';
     g.fillText(p.label||('#'+p.id),x,y-20);
-    g.fillStyle='#888'; g.font='11px system-ui'; g.fillText(p.kind,x,y+26);}
+    g.fillStyle='#888'; g.font='11px system-ui'; g.fillText(p.kind+' #'+p.id,x,y+26);}
 }
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function render(s){
   draw(s);
   document.getElementById('ids').innerHTML=s.identities.map(i=>
-    `<span class="id" data-pid="${i.pid}" style="border-color:${col(i.pid)}">${i.label}`+
-    `<span class="meta">${i.track!=null?'here':'away'} · ${i.talk_s}s</span></span>`).join('');
+    `<span class="id" data-pid="${i.pid}" style="border-color:${col(i.pid)}">${esc(i.label)}`+
+    `<span class="meta">${i.track!=null?'here':'away'} · ${i.samples} looks · ${i.talk_s}s talk</span></span>`).join('');
+  const sp=s.separation||{}, c=sp.calib||{};
+  const pairs=(sp.pairs||[]).filter(p=>p.llr>-3).sort((a,b)=>b.llr-a.llr).slice(0,4)
+    .map(p=>`${esc(lab(s,p.a))}~${esc(lab(s,p.b))} ${p.sim.toFixed(2)}`).join(', ');
+  document.getElementById('sep').innerHTML=c.verdict?`<span class="${c.verdict}">${c.verdict}</span>`+
+    ` · same person ${(+c.pos).toFixed(2)}, different people ${(+c.neg).toFixed(2)} (d' ${(+c.d).toFixed(1)}; `+
+    `${c.n_pos} / ${c.n_neg} comparisons) · threshold ${(+c.mid).toFixed(2)}`+
+    (pairs?`<br>most alike: ${pairs}`:''):'';
   const tx=document.getElementById('tx'), atEnd=tx.scrollTop+tx.clientHeight>=tx.scrollHeight-20;
   tx.innerHTML=(s.conversation||[]).map(l=>`<div class="line ${l.final?'':'partial'}">`+
-    `<span class="who" style="color:${col(l.pid)}">${l.label||'?'}</span>${esc(l.text)}`+
+    `<span class="who" style="color:${col(l.pid)}">${esc(l.label||'?')}</span>${esc(l.text)}`+
     `<span class="meta">${l.room_deg!=null?l.room_deg.toFixed(0)+'°':''}${l.conf!=null?' · '+Math.round(100*l.conf)+'%':''}</span></div>`).join('');
   if(atEnd) tx.scrollTop=tx.scrollHeight;
-  document.getElementById('ev').textContent=s.events.map(e=>e[0].toFixed(1)+'  '+e[1]).join('\n');
+  document.getElementById('ev').textContent=s.events.slice().reverse().map(e=>e[0].toFixed(1)+'  '+e[1]).join('\n');
+  const st=s.stats||{};
+  document.getElementById('stats').textContent=`${st.embedder} · ${st.frames} frames · ${st.samples} looks · `+
+    `${st.frame_ms??'-'} ms per frame · transcriber ${st.speech_ok?'connected':'not connected'}`;
+  const r=s.rec, rb=document.getElementById('rec');
+  rb.classList.toggle('on',!!(r&&r.on)); rb.textContent=r&&r.on?'Stop recording':'Record';
+  document.getElementById('recst').textContent=r?(r.on?`${r.s}s · ${r.frames} frames · ${r.mb} MB → ${r.dir}`:
+    `last: ${r.dir} (${r.frames} frames, ${r.mb} MB)${r.stopped?' — '+r.stopped:''}`):'';
 }
-const esc=t=>t.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const lab=(s,pid)=>{const i=s.identities.find(x=>x.pid===pid); return i?i.label:'P'+pid;};
 document.getElementById('ids').onclick=e=>{const el=e.target.closest('.id'); if(!el) return;
   const name=prompt('Name for this person:'); if(name==null) return;
-  fetch('/people/name',{method:'POST',body:JSON.stringify({pid:+el.dataset.pid,name})});};
-new EventSource('/people').onmessage=e=>{try{last=JSON.parse(e.data); render(last);}catch(_){}};
+  fetch('name',{method:'POST',body:JSON.stringify({pid:+el.dataset.pid,name})});};
+document.getElementById('rec').onclick=()=>fetch('record',{method:'POST',
+  body:JSON.stringify({on:!(last&&last.rec&&last.rec.on)})});
+new EventSource('events').onmessage=e=>{try{last=JSON.parse(e.data); render(last);}catch(err){console.error(err);}};
 </script></body></html>"""
 
 
 def selftest():
     """No camera or mics: synthetic frames through the whole service (embedding, tracker,
-    identities, speech attribution) with a fake overlay and detector."""
+    identities, speech attribution, the live feed, recording) with a fake overlay."""
     import sys
+    import tempfile
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "comms", "jetson"))
     import sound_overlay as SO
 
     class FakeOverlay:
         def __init__(self):
-            self.cam = SO.CameraModel(None, 4 / 3)
+            self.cam = None               # no mic message yet: the service makes its own
+            self.camera_cfg = None
+            self.aspect_fn = lambda: 4 / 3
+            self.rotation_fn = lambda: 0
             self._lock = threading.Lock()
             self._angles = []
             self.peaks = []
@@ -423,46 +717,55 @@ def selftest():
         def _deck_at(self, t_ns):
             return ("s1", 0.0)
 
-        def _flipped(self):
-            return False
-
         def sources(self):
             return list(self.peaks)
 
     ov = FakeOverlay()
-    svc = PeopleService(ov, port=0, speech_url="http://127.0.0.1:9/none")
+    tmp = tempfile.mkdtemp()
+    svc = PeopleService(ov, port=0, speech_url="http://127.0.0.1:9/none", rec_dir=tmp)
     rng = np.random.default_rng(0)
     looks = [A.Look(rng, shirt=0), A.Look(rng, shirt=1)]
-    boxes = [[0.25, 0.25, 0.40, 0.95], [0.60, 0.25, 0.75, 0.95]]
+    boxes = [[0.25, 0.35, 0.40, 0.95], [0.60, 0.35, 0.75, 0.95]]
     fs, hw = (1640, 1232), (640, 640)
     t_ns = time.monotonic_ns()
+    cam = SO.CameraModel(None, 4 / 3)
 
     class Info:
         pass
+    svc.record(True)
     for k in range(40):
         img = np.full((640, 640, 3), 120, np.uint8)
         for lk, b in zip(looks, boxes):
             r = A.letterbox_rect(b, fs, hw)
-            img[r[1]:r[3], r[0]:r[2]] = lk.render(r[3] - r[1], r[2] - r[0], rng, bg=(120, 120, 120))
+            m = 12
+            pic = lk.render(r[3] - r[1], r[2] - r[0], rng, bg=(120, 120, 120), margin=m)
+            img[r[1]:r[3], r[0] - m:r[2] + m] = pic
         info = Info()
         info.jetson_ns = t_ns + int(k * 1e9 / 10)
+        info.seq = 1000 + k
+        svc.on_jpeg(b"\xff\xd8fake\xff\xd9", info)
         dets = [{"cls": 0, "name": "person", "conf": 0.9, "box": b} for b in boxes]
         svc._camera(img, dets, info, fs)
         if k >= 20:                       # the left person talks
-            deg_left = PT.boxes_to_people([dets[0]], ov.cam)[0]["deg"]
+            deg_left = PT.boxes_to_people([dets[0]], cam)[0]["deg"]
             with svc.lock:
                 svc.tracker.sound(info.jetson_ns / 1e9, 0.0, [(deg_left, 1.0)])
                 svc._after(info.jetson_ns / 1e9, 0.0)
     snap = json.loads(dumps(svc.snapshot()))
+    live = json.loads(dumps(svc.live()))
     ok = True
 
     def check(name, cond):
         nonlocal ok
         print(("ok    " if cond else "FAIL  ") + name)
         ok &= bool(cond)
-    check("two people with identities", len(snap["identities"]) == 2
-          and all(p["pid"] is not None for p in snap["people"]))
-    check(f"embedding is quick ({snap['stats']['embed_ms']} ms per frame)", (snap["stats"]["embed_ms"] or 99) < 50)
+    check("two people with identities, without a mic message (own camera model)",
+          len(snap["identities"]) == 2 and all(p["pid"] is not None for p in snap["people"]))
+    check(f"embedding is quick ({snap['stats']['embed_ms']} ms per frame, all {snap['stats']['frame_ms']} ms)",
+          (snap["stats"]["embed_ms"] or 99) < 50)
+    check("the live feed has each box with its person", len(live["boxes"]) == 2
+          and len({b["pid"] for b in live["boxes"]}) == 2 and all(b["label"] for b in live["boxes"])
+          and live["boxes"][0]["box"] == boxes[0])
     left = min(snap["people"], key=lambda p: abs(PT.wrap180(p["deg"] - deg_left)))
     ev = {"type": "final", "utt": 1, "source": "tcp:5701", "text": "hello there",
           "t_start_ns": t_ns + int(2.2e9), "t_end_ns": t_ns + int(3.5e9), "deg": deg_left}
@@ -471,6 +774,13 @@ def selftest():
           and svc.conv.pid(line) == left["pid"])
     svc.set_name(left["pid"], "Kai")
     check("names show in the transcript", svc.conversation()[-1]["label"] == "Kai")
+    st = svc.record(False)
+    lines = [json.loads(x) for x in open(os.path.join(st["dir"], "events.jsonl"))]
+    kinds = collections.Counter(x["type"] for x in lines)
+    check(f"recording: {dict(kinds)}, {st['frames']} frames",
+          kinds["meta"] == 1 and kinds["cam"] == 40 and kinds["speech"] == 1 and kinds["name"] == 1
+          and st["frames"] == 20)
+    shutil.rmtree(tmp, ignore_errors=True)
     print("all ok" if ok else "FAILED")
     return ok
 

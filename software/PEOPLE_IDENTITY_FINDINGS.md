@@ -1,6 +1,6 @@
 # Who is who, and who said what: findings
 
-Status (2026-12-06): written and tested in simulation only. Nothing has run on the Jetson yet, and real camera crops are untested. Code is in `software/tracking/`: `appearance.py`, `identity.py`, `conversation.py` and `people_service.py`. The bench is `tools/sim_identity.py`. Usage and file details are in [tracking/README.md](tracking/README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
+Status (2026-12-06, night): second round done, ready for the first test on the deck ([PEOPLE_TEST_PLAN.md](PEOPLE_TEST_PLAN.md)). Still tested in simulation and in the laptop preview of the camera page only: nothing has run on the Jetson, and real camera crops are untested. Code is in `software/tracking/`: `appearance.py`, `identity.py`, `conversation.py` and `people_service.py`. The bench is `tools/sim_identity.py`, the replay of recorded sessions `tools/replay_people.py`. Usage and file details are in [tracking/README.md](tracking/README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
 
 ## The question
 
@@ -16,7 +16,7 @@ Yes, partly. What works:
 - **Two cues decide who is who.** Appearance (colours of hair, top and trousers) carries the identity across the gaps when the camera looks away. Position covers people who are only heard. Neither cue is enough alone.
 - **Each sentence is judged at the moment it was spoken.** That is 0.5–3 s before Whisper delivers it, when the deck may already have turned.
 
-In simulation this labels 86–98 % of sentences correctly for seated groups, including a voice from behind the deck. Moving crowds are much harder (27–66 %). In every scene it does better than using the tracker's IDs directly.
+In simulation, after the second round: for seated groups, including a meeting where people slowly change seats, 85–92 % of the people in the picture show the right name and 88–90 % of sentences go to the right person (100 % for a voice from behind the deck). Moving crowds are harder (46–80 % of sentences). In every scene it does better than using the tracker's IDs directly. Real camera crops are the big unknown; the people page measures how well appearance separates the people in the room as it runs.
 
 ## What we found
 
@@ -71,7 +71,88 @@ Each sentence comes with `t_start_ns`/`t_end_ns` (Jetson monotonic time) and the
 
 The first metric rewarded giving each person many IDs: every fragment looked "pure". The bench now pairs names and people one to one, the way diarisation is scored. A person split into three names counts as wrong for two of them. All numbers here use that metric.
 
-## Results (simulation, 4 seeds, `tools/sim_identity.py`)
+## Second round: ready for 4 people on the deck
+
+The goal for the first test: at least 4 people each keep one name while the deck turns to whoever speaks and people shift around slowly. Nobody runs. A new bench scene, **meeting**, models it: 5 people seated, one shifts 35° along the table, one walks over to another place, one leaves for 15 s and comes back to a different seat. The bench now also scores **shown**: of the people in the picture, the share whose name on the page is theirs. The tracker gets the deck angle 30 ms late with a slowly drifting 0.5° offset, as a real servo feed would arrive.
+
+### 8. The main failure was polluted galleries, not similar-looking people
+
+Two people who looked nothing alike (similarity 0.22) still traded names. The trace showed why:
+- the tracker slid a track onto the neighbour (mostly while the deck turned, when no crop is good enough to check);
+- the identity learned a few of the neighbour's crops;
+- it compared each crop with its 3 best gallery matches, so those few stray crops were enough to make the neighbour "look like" it;
+- its remembered position followed the wrong track too, so place agreed as well.
+
+What fixed it:
+- **Learn only from confirmed crops:** an identity learns from a track only while that track's look confirms it, not while it is bound by place alone.
+- **Undo a slide:** when a track's last 3 crops don't look like its identity, the binding is cut at once. The crops learned from that track lately that don't fit the rest are taken back out, and the identity's place goes back to where its look last confirmed it.
+- **Robust comparison:** each crop is compared with the mean of its best matches over a fifth of the gallery, not its best 3.
+- **Self-cleaning galleries:** a gallery drops crops that don't fit itself.
+
+A wrong person's name on someone now shows in 2–3 % of the frames (it was 6–13 % in the hardest runs).
+
+### 9. Stale tracks were holding on to names
+
+When someone was heard before being seen, or found again after the deck turned away, the tracker sometimes kept their old "remembered" track next to a new one. That old track kept the name, because the current binding gets a bonus and its stored crops still matched, so the person in view got a second name. Fixes:
+- The bonus fades while a track goes unseen.
+- A track in view that clearly looks like someone whose name sits on a track out of sight takes the name, and the tracker folds the old track into it.
+- "Seen at the same time" (which blocks merging two names for good) only counts when both looks are confirmed, so a slid track can't block the merge that later fixes the split.
+
+### 10. Thresholds now come from the room, not from rendered people
+
+The appearance thresholds were tuned on rendered people, and a re-ID network would have a different scale altogether. Two kinds of comparisons come for free while it runs:
+- *same person:* a track's new crop against its own crops from a moment ago;
+- *different people:* two people in the same frame.
+
+From those it sets the score's midpoint and scale, the learning gate, the switch threshold and the merge threshold. In every simulated scene it lands on what was tuned by hand (threshold 0.58–0.61). On the deck, the people page shows the measured numbers and a verdict (good / fair / poor), so the first minutes of the test answer the biggest open question: does colour tell these people apart?
+
+### 11. Bands in body proportions, not shares of the box
+
+A seated person behind a table gives a short box; standing up, a tall one. Fixed shares of the box's height then put the shirt into the "legs" band for one and not the other. Measuring the bands in units of the box's width from the top (head 0.45 w, torso the next 1.05 w) fixes that.
+
+On rendered people sitting and standing, in front of different walls and sometimes in another seat, d′ (how far apart same-person and different-people similarities are, in units of their spread) went from 3.7 to 10.7. Pixels near the box's sides that match the wall beside it count less; that made no difference in the simulation, and it is built so it can't remove a shirt that happens to be the wall's colour.
+
+### 12. The deck angle's timing matters for the tracker
+
+A 30 ms late deck angle while the deck turns at up to 120°/s is several degrees of error for everyone in the frame. On the meeting scene it cut the tracker's own ids from 76 % to 53 % right; the identity layer covered most of it, 90 % → 87 %. Counting camera bearings as less precise while the deck turns helps: the tracker assumes a frame's deck angle may be 20 ms off, so a turn at 120°/s adds 2.4° to the measurement noise.
+
+Taking out the shift a whole frame shares before matching did not help, and was removed.
+
+### 13. What did not work
+
+- **Waiting for a crop:** letting a new track wait up to 2 s for a crop before the tracker takes it for someone out of sight. Fewer wrong merges, but more people without a name for longer: 80 % shown instead of 86 %.
+- **Naming without a crop:** giving someone a name after 1.5 s in view without any good crop. More split names, so it was taken out.
+
+### Second-round results (simulation, 4 seeds)
+
+| Scene | Tracker ids alone: shown / said | First version: shown / said | **Now: shown / said** | Names per person (now) |
+|---|---|---|---|---|
+| **Meeting** (5 seated, 2 change seats slowly, 1 leaves and comes back) | 61 % / 60 % | 72 % / 74 % | **85 % / 88 %** | 2.40 |
+| 4 people at a table, deck follows the speaker | 78 % / 73 % | 77 % / 85 % | **92 % / 90 %** | **1.00** |
+| Party: 6 sitting, walking, entering, leaving | 36 % / 39 % | 59 % / 56 % | **82 % / 80 %** | 3.62 |
+| 5 people wandering | 26 % / 22 % | 47 % / 36 % | **75 % / 46 %** | 5.6 |
+| Two people crossing | 63 % / 48 % | 92 % / 61 % | **96 % / 61 %** | 1.92 |
+| Voice behind the deck (radio) | 56 % / 62 % | 87 % / 92 % | **90 % / 100 %** | 1.83 |
+
+**shown** is the share of people in the picture whose name on the page is theirs; **said** is the share of sentences given to the right person. The first version is the committed one from before this round, run on the same bench (with the deck-angle error and the walls), so the columns compare directly. These numbers are lower than the first round's table further down because the bench is harder now.
+
+- **Twins:** with two people in the same shirt colour (`--twins`), meeting is 75 % shown / 78 % said and table 87 % / 84 %. Colour alone can't fix that; a re-ID network should.
+- **Without deck-angle error:** meeting 86 % / 88 %, table 93 % / 92 %.
+- **Cost on the Mac:** about 2–4 ms per frame for everything (vectors 1.7 ms). The people page shows the Jetson's own number.
+
+### What is new around it
+
+- **Names on the camera page:**
+  - each box gets the person's name and colour;
+  - people out of view get a chip at the side they are on, with how far away;
+  - speech bubbles and the transcript carry the name;
+  - Bench > View > People renames people and records.
+- **Recording and replay:** a session recorded on the deck (every detection result, the deck angle, the sound peaks, the transcriber's events, and every 2nd frame as JPEG) replays on the laptop with any embedder or parameters. A contact sheet shows each name's crops over time, to check by eye.
+- **Re-ID network, prepared:** `tools/export_reid.py` exports OSNet to ONNX (needs downloads, not run yet). It runs with TensorRT or onnxruntime, alone or side by side with colour (`--people-reid color+osnet.onnx`). The preprocessing is tested with a stand-in network.
+- **Without mics:** the people service works without the mics running; it makes its own camera model.
+- **Starts with the receiver:** the receiver's service file now includes `--people`.
+
+## Results of the first round (simulation, 4 seeds, no deck-angle error)
 
 Share of sentences given to the right person:
 
@@ -98,12 +179,7 @@ Share of sentences given to the right person:
 
 ## Next steps
 
-1. **First run on the Jetson.**
-   - Run `deploy.sh jetson` and start the receiver with `--people`.
-   - Open http://192.168.55.1:8083/.
-   - Check the same-person similarity on real crops.
-   - Check that the grey-world balance holds in the real room.
-   - Check the "by look" / "by place" decisions in the page's log.
-2. **Tune on real data.** The appearance score midpoint (0.55), the learn gate (0.5) and the switch threshold (0.4) were set on rendered people.
-3. **Person re-ID model.** Export a small model, e.g. OSNet at 256×128, to ONNX, build it with TensorRT, and compare it with the colour descriptor on real crops.
-4. **Record a labelled session.** A few minutes of real conversation, with who spoke when written down by hand, would replace the simulation as the benchmark.
+1. **First run on the deck:** [PEOPLE_TEST_PLAN.md](PEOPLE_TEST_PLAN.md). Deploy, 4 people, about 15 minutes, recorded. The appearance verdict on the people page answers within minutes whether colour is enough in that room.
+2. **Tune on the recording:** `tools/replay_people.py` replays the session in seconds with other parameters or descriptors, and its contact sheet shows whether each name is one person.
+3. **Person re-ID model:** if colour is "fair" or "poor", or for people in similar clothes, export OSNet (`tools/export_reid.py`), compare it on the recording, then use `--people-reid color+osnet.onnx` on the deck.
+4. **Label the recording:** write down who sat where and who spoke when; that turns the recording into the benchmark instead of the simulation.

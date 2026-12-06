@@ -164,7 +164,7 @@ class PersonTracker:
                  sound_memory_s=5.0, talk_hold=0.8, merge_deg=8.0, vel_tau=1.0, max_sigma=35.0,
                  reid_max_deg=60.0, turn_rate=45.0, turn_noise=3.0, spawn_rel=0.5, view_margin=4.0, remember_hits=12,
                  reacquire_s=0.5, width_log=0.2, walking=12.0,
-                 memory_walking_s=8.0):
+                 memory_walking_s=8.0, time_err=0.02, look_wait=0.0):
         """fov: deck bearings of the picture's left and right edge at the horizon
         (SoundOverlay.fov; the default is the deck camera's, about 97 deg wide around 270)."""
         self.set_fov(fov)
@@ -177,7 +177,8 @@ class PersonTracker:
                          turn_rate=turn_rate, turn_noise=turn_noise, spawn_rel=spawn_rel,
                          view_margin=view_margin, remember_hits=remember_hits,
                          reacquire_s=reacquire_s, width_log=width_log, walking=walking,
-                         memory_walking_s=memory_walking_s).items():
+                         memory_walking_s=memory_walking_s, time_err=time_err,
+                         look_wait=look_wait).items():
             setattr(self, k, v)
         self.tracks = []
         self.next_id = 1
@@ -191,6 +192,10 @@ class PersonTracker:
         # or None. Unset, the tracker goes by bearing and box width only.
         self.look_cost = None
         self.same_look = None
+        # time_err: s a frame's deck angle may be off in time (more measurement noise while
+        # the deck turns); look_wait: s a new track may wait for a crop before _reidentify
+        # takes it for someone out of sight (0: decide at once; waiting tested worse)
+        self._pending = {}                # track -> until when it waits
 
     # -- geometry ---------------------------------------------------------------------------
     def set_fov(self, fov):
@@ -277,9 +282,12 @@ class PersonTracker:
                     c += self.look_cost(tr, d)
                 cost[i, j] = c
         used_t, used_d, fresh = set(), set(), []
+        # while the deck turns, the angle it reports is a little late or early for the frame:
+        # every bearing in the frame is off by about rate x timing error
+        r_turn = (self.time_err * self.deck_rate) ** 2
         for i, j in assign(cost, self.gate ** 2):
             tr, d = self.tracks[i], dets[j]
-            r = rc + ((d["width"] / 2) ** 2 if d.get("cut") else 0.0)   # a cut box's centre is off
+            r = rc + r_turn + ((d["width"] / 2) ** 2 if d.get("cut") else 0.0)   # a cut box's centre is off
             self._update(tr, d["room"], r, rate=not d.get("cut"))
             tr.seen, tr.unseen_view, tr.box = t, 0.0, d["box"]
             if not d.get("cut"):
@@ -336,11 +344,20 @@ class PersonTracker:
         for tr in fresh:
             if tr in self.tracks:
                 self._reidentify(tr, t)
+        for tr, until in list(self._pending.items()):    # waited for a look: try again
+            if tr not in self.tracks:
+                del self._pending[tr]
+            elif tr.seen == t or t > until:
+                self._reidentify(tr, t, final=t > until)
         self._prune(t)
 
-    def _reidentify(self, tr, t):
-        """A track just confirmed near someone out of sight: it is them."""
+    def _reidentify(self, tr, t, final=False):
+        """A track just confirmed near someone out of sight: it is them. With appearance
+        (same_look) but no look of the new track yet (the deck was turning: no crop good
+        enough), and the candidate not right there, it waits up to look_wait s for one."""
+        self._pending.pop(tr, None)
         best, bc = None, None
+        unsure = False
         for c in self.tracks:
             if c is tr or not c.confirmed or c.not_person:
                 continue
@@ -359,9 +376,14 @@ class PersonTracker:
                     if llr < -2.0:
                         continue              # near where they were, but someone else
                     score -= 0.1 * llr
+                elif d > self.merge_deg:
+                    unsure = True
             if bc is None or score < bc:
                 best, bc = c, score
         if best is None:
+            return
+        if unsure and not final:
+            self._pending[tr] = t + self.look_wait
             return
         self.events.append((t, f"#{tr.id} is #{best.id} again"
                             + (" (heard before)" if best.origin == "audio" else "")))
@@ -370,6 +392,22 @@ class PersonTracker:
         best.width = tr.width or best.width
         best.origin, best.not_person, best.hits = "camera", False, max(best.hits, tr.hits)
         self.tracks.remove(tr)
+
+    def absorb(self, old_id, into_id, t=None, why="same person"):
+        """Track old_id is the same person as into_id (identity.IdentityBook found a stale
+        duplicate: a remembered or heard track left behind when someone was found again under
+        a new track): fold its sound history into into_id and drop it. False if either is gone."""
+        old = next((x for x in self.tracks if x.id == old_id), None)
+        into = next((x for x in self.tracks if x.id == into_id), None)
+        if old is None or into is None or old is into:
+            return False
+        if old.heard is not None and (into.heard is None or old.heard > into.heard):
+            into.heard, into.talk = old.heard, max(into.talk, old.talk)
+        into.hits += old.hits
+        into.born = min(into.born, old.born)
+        self.tracks.remove(old)
+        self.events.append((t if t is not None else into.t, f"#{old_id} is #{into_id} ({why})"))
+        return True
 
     # -- sound ----------------------------------------------------------------------------------
     def sound(self, t, theta, peaks):

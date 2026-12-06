@@ -6,6 +6,12 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["software/comms/page_preview.py", "--port", "8090"],
       "port": 8090
+    },
+    {
+      "name": "camera-page-people",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["software/comms/page_preview.py", "--port", "8091", "--people"],
+      "port": 8091
     }
   ]
 }

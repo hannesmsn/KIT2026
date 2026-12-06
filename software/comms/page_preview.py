@@ -10,6 +10,11 @@ fake: a drawn camera picture with two people walking, their YOLO boxes, a sound 
 on the one talking, Whisper partials and finals in German and English, and the settings
 (the real live_settings.py, with a fake transcriber behind it). The page HTML is read
 again from camera_receiver.py on every load, so an edit shows with a browser reload.
+
+    python software/comms/page_preview.py --people  # + names (the real software/tracking
+                                                    #   people service on the drawn picture),
+                                                    #   and a third person who walks out of
+                                                    #   the picture and back
 """
 
 import argparse
@@ -66,12 +71,16 @@ def u_to_deg(u):
 class Scene:
     def __init__(self):
         self.t0 = time.monotonic()
+        self.third = False               # --people: someone who walks out of the picture and back
 
     def people(self):
         t = time.monotonic() - self.t0
         a = 0.30 + 0.08 * math.sin(t / 7)
         b = 0.70 + 0.06 * math.sin(t / 5 + 1)
-        return [(a, 0.42, 0.95), (b, 0.40, 0.88)]     # centre u, top v, bottom v
+        out = [(a, 0.42, 0.95), (b, 0.40, 0.88)]      # centre u, top v, bottom v
+        if self.third:
+            out.append((0.52 + 0.75 * (0.5 - 0.5 * math.cos(2 * math.pi * t / 40)), 0.47, 0.97))
+        return out
 
     def talker(self):
         """Index of who talks now (None in the pauses), switching every 9 s."""
@@ -101,8 +110,9 @@ BACK = Image.fromarray(_backdrop())
 class FakeRx:
     """What CameraReceiver gives the page: JPEG frames, detections, link stats."""
 
-    def __init__(self, fps=12):
+    def __init__(self, fps=12, people=None):
         self.fps = fps
+        self.people = people             # software/tracking/people_service.PeopleService (--people)
         self._jid = 0
         self._jpeg = None
         self._did = 0
@@ -118,8 +128,11 @@ class FakeRx:
             cx, ty, by = u * W, top * H, bot * H
             hw = (by - ty) * 0.2
             g.ellipse([cx - hw * 0.55, ty, cx + hw * 0.55, ty + hw * 1.25], fill=(196, 160, 132))
+            g.ellipse([cx - hw * 0.55, ty, cx + hw * 0.55, ty + hw * 0.5], fill=[(40, 30, 25), (150, 110, 60), (25, 25, 25)][i])
             g.rounded_rectangle([cx - hw, ty + hw * 1.3, cx + hw, by], radius=int(hw * 0.5),
-                                fill=[(70, 92, 130), (130, 70, 60)][i])
+                                fill=[(70, 92, 130), (130, 70, 60), (60, 140, 80)][i])
+            if (cx + hw * 1.15) / W > 0.97:
+                continue                 # (mostly) out of the picture: YOLO doesn't see them
             boxes.append({"cls": 0, "name": "person", "conf": round(0.86 + 0.05 * math.sin(time.time() + i), 2),
                           "box": [round((cx - hw * 1.15) / W, 4), round((ty - 8) / H, 4),
                                   round((cx + hw * 1.15) / W, 4), round(min(by + 6, H) / H, 4)]})
@@ -139,6 +152,14 @@ class FakeRx:
                              "infer_ms": 14.2, "frame": [1640, 1232], "detections": boxes}
                 self._did += 1
                 self._cond.notify_all()
+            if self.people is not None:
+                # what the detector's listeners get: the frame letterboxed to 640x640, its boxes
+                info = types.SimpleNamespace(seq=self._jid, jetson_ns=time.monotonic_ns())
+                im = Image.open(io.BytesIO(data)).convert("RGB").resize((640, 481))
+                rgb = np.zeros((640, 640, 3), np.uint8)
+                rgb[80:561] = np.asarray(im)
+                self.people.on_jpeg(data, info)
+                self.people.on_frame(rgb, [b for b in boxes if b["name"] == "person"], info, (1640, 1232))
             time.sleep(1 / self.fps)
 
     def wait_jpeg(self, last_id, timeout=2.0):
@@ -358,6 +379,8 @@ class FakeWhisper:
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--people", action="store_true",
+                    help="names on the boxes: the real people service (software/tracking) on the drawn picture")
     args = ap.parse_args()
 
     whisper = FakeWhisper()
@@ -366,12 +389,33 @@ def main():
     threading.Thread(target=wsrv.serve_forever, daemon=True).start()
     wurl = "http://127.0.0.1:%d" % wsrv.server_address[1]
 
-    rx, sound = FakeRx(), FakeSound()
+    people = None
+    if args.people:
+        sys.path.insert(0, os.path.join(HERE, "..", "tracking"))
+        import people_service as PS
+        SCENE.third = True
+
+        class Overlay:                   # what the people service reads from SoundOverlay
+            cam, camera_cfg = None, None
+            aspect_fn = staticmethod(lambda: 4 / 3)
+            rotation_fn = staticmethod(lambda: 180)    # the board is mounted upside down, the Pi turns it
+            _lock, _angles = threading.Lock(), []
+
+            def _deck_at(self, t_ns):
+                return ("preview", 0.0)
+
+            def sources(self):
+                who = SCENE.talker()
+                return [] if who is None else [(u_to_deg(SCENE.people()[who][0]), 1.0)]
+        people = PS.PeopleService(Overlay(), speech_url=wurl + "/events",
+                                  rec_dir=os.path.join(tempfile.gettempdir(), "kit2026_preview_rec"))
+        people.start()
+    rx, sound = FakeRx(people=people), FakeSound()
     flink = FakeFlink(sound)
     settings = LS.LiveSettings(os.path.join(tempfile.gettempdir(), "kit2026_preview_settings.json"),
                                whisper_url=wurl)
     Base = CR.make_http_handler(rx, sound, speech_url=wurl + "/events", speech_source="tcp:5701",
-                                flink=flink, settings=settings)
+                                flink=flink, settings=settings, people=people)
 
     class Handler(Base):
         def do_GET(self):

@@ -108,24 +108,53 @@ def rgb_to_hsv(x):
 
 
 class ColorEmbedder:
-    """Body-part colour histograms. Parts are horizontal bands of the box (fractions of its
-    height) and the middle share of its width, which keeps most of the background out.
-    For seated people the lower band is often the table: it weighs less."""
+    """Body-part colour histograms: head/hair, torso, legs, each the middle share of the box's
+    width (that keeps most of the background out).
 
-    # (name, top, bottom, left, right, weight)
+    layout "width" (default): the bands are measured in units of the box's width from its
+    top (head 0.45 w, torso the next 1.05 w, legs below), the proportions of a body. So the
+    same person gives the same bands standing (a tall box) and seated behind a table (a
+    short box cut off by the table: no legs band), and when the table cuts them at another
+    height. layout "fraction": fixed shares of the box's height (the first version).
+
+    bg_sub: the colours just left and right of the box (same rows) are the background behind
+    the person; the share of each band's histogram that looks like them is taken out. So a
+    wall or the table behind two people doesn't make them look alike, and the same person in
+    front of another wall still looks like themself."""
+
+    # layout "fraction": (name, top, bottom, left, right, weight)
     PARTS = (("head", 0.00, 0.16, 0.30, 0.70, 0.6),
              ("torso", 0.17, 0.50, 0.22, 0.78, 1.0),
              ("legs", 0.52, 0.88, 0.28, 0.72, 0.5))
+    # what comparing two vectors typically gives (identity.Calib starts from it and then
+    # measures it on the people in the room): same person, different people
+    PRIOR = {"pos": 0.85, "neg": 0.30}
 
     def __init__(self, hue_bins=16, sat_split=0.55, grey_bins=5, min_sat=0.22, min_val=0.18,
-                 max_px=48 * 24, grey=110.0):
+                 max_px=48 * 24, grey=110.0, layout="width", bg_sub=True, strip=0.3,
+                 bg_max=0.6):
         self.grey = grey                # the picture's mean after white balance (0..255)
         self.hue_bins, self.sat_split, self.grey_bins = hue_bins, sat_split, grey_bins
         self.min_sat, self.min_val = min_sat, min_val
         self.max_px = max_px            # pixels per part after subsampling (speed)
+        self.layout, self.bg_sub, self.strip, self.bg_max = layout, bg_sub, strip, bg_max
         self.part_dim = 2 * hue_bins + grey_bins
         self.dim = self.part_dim * len(self.PARTS)
-        self.name = "color"
+        self.name = "color" + ("" if layout == "width" else "-" + layout) + ("" if bg_sub else "-nobg")
+        self.prior = dict(self.PRIOR)
+
+    def _bands(self, h, w):
+        """[(row0, row1, col0 share, col1 share, weight)] in crop pixels; row1 <= row0 = no band."""
+        if self.layout != "width":
+            return [(int(top * h), max(int(top * h) + 1, int(bot * h)), left, right, wt)
+                    for _, top, bot, left, right, wt in self.PARTS]
+        hh = int(round(min(0.30 * h, max(0.10 * h, 0.45 * w))))
+        te = int(round(min(h, hh + 1.05 * w)))
+        l0 = int(round(min(h, te + 0.02 * h)))
+        le = int(round(min(0.95 * h, te + 1.4 * w)))
+        if le - l0 < max(3, 0.06 * h):
+            le = l0                       # no legs in the box (seated behind a table, cut off)
+        return [(0, hh, 0.30, 0.70, 0.6), (hh, te, 0.22, 0.78, 1.0), (l0, le, 0.28, 0.72, 0.5)]
 
     def _balance(self, img, frame_size):
         """Grey world: per-channel gains that make the picture's mean a fixed mid grey (inside
@@ -140,46 +169,89 @@ class ColorEmbedder:
         m = sub.mean(0) + 1.0
         return (self.grey / m).astype(np.float32)
 
-    def _hist(self, px):
-        """px: (n, 3) float RGB 0..1 -> part histogram (unnormalised) and pixel count."""
+    def _bins(self, px):
+        """px: (n, 3) float RGB 0..1 -> per pixel two neighbouring bins and the share of the
+        second (soft binning): hue x 2 saturation levels for coloured pixels, brightness for
+        grey / dark ones."""
         h, s, v = rgb_to_hsv(px)
         col = (s >= self.min_sat) & (v >= self.min_val)
-        out = np.zeros(self.part_dim, np.float32)
-        if col.any():                   # hue, soft-binned (linear between neighbours), 2 sat levels
-            hb = h[col] * self.hue_bins - 0.5
-            lo = np.floor(hb).astype(int)
-            f = (hb - lo).astype(np.float32)
-            hi_sat = (s[col] >= self.sat_split).astype(int) * self.hue_bins
-            np.add.at(out, (lo % self.hue_bins) + hi_sat, 1.0 - f)
-            np.add.at(out, ((lo + 1) % self.hue_bins) + hi_sat, f)
-        grey = ~col
-        if grey.any():                  # brightness of grey / dark pixels, soft-binned
-            gb = np.clip(v[grey], 0, 0.999) * self.grey_bins - 0.5
-            lo = np.floor(gb).astype(int)
-            f = (gb - lo).astype(np.float32)
-            np.add.at(out, 2 * self.hue_bins + np.clip(lo, 0, self.grey_bins - 1), 1.0 - f)
-            np.add.at(out, 2 * self.hue_bins + np.clip(lo + 1, 0, self.grey_bins - 1), f)
-        return out, len(px)
+        hb = h * self.hue_bins - 0.5
+        lo_h = np.floor(hb).astype(int)
+        f_h = hb - lo_h
+        sat = (s >= self.sat_split).astype(int) * self.hue_bins
+        gb = np.clip(v, 0, 0.999) * self.grey_bins - 0.5
+        lo_g = np.floor(gb).astype(int)
+        f_g = gb - lo_g
+        g0 = 2 * self.hue_bins + np.clip(lo_g, 0, self.grey_bins - 1)
+        g1 = 2 * self.hue_bins + np.clip(lo_g + 1, 0, self.grey_bins - 1)
+        i0 = np.where(col, lo_h % self.hue_bins + sat, g0)
+        i1 = np.where(col, (lo_h + 1) % self.hue_bins + sat, g1)
+        f = np.where(col, f_h, f_g).astype(np.float32)
+        return i0, i1, f
 
-    def embed_one(self, img, rect, gain=None, flipped=False):
+    def _hist(self, px, wts=None, bins=None):
+        """px: (n, 3) float RGB 0..1 -> band histogram (unnormalised) and pixel count."""
+        i0, i1, f = self._bins(px) if bins is None else bins
+        w = np.ones(len(f), np.float32) if wts is None else wts.astype(np.float32)
+        out = np.zeros(self.part_dim, np.float32)
+        np.add.at(out, i0, w * (1.0 - f))
+        np.add.at(out, i1, w * f)
+        return out, len(f)
+
+    def _px(self, p, gain, step=None):
+        if step is None:
+            step = max(1, int(math.sqrt(p.shape[0] * p.shape[1] / self.max_px)))
+        px = p[::step, ::step].reshape(-1, 3).astype(np.float32)
+        if gain is not None:
+            px = px * gain
+        return np.clip(px / 255.0, 0.0, 1.0)
+
+    def embed_one(self, img, rect, gain=None, flipped=False, content=None):
         x1, y1, x2, y2 = rect
         if x2 - x1 < 4 or y2 - y1 < 8:
             return None
-        crop = img[y1:y2, x1:x2]
+        w = x2 - x1
+        cx1, cy1, cx2, cy2 = content or (0, 0, img.shape[1], img.shape[0])
+        sw = max(3, int(self.strip * w)) if self.bg_sub else 0
+        wx1, wx2 = max(cx1, x1 - sw), min(cx2, x2 + sw)
+        wide = img[y1:y2, wx1:wx2]
+        ml, mr = x1 - wx1, wx2 - x2
         if flipped:                     # picture upside down: head at the bottom of the box
-            crop = crop[::-1, ::-1]
-        h, w = crop.shape[:2]
+            wide = wide[::-1, ::-1]
+            ml, mr = mr, ml
+        crop = wide[:, ml:ml + w]
+        h = crop.shape[0]
+        sides = [s for s in (wide[:, :ml], wide[:, ml + w:]) if s.shape[1] >= 2]
         parts = []
-        for _, top, bot, left, right, wt in self.PARTS:
-            p = crop[int(top * h):max(int(top * h) + 1, int(bot * h)),
-                     int(left * w):max(int(left * w) + 1, int(right * w))]
+        for r0, r1, left, right, wt in self._bands(h, w):
+            c0, c1 = int(left * w), max(int(left * w) + 1, int(right * w))
+            if r1 - r0 < 2:
+                parts.append(np.zeros(self.part_dim, np.float32))
+                continue
+            p = crop[r0:r1, c0:c1]
             step = max(1, int(math.sqrt(p.shape[0] * p.shape[1] / self.max_px)))
-            px = p[::step, ::step].reshape(-1, 3).astype(np.float32)
-            if gain is not None:
-                px = px * gain
-            px = np.clip(px / 255.0, 0.0, 1.0)
-            hist, n = self._hist(px)
-            if n < 6 or hist.sum() <= 0:
+            px = self._px(p, gain, step)
+            if len(px) < 6:
+                parts.append(np.zeros(self.part_dim, np.float32))
+                continue
+            # where in the band each pixel is across: 0 at the middle, 1 at its sides
+            ub = (np.arange(0, p.shape[1], step) + 0.5) / p.shape[1]
+            edge = np.broadcast_to(np.abs(2 * ub - 1), (len(range(0, p.shape[0], step)), len(ub))).ravel()
+            wts = 1.0 - 0.75 * edge ** 2        # the middle of the body counts most
+            bins = self._bins(px)
+            hist, _ = self._hist(px, wts, bins)
+            if sides and hist.sum() > 0:
+                # pixels towards the band's sides whose colour is more common beside the box
+                # than inside it are background showing past the body
+                bpx = np.concatenate([self._px(s[r0:r1], gain) for s in sides])
+                bh, bn = self._hist(bpx)
+                if bn >= 6 and bh.sum() > 0:
+                    bh, hi = bh / bh.sum(), hist / hist.sum()
+                    pb = bh / (bh + hi + 1e-6)
+                    i0, i1, f = bins
+                    pbg = pb[i0] * (1 - f) + pb[i1] * f
+                    hist, _ = self._hist(px, wts * (1.0 - edge * pbg), bins)
+            if hist.sum() <= 0:
                 parts.append(np.zeros(self.part_dim, np.float32))
                 continue
             parts.append(np.sqrt(hist / hist.sum()) * wt)    # Hellinger: dot = Bhattacharyya
@@ -195,22 +267,93 @@ class ColorEmbedder:
             return []
         if gain is None:
             gain = self._balance(img, frame_size)
-        return [self.embed_one(img, r, gain, flipped) for r in rects]
+        content = content_rect(frame_size, img.shape[:2]) if frame_size else None
+        return [self.embed_one(img, r, gain, flipped, content) for r in rects]
 
 
 # ---------------------------------------------------------------------------------------
 # re-identification network with TensorRT (optional, untested)
 # ---------------------------------------------------------------------------------------
-class TrtReidEmbedder:
+class _ReidBase:
+    """Shared by the re-ID runners: crops -> (B, 3, H, W) float RGB, ImageNet-normalised (the
+    torchreid / OSNet convention), features -> unit vectors."""
+
+    MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+    STD = np.array([0.229, 0.224, 0.225], np.float32)
+    # cosine similarities of OSNet-like features: same person, different people (a start
+    # for identity.Calib, which measures them in the room)
+    PRIOR = {"pos": 0.75, "neg": 0.35}
+    hw = (256, 128)
+
+    def _resize(self, crop):
+        """Bilinear resize to the network's input with numpy (no OpenCV on the Jetson)."""
+        H, W = self.hw
+        h, w = crop.shape[:2]
+        ys = np.clip((np.arange(H) + 0.5) * h / H - 0.5, 0, h - 1)
+        xs = np.clip((np.arange(W) + 0.5) * w / W - 0.5, 0, w - 1)
+        y0, x0 = np.floor(ys).astype(int), np.floor(xs).astype(int)
+        y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
+        fy, fx = (ys - y0)[:, None, None], (xs - x0)[None, :, None]
+        c = crop.astype(np.float32)
+        top = c[y0][:, x0] * (1 - fx) + c[y0][:, x1] * fx
+        bot = c[y1][:, x0] * (1 - fx) + c[y1][:, x1] * fx
+        return top * (1 - fy) + bot * fy
+
+    def _prep(self, img, rect, flipped):
+        x1, y1, x2, y2 = rect
+        crop = img[y1:y2, x1:x2]
+        if flipped:
+            crop = crop[::-1, ::-1]
+        return ((self._resize(crop) / 255.0 - self.MEAN) / self.STD).transpose(2, 0, 1)
+
+    @staticmethod
+    def _unit(v):
+        v = np.asarray(v, np.float32).ravel()
+        n = float(np.linalg.norm(v))
+        return v / n if n > 0 and np.all(np.isfinite(v)) else None
+
+
+class OrtReidEmbedder(_ReidBase):
+    """The same network with onnxruntime (CUDA if this onnxruntime has it, else CPU). For the
+    laptop (tools/replay_people.py) and as a fallback where TensorRT isn't available."""
+
+    def __init__(self, onnx_path, max_batch=8):
+        import onnxruntime as ort
+        prov = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
+                if p in ort.get_available_providers()]
+        self.sess = ort.InferenceSession(onnx_path, providers=prov)
+        i = self.sess.get_inputs()[0]
+        self.inp = i.name
+        self.hw = (int(i.shape[2]), int(i.shape[3]))
+        self.batch = i.shape[0] if isinstance(i.shape[0], int) else max_batch
+        self.name = "reid-ort:" + os.path.basename(onnx_path)
+        self.prior = dict(self.PRIOR)
+        self.dim = None
+
+    def embed(self, img, rects, frame_size=None, flipped=False, gain=None):
+        out = [None] * len(rects)
+        idx = [i for i, r in enumerate(rects) if r[2] - r[0] >= 8 and r[3] - r[1] >= 16]
+        for k in range(0, len(idx), self.batch):
+            chunk = idx[k:k + self.batch]
+            x = np.zeros((self.batch, 3) + self.hw, np.float32)
+            for b, i in enumerate(chunk):
+                x[b] = self._prep(img, rects[i], flipped)
+            if not isinstance(self.sess.get_inputs()[0].shape[0], int):
+                x = x[:len(chunk)]
+            y = self.sess.run(None, {self.inp: x})[0]
+            for b, i in enumerate(chunk):
+                out[i] = self._unit(y[b])
+        return out
+
+
+class TrtReidEmbedder(_ReidBase):
     """A person re-ID network as ONNX: input (B, 3, H, W) float RGB, ImageNet-normalised (the
     torchreid / OSNet convention), output (B, D) features. Built into a TensorRT engine on
     first use and cached next to the ONNX, like detector.py. A static batch size in the ONNX
     is padded up to; a dynamic one gets an optimisation profile up to max_batch.
 
-    NOT TESTED on the Jetson yet."""
-
-    MEAN = np.array([0.485, 0.456, 0.406], np.float32)
-    STD = np.array([0.229, 0.224, 0.225], np.float32)
+    The preprocessing is the same as OrtReidEmbedder's, tested on the laptop with
+    tools/export_reid.py's model; the TensorRT part is NOT TESTED on the Jetson yet."""
 
     def __init__(self, onnx_path, max_batch=8, fp16=True):
         import tensorrt as trt
@@ -248,6 +391,7 @@ class TrtReidEmbedder:
         self.context.set_tensor_address(self.inp, self.d_in)
         self.context.set_tensor_address(self.out, self.d_out)
         self.dim = oshape[1]
+        self.prior = dict(self.PRIOR)
 
     def _build(self, onnx_path, fp16, max_batch):
         trt = self.trt
@@ -273,20 +417,6 @@ class TrtReidEmbedder:
             raise RuntimeError("TensorRT engine build failed")
         return bytes(serialized)
 
-    def _resize(self, crop):
-        """Bilinear resize to the network's input with numpy (no OpenCV on the Jetson)."""
-        H, W = self.hw
-        h, w = crop.shape[:2]
-        ys = np.clip((np.arange(H) + 0.5) * h / H - 0.5, 0, h - 1)
-        xs = np.clip((np.arange(W) + 0.5) * w / W - 0.5, 0, w - 1)
-        y0, x0 = np.floor(ys).astype(int), np.floor(xs).astype(int)
-        y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
-        fy, fx = (ys - y0)[:, None, None], (xs - x0)[None, :, None]
-        c = crop.astype(np.float32)
-        top = c[y0][:, x0] * (1 - fx) + c[y0][:, x1] * fx
-        bot = c[y1][:, x0] * (1 - fx) + c[y1][:, x1] * fx
-        return top * (1 - fy) + bot * fy
-
     def embed(self, img, rects, frame_size=None, flipped=False, gain=None):
         out = [None] * len(rects)
         idx = [i for i, r in enumerate(rects) if r[2] - r[0] >= 8 and r[3] - r[1] >= 16]
@@ -294,29 +424,55 @@ class TrtReidEmbedder:
             chunk = idx[k:k + self.batch]
             self.h_in[...] = 0
             for b, i in enumerate(chunk):
-                x1, y1, x2, y2 = rects[i]
-                crop = img[y1:y2, x1:x2]
-                if flipped:
-                    crop = crop[::-1, ::-1]
-                x = (self._resize(crop) / 255.0 - self.MEAN) / self.STD
-                self.h_in[b] = x.transpose(2, 0, 1)
+                self.h_in[b] = self._prep(img, rects[i], flipped)
             self.cuda.copy(self.d_in, self.h_in.ctypes.data, self.h_in.nbytes, self.cuda.H2D, self.stream)
             if not self.context.execute_async_v3(self.stream):
                 raise RuntimeError("TensorRT execution failed")
             self.cuda.copy(self.h_out.ctypes.data, self.d_out, self.h_out.nbytes, self.cuda.D2H, self.stream)
             self.cuda.sync(self.stream)
             for b, i in enumerate(chunk):
-                v = self.h_out[b].astype(np.float32)
-                n = float(np.linalg.norm(v))
-                out[i] = v / n if n > 0 else None
+                out[i] = self._unit(self.h_out[b])
+        return out
+
+
+class ComboEmbedder:
+    """Colour histograms and a re-ID network side by side, one vector: [w_c * colour,
+    w_r * reid], unit length. The network tells apart people colour can't (two in black);
+    colour is steady where the network is unsure (side views, small boxes)."""
+
+    def __init__(self, reid, color=None, w_color=0.5):
+        self.reid, self.color = reid, color or ColorEmbedder()
+        self.wc, self.wr = math.sqrt(w_color), math.sqrt(1.0 - w_color)
+        self.name = f"{self.color.name}+{reid.name}"
+        pc, pr = self.color.prior, reid.prior
+        self.prior = {k: w_color * pc[k] + (1 - w_color) * pr[k] for k in ("pos", "neg")}
+
+    def embed(self, img, rects, frame_size=None, flipped=False, gain=None):
+        a = self.color.embed(img, rects, frame_size, flipped, gain)
+        b = self.reid.embed(img, rects, frame_size, flipped, gain)
+        out = []
+        for x, y in zip(a, b):
+            if x is None or y is None:
+                out.append(None)
+                continue
+            v = np.concatenate([self.wc * x, self.wr * y])
+            out.append(v / float(np.linalg.norm(v)))
         return out
 
 
 def make_embedder(spec=None):
-    """'' or 'color' -> ColorEmbedder; a path to an .onnx -> TrtReidEmbedder."""
-    if spec and spec.endswith(".onnx"):
-        return TrtReidEmbedder(spec)
-    return ColorEmbedder()
+    """'' or 'color' -> ColorEmbedder; 'x.onnx' -> the re-ID network (TensorRT, else
+    onnxruntime); 'color+x.onnx' -> both (ComboEmbedder)."""
+    spec = (spec or "").strip()
+    if not spec or spec == "color":
+        return ColorEmbedder()
+    combo = spec.startswith("color+")
+    path = spec[len("color+"):] if combo else spec
+    try:
+        reid = TrtReidEmbedder(path)
+    except ImportError:
+        reid = OrtReidEmbedder(path)
+    return ComboEmbedder(reid) if combo else reid
 
 
 # ---------------------------------------------------------------------------------------
@@ -342,35 +498,63 @@ class Look:
         self.pattern = rng.random() < 0.25 if pattern is None else pattern   # stripes
         self.stripe = np.clip(255 - self.shirt * 0.8, 0, 255)
 
-    def render(self, h, w, rng, light=(1.0, 1.0, 1.0), seated=True, occl=0.0, bg=None):
-        """An h x w RGB crop: background, head, torso, legs (or the table, seated), lit with
-        per-channel gains `light`, sensor noise, and a share `occl` of one side hidden."""
+    def render(self, h, w, rng, light=(1.0, 1.0, 1.0), seated=True, occl=0.0, bg=None,
+               margin=0, table=(150, 110, 70), sway=True):
+        """An h x (w + 2 margin) RGB picture: a person in the middle w columns (their box),
+        background around. The body is drawn in proportion to the box's width (head about
+        0.45 w, torso the next 1.1 w, legs below), so a standing person's box is tall and a
+        seated one behind a table is short and ends in the table. Lit with per-channel gains
+        `light`, sensor noise, a share `occl` of one side hidden; bg: a colour or an
+        (h, w + 2 margin, 3) picture behind them."""
         h, w = max(8, int(h)), max(4, int(w))
-        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-        u, v = (xx + 0.5) / w, (yy + 0.5) / h
-        img = np.empty((h, w, 3), np.float32)
-        base = np.array(bg if bg is not None else rng.uniform(60, 200, 3), np.float32)
-        img[...] = base + rng.normal(0, 18, (h, w, 3)) * (rng.random() < 0.5)
-        head = ((u - 0.5) / 0.17) ** 2 + ((v - 0.09) / 0.085) ** 2 < 1
-        hair = head & (v < 0.07 + 0.02 * np.abs(u - 0.5) / 0.17)
-        torso = (np.abs(u - 0.5) < 0.34 - 0.06 * (v < 0.22)) & (v >= 0.17) & (v < 0.52)
-        legs = (np.abs(u - 0.5) < 0.24) & (v >= 0.52)
+        W = w + 2 * margin
+        yy, xx = np.mgrid[0:h, 0:W].astype(np.float32)
+        u = (xx + 0.5 - margin) / w                   # 0..1 across the box
+        y = (yy + 0.5) / w                            # rows in units of the box's width
+        if bg is not None and np.ndim(bg) == 3:
+            img = np.asarray(bg, np.float32)[:h, :W].copy()
+        else:
+            base = np.array(bg if bg is not None else rng.uniform(60, 200, 3), np.float32)
+            img = np.empty((h, W, 3), np.float32)
+            img[...] = base + rng.normal(0, 18, (h, W, 3)) * (rng.random() < 0.5)
+        back = img.copy()
+        dx = rng.normal(0, 0.03) if sway else 0.0     # leaning a little
+        cu = u - 0.5 - dx
+        head = (cu / 0.17) ** 2 + ((y - 0.24) / 0.21) ** 2 < 1
+        hair = head & (y < 0.16 + 0.06 * np.abs(cu) / 0.17)
+        torso = (np.abs(cu) < 0.42 - 0.12 * (y < 0.62)) & (y >= 0.45) & (y < 1.55)
+        arms = (np.abs(cu) >= 0.30) & (np.abs(cu) < 0.46) & (y >= 0.55) & (y < 1.45)
+        legs = (np.abs(cu) < 0.26) & (y >= 1.55)
         img[head] = self.skin
         img[hair] = self.hair
-        img[torso] = self.shirt
+        img[torso | arms] = self.shirt
         if self.pattern:
-            st = torso & ((yy // max(2, h // 30)) % 2 == 0)
+            st = torso & ((yy // max(2, w // 12)) % 2 == 0)
             img[st] = self.stripe
-        if seated:
-            img[legs & (v < 0.62)] = self.pants
-            img[v >= 0.62] = np.array([150, 110, 70], np.float32)    # the table
-        else:
-            img[legs] = self.pants
+        img[legs] = self.pants
+        if seated:                                    # the table hides the rest
+            img[yy >= h * (1 - rng.uniform(0.04, 0.12))] = np.asarray(table, np.float32)
         if occl > 0:
-            img[:, :int(occl * w)] = base
+            hide = (u < occl)
+            img[hide] = back[hide]
         img *= np.asarray(light, np.float32)
         img += rng.normal(0, 4, img.shape)
         return np.clip(img, 0, 255).astype(np.uint8)
+
+
+WALLS = [(205, 200, 190), (120, 85, 60), (225, 225, 230), (70, 90, 110), (180, 170, 120),
+         (150, 150, 150)]
+
+
+def wall(room_deg, h, W, rng, x0=0.0, dx=1.0):
+    """The background behind someone at room bearing room_deg: the room's walls change colour
+    every 60 deg (a white wall, a wooden shelf, a window, ...), with some texture. h x W."""
+    out = np.empty((h, W, 3), np.float32)
+    cols = (room_deg + x0 + dx * (np.arange(W) - W / 2)) % 360.0
+    k = (cols // 60).astype(int) % len(WALLS)
+    out[:] = np.asarray(WALLS, np.float32)[k][None, :, :]
+    out += rng.normal(0, 10, (h, W, 3))
+    return out
 
 
 def room_light(room_deg, strength=0.35):
@@ -391,7 +575,49 @@ def lighting(rng, room_deg, view_deg, wb_noise=0.04):
     return tuple(person), gain.astype(np.float32)
 
 
+def separation(emb, seed=1, n_people=8, views=8, moved=0.35, standing=0.3):
+    """How well emb tells rendered people apart under room conditions: each person has a
+    seat (and the wall behind it), sometimes sits elsewhere (moved) or stands (standing),
+    lit by where they are, seen from various headings (the frame's grey world). Two people
+    share each wall. -> medians and tails of same-person / different-people similarities,
+    d' = (pos - neg) / pooled robust spread, and rank-1 (a view's nearest other view is the
+    same person's)."""
+    rng = np.random.default_rng(seed)
+    seats = [rng.uniform(0, 360) for _ in range(n_people // 2)]
+    looks = [Look(rng, shirt=k % len(SHIRT)) for k in range(n_people)]
+    V, who = [], []
+    for i, lk in enumerate(looks):
+        home = seats[i % len(seats)] + rng.normal(0, 8)
+        for _ in range(views):
+            deg = rng.uniform(0, 360) if rng.random() < moved else home + rng.normal(0, 6)
+            stand = rng.random() < standing
+            w = int(rng.uniform(45, 90))
+            h = int(w * (rng.uniform(3.4, 4.0) if stand else rng.uniform(1.5, 1.9)))
+            m = max(3, int(0.35 * w))
+            lt, gain = lighting(rng, deg, deg + rng.uniform(-40, 40))
+            bg = wall(deg, h, w + 2 * m, rng)
+            img = lk.render(h, w, rng, light=lt, seated=not stand, occl=rng.choice([0.0, 0.0, 0.12]),
+                            bg=bg, margin=m)
+            v = emb.embed(img, [(m, 0, m + w, h)], gain=gain)[0]
+            if v is not None:
+                V.append(v)
+                who.append(i)
+    V, who = np.asarray(V), np.asarray(who)
+    S = V @ V.T
+    same = who[:, None] == who[None, :]
+    iu = np.triu_indices(len(V), 1)
+    pos, neg = S[iu][same[iu]], S[iu][~same[iu]]
+    np.fill_diagonal(S, -9)
+    rank1 = float(np.mean(who[np.argmax(S, 1)] == who))
+    iqr = lambda x: (np.percentile(x, 75) - np.percentile(x, 25)) / 1.35
+    spread = math.sqrt(0.5 * (iqr(pos) ** 2 + iqr(neg) ** 2)) + 1e-6
+    return {"pos": float(np.median(pos)), "pos10": float(np.percentile(pos, 10)),
+            "neg": float(np.median(neg)), "neg90": float(np.percentile(neg, 90)),
+            "d": float((np.median(pos) - np.median(neg)) / spread), "rank1": rank1}
+
+
 def selftest():
+    import sys
     ok = True
 
     def check(name, cond):
@@ -405,38 +631,57 @@ def selftest():
     h, s, v = rgb_to_hsv(np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], [0.5, 0.5, 0.5]]))
     check("hsv of red, green, blue, grey", np.allclose(h[:3], [0, 1 / 3, 2 / 3]) and s[3] == 0)
 
-    rng = np.random.default_rng(1)
-    emb = ColorEmbedder()
-    looks = [Look(rng, shirt=k % len(SHIRT)) for k in range(8)]
-    same, diff = [], []
-    for i, lk in enumerate(looks):
-        vs = []
-        home = rng.uniform(0, 360)
-        for _ in range(6):
-            deg = home + rng.normal(0, 10)
-            lt, gain = lighting(rng, deg, deg + rng.uniform(-40, 40))
-            img = lk.render(rng.uniform(80, 220), rng.uniform(40, 90), rng, light=lt,
-                            occl=rng.choice([0.0, 0.0, 0.15]))
-            vs.append(emb.embed(img, [(0, 0, img.shape[1], img.shape[0])], gain=gain)[0])
-        for a in range(len(vs)):
-            for b in range(a + 1, len(vs)):
-                same.append(float(vs[a] @ vs[b]))
-        lk.vs = vs
-    for i in range(len(looks)):
-        for j in range(i + 1, len(looks)):
-            for a in looks[i].vs[:3]:
-                for b in looks[j].vs[:3]:
-                    diff.append(float(a @ b))
-    same, diff = np.array(same), np.array(diff)
-    print(f"      same person: median {np.median(same):.2f} (10th pct {np.percentile(same, 10):.2f}); "
-          f"different: median {np.median(diff):.2f} (90th pct {np.percentile(diff, 90):.2f})")
-    check("same person more alike than different people", np.median(same) > np.percentile(diff, 90))
-    # rank-1: each look's first vector is nearest to its own others
-    hits = 0
-    for i, lk in enumerate(looks):
-        best = max(range(len(looks)), key=lambda j: max(float(lk.vs[0] @ v) for v in looks[j].vs[1:]))
-        hits += best == i
-    check(f"nearest look is the right one ({hits}/{len(looks)})", hits >= len(looks) - 1)
+    st = separation(ColorEmbedder(), seed=1)
+    print(f"      same person: median {st['pos']:.2f} (10th pct {st['pos10']:.2f}); "
+          f"different: median {st['neg']:.2f} (90th pct {st['neg90']:.2f}); "
+          f"nearest is right {st['rank1']:.0%}")
+    check("same person more alike than different people", st["pos"] > st["neg90"])
+    check(f"the nearest look is the right one ({st['rank1']:.0%})", st["rank1"] >= 0.85)
+    old = separation(ColorEmbedder(layout="fraction", bg_sub=False), seed=1)
+    check(f"body proportions + background removal separate people better than the first version "
+          f"(d' {st['d']:.2f} vs {old['d']:.2f})", st["d"] > old["d"])
+
+    # the re-ID runner's crop -> network input -> unit vector path, with a stand-in network
+    # (onnxruntime's session replaced: no model file needed): per-crop mean colour features
+    import types
+    seen = []
+
+    class FakeSession:
+        def __init__(self, path, providers=None):
+            pass
+
+        def get_inputs(self):
+            return [types.SimpleNamespace(name="input", shape=["batch", 3, 256, 128])]
+
+        def run(self, out, feed):
+            x = feed["input"]
+            seen.append(x.shape)
+            return [np.concatenate([x.mean((2, 3)), x.std((2, 3)), np.ones((len(x), 1), np.float32)], 1)]
+    fake_ort = types.ModuleType("onnxruntime")
+    fake_ort.InferenceSession = FakeSession
+    fake_ort.get_available_providers = lambda: ["CPUExecutionProvider"]
+    real = sys.modules.get("onnxruntime")
+    sys.modules["onnxruntime"] = fake_ort
+    try:
+        reid = OrtReidEmbedder("stand-in.onnx", max_batch=2)
+    finally:
+        if real is not None:
+            sys.modules["onnxruntime"] = real
+        else:
+            del sys.modules["onnxruntime"]
+    rng2 = np.random.default_rng(4)
+    img = rng2.integers(0, 255, (640, 640, 3), dtype=np.uint8)
+    img[100:400, 100:200] = (200, 30, 40)
+    rects = [(100, 100, 200, 400), (300, 120, 380, 330), (10, 10, 14, 20), (100, 100, 200, 400)]
+    vs = reid.embed(img, rects)
+    check("re-ID runner: crops resized to 256x128 and batched by 2, too small ones skipped, unit vectors",
+          seen == [(2, 3, 256, 128), (1, 3, 256, 128)] and vs[2] is None
+          and all(abs(float(np.linalg.norm(v)) - 1) < 1e-5 for v in (vs[0], vs[1], vs[3]))
+          and float(vs[0] @ vs[3]) > 0.9999 and float(vs[0] @ vs[1]) < 0.99)
+    combo = ComboEmbedder(reid)
+    cv = combo.embed(img, rects[:2], frame_size=None)
+    check("colour + re-ID side by side: one unit vector each", all(abs(float(np.linalg.norm(v)) - 1) < 1e-5 for v in cv)
+          and len(cv[0]) == ColorEmbedder().dim + len(vs[0]))
 
     dets = [{"name": "person", "conf": 0.9, "box": [0.3, 0.2, 0.45, 0.9]},
             {"name": "person", "conf": 0.9, "box": [0.40, 0.25, 0.55, 0.9]},

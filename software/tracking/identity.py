@@ -7,22 +7,34 @@ comes back, or crosses another person can come back with a new id or someone els
 layer keeps one identity per person for the whole session and binds each track to one,
 from two kinds of evidence:
 
-  appearance  what the track's recent boxes look like (appearance.py vectors) against what
+  appearance  what the track's recent crops look like (appearance.py vectors) against what
               each identity looked like before (a gallery of up to gallery_max vectors,
-              kept diverse: a new vector replaces the most similar old one). Similarity ->
-              log-likelihood ratio, logistic around app_mid.
+              kept diverse). Each crop counts by the mean of its best matches (a fifth of
+              the gallery, so a few stray vectors can't make a stranger look like them),
+              logistic around app_mid; crops add up, up to app_full.
   place       where the identity was last seen or heard, against where the track is. The
-              uncertainty grows with time unseen (drift deg/s), so after a minute place says
-              little and appearance decides.
+              uncertainty grows with time unseen (faster for someone who was walking), and a
+              share `moved` of "could be anywhere now" means place never outvotes a clear look.
 
 Every update, all live tracks are assigned to identities at once (Hungarian, so two tracks
-can't both be P2), with a bonus (stick) for the current binding, so one bad crop doesn't
-switch anybody. A track that matches nobody well enough becomes a new identity once it has
-min_new appearance samples. A heard-only track (a voice behind the deck) can be bound by
-place alone; when the camera turns there, appearance confirms or corrects it.
+can't both be P2), with a bonus (stick) for the current binding that fades while its track
+goes unseen. A track that matches nobody becomes a new identity once it has min_new
+consistent crops. A heard-only track (a voice behind the deck) can be bound by place alone;
+when the camera turns there, appearance confirms or corrects it.
 
-Two identities that were never seen at the same time and whose galleries look alike are
-merged (the younger becomes an alias of the older), so a person split in two early on joins up.
+Keeping the galleries clean is most of the work:
+  - an identity learns from a track only while that track's look confirms it, nobody else
+    comes close, and each crop on its own looks like them;
+  - a track whose last crops don't look like its identity slid onto someone else: it is cut
+    loose at once, the crops learned from it lately that don't fit are taken back out, and
+    the identity's place goes back to where its look last confirmed it (_switched);
+  - a gallery drops crops that don't fit itself (_clean).
+A track in view that clearly looks like someone whose identity sits on a track out of sight
+takes the identity, and the tracker folds the old track in (_reclaim, _ghost). Two
+identities that look alike are merged, unless both are confirmed in the picture together.
+
+The thresholds come from the room (Calib): a track's crops against its own a moment earlier
+(same person) and against another track in the same frame (different people).
 
     python identity.py          self-test
 """
@@ -52,9 +64,12 @@ class Identity:
         self.t_seen = None               # last appearance sample
         self.born = t
         self.track = None                # bound track id
+        self.last_track = None           # the track it was last bound to
         self.how = None                  # "look", "place" or "new": what bound it
         self.talk_s = 0.0                # seconds of speech attributed (conversation.py)
         self.rate = 0.0                  # how fast they move around the deck, deg/s (smoothed)
+        self.src = []                    # (track id, t) each gallery vector was learned from
+        self.anchor = None               # (deg, t): last place where their look confirmed them
         self._G = None                   # gallery as an array (cached)
         self.ver = 0                     # bumps when the gallery changes
 
@@ -75,8 +90,65 @@ class Identity:
         return m / n if n > 0 else None
 
 
+class Calib:
+    """What appearance similarities look like with these people, in this room, measured as it
+    runs (the thresholds would otherwise be guesses tuned on rendered people, and a re-ID
+    network has a different scale altogether). Two kinds of comparisons come for free:
+
+      same person       a track's new vector against its own vectors from at least
+                        pos_gap s earlier (the tracker followed them in between)
+      different people  a vector against another track's vectors when both are in the
+                        same frame (two people at once can't be one)
+
+    Each is the statistic the book scores with (mean of the top-k similarities against a
+    set). From their medians and tails come the appearance score's midpoint and scale, the
+    learning gate, the switch threshold and the merge threshold. Until enough comparisons
+    are in, the embedder's prior ({"pos", "neg"} medians) fills in."""
+
+    def __init__(self, prior=None, n0=150, keep=3000, pos_gap=0.4, pos_max=30.0):
+        self.prior = dict(prior or {"pos": 0.85, "neg": 0.30})
+        self.n0, self.pos_gap, self.pos_max = n0, pos_gap, pos_max
+        self.pos = collections.deque(maxlen=keep)
+        self.neg = collections.deque(maxlen=keep)
+        self.cur = None
+
+    def compute(self):
+        P, N = np.asarray(self.pos, float), np.asarray(self.neg, float)
+        pp, pn = self.prior["pos"], self.prior["neg"]
+
+        def blend(x, q, pri):
+            if len(x) == 0:
+                return pri
+            return (len(x) * float(np.percentile(x, q)) + self.n0 * pri) / (len(x) + self.n0)
+        pm, p10, p5 = blend(P, 50, pp), blend(P, 10, pp - 0.12), blend(P, 5, pp - 0.16)
+        nm, n90, n99 = blend(N, 50, pn), blend(N, 90, pn + 0.08), blend(N, 99, pn + 0.15)
+        gap = max(0.04, pm - nm)
+        mid = 0.5 * (p10 + n90) if p10 > n90 else 0.5 * (pm + nm)
+        scale = max(0.02, gap / 6.0)
+        iqr = lambda x, lo, hi: (float(np.percentile(x, 75)) - float(np.percentile(x, 25))) / 1.35 \
+            if len(x) >= 20 else (hi - lo) / 2.5
+        spread = math.sqrt(0.5 * (iqr(P, p10, pm) ** 2 + iqr(N, nm, n90) ** 2)) + 1e-6
+        self.cur = {"mid": mid, "scale": scale,
+                    "learn": max(n90, min(p5, mid)),
+                    "switch": 0.5 * (mid + n90),
+                    "merge": max(mid + 2.0 * scale, n99 + 0.02),
+                    "pos": pm, "pos10": p10, "neg": nm, "neg90": n90,
+                    "d": (pm - nm) / spread, "n_pos": len(P), "n_neg": len(N)}
+        return self.cur
+
+    def summary(self):
+        c = self.cur or self.compute()
+        d = c["d"]
+        verdict = ("measuring" if c["n_pos"] < 50 or c["n_neg"] < 50 else
+                   "good" if d >= 3 else "fair" if d >= 1.5 else "poor")
+        out = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in c.items()}
+        out["verdict"] = verdict
+        return out
+
+
 class TrackLook:
-    def __init__(self, t):
+    def __init__(self, t, tid=None):
+        self.tid = tid
         self.buf = collections.deque(maxlen=10)    # (t, vector, quality, learned)
         self.n = 0
         self.ver = 0                               # bumps when buf changes
@@ -87,27 +159,40 @@ class TrackLook:
 
 
 class IdentityBook:
-    def __init__(self, app_mid=0.55, app_scale=0.08, app_full=3, pos_sigma=8.0, drift=1.5,
+    def __init__(self, app_mid=0.55, app_scale=0.08, app_full=5, pos_sigma=8.0, drift=1.5,
                  drift_rate=1.0, moved=0.1, max_pos_sigma=120.0, stick=2.5, new_score=0.0, min_new=3, gallery_max=40,
-                 topk=3, learn_margin=2.0, learn_sim=0.5, switch_sim=0.4, merge_sim=0.82,
-                 merge_every=2.0, forget_s=1800.0, max_ids=40):
+                 topk=3, learn_margin=2.0, learn_sim=0.5, switch_sim=0.4, merge_sim=0.75,
+                 merge_every=2.0, forget_s=1800.0, max_ids=40, auto=True, prior=None,
+                 calib_every=2.0, stale_rate=0.1, ghost_llr=3.0):
+        """auto: app_mid, app_scale, learn_sim, switch_sim and merge_sim follow Calib (what
+        the room's similarities turn out to be); the values given here are only used with
+        auto=False. prior: the embedder's {"pos", "neg"} similarity medians."""
         for k, v in dict(app_mid=app_mid, app_scale=app_scale, app_full=app_full,
                          pos_sigma=pos_sigma, drift=drift, drift_rate=drift_rate, moved=moved,
                          max_pos_sigma=max_pos_sigma,
                          stick=stick, new_score=new_score, min_new=min_new,
                          gallery_max=gallery_max, topk=topk, learn_margin=learn_margin,
                          learn_sim=learn_sim, switch_sim=switch_sim, merge_sim=merge_sim, merge_every=merge_every, forget_s=forget_s,
-                         max_ids=max_ids).items():
+                         max_ids=max_ids, auto=auto, calib_every=calib_every, stale_rate=stale_rate,
+                         ghost_llr=ghost_llr).items():
             setattr(self, k, v)
+        self.calib = Calib(prior)
+        self._last_calib = -1e9
+        self._frame = (None, [])         # (t, [(tid, vector)]) of the camera frame being observed
+        if auto:
+            self._calibrate()
         self.ids = {}                    # pid -> Identity
         self.alias = {}                  # merged pid -> pid it joined
         self.looks = {}                  # track id -> TrackLook
         self.bind = {}                   # track id -> pid
         self.together = set()            # (pid, pid) seen at the same time: never merge
+        self.block = {}                  # (track id, pid) -> until when that binding is ruled out
+        self._live_now = {}              # track id -> people() entry, this update
         self.track_alias = {}            # vanished track -> the track it merged into
         self._last_pos = {}              # track id -> room bearing at the last update
         self.next_pid = 1
         self.events = []                 # (t, text)
+        self.tracker = None              # set by attach(): stale duplicate tracks are folded in
         self._last_merge = -1e9
         self._sim_cache = {}             # (tid, pid) -> (track ver, gallery ver, sim)
 
@@ -118,7 +203,8 @@ class IdentityBook:
             return
         lk = self.looks.get(tid)
         if lk is None:
-            lk = self.looks[tid] = TrackLook(t)
+            lk = self.looks[tid] = TrackLook(t, tid)
+        self._measure(t, tid, vec, lk)
         lk.buf.append([t, vec, q, False])
         lk.n += 1
         lk.ver += 1
@@ -127,9 +213,45 @@ class IdentityBook:
             lk.free += 1
         lk.last = t
 
+    def _k(self, n):
+        """How many of a set's best matches to average: topk, or a fifth of a big set (a few
+        stray vectors in a gallery then can't make a stranger look like them)."""
+        return max(1, min(n, max(self.topk, int(round(0.2 * n)))))
+
+    def _topk(self, v, V):
+        S = V @ v
+        k = self._k(len(S))
+        return float(np.sort(S)[-k:].mean())
+
+    def _measure(self, t, tid, vec, lk):
+        """Comparisons for Calib: vec against its own track's older vectors (same person)
+        and against the other tracks in this frame (different people)."""
+        old = [b[1] for b in lk.buf if self.calib.pos_gap <= t - b[0] <= self.calib.pos_max]
+        if len(old) >= 2:
+            self.calib.pos.append(self._topk(vec, np.asarray(old)))
+        ft, members = self._frame
+        if ft != t:
+            members = []
+            self._frame = (t, members)
+        for otid, _ in members:
+            if otid == tid:
+                continue
+            olk = self.looks.get(otid)
+            if olk is not None and len(olk.buf) >= 2:
+                self.calib.neg.append(self._topk(vec, np.asarray([b[1] for b in olk.buf])))
+        members.append((tid, vec))
+
+    def _calibrate(self):
+        c = self.calib.compute()
+        self.app_mid, self.app_scale = c["mid"], c["scale"]
+        self.learn_sim, self.switch_sim, self.merge_sim = c["learn"], c["switch"], c["merge"]
+
     def update(self, t, people):
         """people: PersonTracker.people(t): the live confirmed tracks. Binds each to an
         identity; returns {track id: pid}."""
+        if self.auto and t - self._last_calib > self.calib_every:
+            self._last_calib = t
+            self._calibrate()
         live = [p for p in people if p["kind"] != "sound"]
         ids_live = {p["id"] for p in live}
         for tid in list(self.looks):
@@ -156,19 +278,19 @@ class IdentityBook:
         if len(self.track_alias) > 2000:
             for k in list(self.track_alias)[:1000]:
                 del self.track_alias[k]
-        for p in live:                   # the track slid onto someone else: forget the old look
+        for p in live:                   # the track slid onto someone else
             pid = self.bind.get(p["id"])
             lk = self.looks.get(p["id"])
-            if pid is None or lk is None or len(lk.buf) < 6 or self.ids[pid].n < 5:
+            if pid is None or lk is None or len(lk.buf) < 4 or self.ids[pid].n < 5:
                 continue
             last = [self.sample_sim(b[1], self.ids[pid]) for b in list(lk.buf)[-3:]]
             if max(last) < self.switch_sim:
-                keep = list(lk.buf)[-3:]
-                lk.buf.clear()
-                lk.buf.extend(keep)
-                lk.ver += 1
-                lk._V = None
-                self.events.append((t, f"track #{p['id']} doesn't look like {self.ids[pid].label} any more"))
+                self._switched(t, p["id"], self.ids[pid], lk)
+        for k in [k for k, until in self.block.items() if until < t]:
+            del self.block[k]
+        self._live_now = {p["id"]: p for p in live}
+        if live:
+            self._reclaim(t, live)
         idents = list(self.ids.values())
         if live:
             self._assign(t, live, idents)
@@ -177,21 +299,34 @@ class IdentityBook:
             if pid is None:
                 continue
             ident = self.ids[pid]
+            lk = self.looks.get(p["id"])
+            a, _ = self.app_llr(lk, ident)
+            if lk is not None and len(lk.buf) >= 2 and ident.n >= 5 and a < -1.0:
+                continue                  # its look says it may not be them: their place stays
             if p["kind"] == "seen" and ident.deg is not None and ident.t_deg is not None \
                     and 0 < t - ident.t_deg < 1.0:
                 r = abs(wrap180(p["deg"] - ident.deg)) / (t - ident.t_deg)
-                a = min(1.0, (t - ident.t_deg) / 3.0)
-                ident.rate = (1 - a) * ident.rate + a * min(r, 60.0)
+                w = min(1.0, (t - ident.t_deg) / 3.0)
+                ident.rate = (1 - w) * ident.rate + w * min(r, 60.0)
             ident.deg = p["deg"]
             if p["kind"] in ("seen", "heard") or p.get("talking"):
                 ident.t_deg = t
+            if self._fresh_seen(p) and (a >= 1.0 or ident.n < 5):
+                ident.anchor = (p["deg"], t)
+        # two people at once: both matched to a box in this very frame (a track keeps the kind
+        # "seen" for 0.5 s after losing its box, which a duplicate of the same person does)
+        # Only bindings their look confirms count: a track that slid onto someone else would
+        # otherwise mark its identity as "seen with" that person's own, forbidding the merge
+        # that later fixes the split.
         seen_now = sorted(self.bind[p["id"]] for p in live
-                          if p["kind"] == "seen" and p["id"] in self.bind)
+                          if self._fresh_seen(p) and p["id"] in self.bind
+                          and self.app_llr(self.looks.get(p["id"]), self.ids[self.bind[p["id"]]])[0] >= 1.0)
         for i, a in enumerate(seen_now):
             for b in seen_now[i + 1:]:
                 self.together.add((a, b))
         if t - self._last_merge > self.merge_every:
             self._last_merge = t
+            self._clean(t)
             self._merge(t)
             self._forget(t)
         return dict(self.bind)
@@ -202,6 +337,7 @@ class IdentityBook:
         when it gives a newly confirmed track an old person's id (same_look). Boxes then
         need their vector as det["vec"]."""
         self.look_w, self.look_lo, self.look_hi = weight, bonus, penalty
+        self.tracker = tracker
         tracker.look_cost = self.look_cost
         tracker.same_look = self.same_look
 
@@ -226,7 +362,7 @@ class IdentityBook:
         if G is None:
             return 0.0
         S = G @ v
-        k = min(self.topk, len(S))
+        k = self._k(len(S))
         sim = float(np.sort(S)[-k:].mean())
         return self.look_w * float(np.clip((self.app_mid - sim) / self.app_scale, -self.look_lo, self.look_hi))
 
@@ -235,7 +371,7 @@ class IdentityBook:
         if A is None or B is None:
             return None
         S = A @ B.T
-        k = min(self.topk, S.shape[1])
+        k = self._k(S.shape[1])
         sim = float(np.sort(S, 1)[:, -k:].mean())
         return float(np.clip((sim - self.app_mid) / self.app_scale, -6, 6))
 
@@ -254,7 +390,7 @@ class IdentityBook:
                      np.asarray([b[2] for b in lk.buf], float) + 1e-3)
         V, w = lk._V
         S = V @ ident.G().T
-        k = min(self.topk, S.shape[1])
+        k = self._k(S.shape[1])
         top = np.sort(S, 1)[:, -k:].mean(1)
         sim = float((top * w).sum() / w.sum())
         if len(self._sim_cache) > 5000:
@@ -266,16 +402,18 @@ class IdentityBook:
         """One vector against an identity's gallery: mean of its topk similarities."""
         if not ident.gallery:
             return None
-        S = ident.G() @ v
-        k = min(self.topk, len(S))
-        return float(np.sort(S)[-k:].mean())
+        return self._topk(v, ident.G())
 
     def app_llr(self, lk, ident):
+        """Appearance evidence that track lk is ident: the per-crop log-likelihood ratio of
+        the track's recent crops (their mean similarity to the gallery, logistic around
+        app_mid), times how much several crops say more than one: 0.6 per crop up to
+        app_full crops (crops of one track are far from independent, so not more)."""
         s = self.app_sim(lk, ident)
         if s is None:
             return 0.0, None
-        n = min(1.0, len(lk.buf) / self.app_full)
-        return float(np.clip((s - self.app_mid) / self.app_scale, -6, 6)) * n, s
+        w = 0.6 * min(len(lk.buf), self.app_full)
+        return float(np.clip((s - self.app_mid) / self.app_scale, -6, 6)) * w, s
 
     def pos_llr(self, t, p, ident):
         """Where they were vs where the track is: a Gaussian around the last bearing that
@@ -299,19 +437,72 @@ class IdentityBook:
         return a + self.pos_llr(t, p, ident)
 
     # -- assignment -----------------------------------------------------------------------
+    @staticmethod
+    def _fresh_seen(p):
+        return p["kind"] == "seen" and p.get("seen_age") is not None and p["seen_age"] <= 0.15
+
+    def _stale(self, p):
+        """0..1, how far a track's hold on its identity has faded: 0 while the camera sees it
+        or the mics hear it, growing with the time since it was last seen (stale_rate per s)
+        otherwise. Its stick bonus fades with it."""
+        if p["kind"] == "heard" or p.get("talking") or self._fresh_seen(p):
+            return 0.0
+        age = p.get("seen_age")
+        return 0.0 if age is None else min(1.0, self.stale_rate * age)
+
+    def _reclaim(self, t, live):
+        """A track the camera sees now that clearly looks like someone whose identity is held
+        by a track it doesn't see (remembered, not heard): the person was found again under
+        a new track id, so the old track is a leftover. It lets go, so the assignment can give
+        the identity to the track that sees them, and the tracker folds it in (_ghost)."""
+        byid = {p["id"]: p for p in live}
+        for p in live:
+            if not self._fresh_seen(p):
+                continue
+            lk = self.looks.get(p["id"])
+            if lk is None or len(lk.buf) < 2:
+                continue
+            mine = self.bind.get(p["id"])
+            best, ba = None, self.ghost_llr
+            for ident in self.ids.values():
+                if ident.n < 5 or ident.track is None or ident.track == p["id"]:
+                    continue
+                if (p["id"], ident.pid) in self.block:
+                    continue
+                q = byid.get(ident.track)
+                if q is None or self._fresh_seen(q) or q["kind"] == "heard" or q.get("talking"):
+                    continue
+                a, _ = self.app_llr(lk, ident)
+                if a > ba:
+                    best, ba = ident, a
+            if best is None:
+                continue
+            if mine is not None and mine in self.ids:
+                am, _ = self.app_llr(lk, self.ids[mine])
+                if am >= ba:
+                    continue              # it looks even more like its own identity
+            old = best.track
+            self.bind.pop(old, None)
+            best.track = None
+            self.block[(old, best.pid)] = t + 3.0     # and doesn't take it straight back
+            self.events.append((t, f"#{p['id']} looks like {best.label}, whose track #{old} is out of sight"))
+
     def _assign(self, t, live, idents):
         nI = len(idents)
         S = np.full((len(live), nI + len(live)), -np.inf)
-        seen_tid = {p["id"] for p in live if p["kind"] == "seen"}
+        seen_tid = {p["id"] for p in live if self._fresh_seen(p)}
+        stale = {p["id"]: self._stale(p) for p in live}
         for i, p in enumerate(live):
             tid = p["id"]
             for j, ident in enumerate(idents):
                 other = ident.track
                 if other is not None and other != tid and other in seen_tid and tid in seen_tid:
                     continue                     # both in the picture now: two people
+                if (tid, ident.pid) in self.block:
+                    continue                     # just found not to be them
                 s = self.score(t, p, ident)
                 if other == tid:
-                    s += self.stick
+                    s += self.stick * (1.0 - stale[tid])
                 S[i, j] = s
             S[i, nI + i] = self.new_score        # nobody known (new, or not sure yet)
         cost = np.where(np.isfinite(S), -S, np.inf)
@@ -347,8 +538,11 @@ class IdentityBook:
             if old != ident.pid:
                 if old is not None and self.ids.get(old) is not None and self.ids[old].track == tid:
                     self.ids[old].track = None
+                prev = ident.track if ident.track is not None and ident.track != tid else ident.last_track
                 if ident.track is not None and ident.track != tid:
                     self.bind.pop(ident.track, None)
+                if prev is not None and prev != tid and prev not in self.bind and prev in self._live_now:
+                    self._ghost(t, prev, tid, p, lk, ident, live)
                 a, sim = self.app_llr(lk, ident)
                 if ident.how != "new" or ident.born != t:
                     ident.how = "look" if sim is not None and a > 1.0 else "place"
@@ -357,15 +551,68 @@ class IdentityBook:
                                     + f" by {ident.how}"))
             self.bind[tid] = ident.pid
             ident.track = tid
+            ident.last_track = tid
             self._learn(t, ident, lk, S[i], idents, i)
 
+    def _ghost(self, t, prev, tid, p, lk, ident, live):
+        """ident moved from track prev to track tid, which the camera sees now and which
+        clearly looks like them: prev, if not seen now, was a stale duplicate of the same
+        person (a remembered track, or a voice heard before they were found again). The
+        tracker drops it; its lines resolve to tid."""
+        if not self._fresh_seen(p):
+            return
+        a, _ = self.app_llr(lk, ident)
+        if a < self.ghost_llr:
+            return
+        q = next((x for x in live if x["id"] == prev), None)
+        if q is not None and self._fresh_seen(q):
+            return
+        self.track_alias[prev] = tid
+        self.looks.pop(prev, None)
+        self._last_pos.pop(prev, None)
+        if self.tracker is not None and hasattr(self.tracker, "absorb"):
+            self.tracker.absorb(prev, tid, t, f"{ident.label} found again")
+        self.events.append((t, f"track #{prev} was a leftover of {ident.label}: now #{tid}"))
+
+    def _switched(self, t, tid, ident, lk):
+        """Track tid's last crops don't look like ident: the tracker slid it onto someone
+        else. Unbind it now, rule the pair out for a while, take back what the gallery learned
+        from it lately that doesn't fit the rest, and put ident's place back where their look
+        last confirmed them."""
+        self.events.append((t, f"track #{tid} doesn't look like {ident.label} any more"))
+        keep = list(lk.buf)[-3:]
+        lk.buf.clear()
+        lk.buf.extend(keep)
+        lk.ver += 1
+        lk._V = None
+        lk.free = 0
+        self.bind.pop(tid, None)
+        if ident.track == tid:
+            ident.track = None
+        self.block[(tid, ident.pid)] = t + 8.0
+        recent = [i for i, (st, sti) in enumerate(ident.src) if st == tid and t - sti < 20.0]
+        if recent and len(ident.gallery) > len(recent):
+            rest = np.asarray([v for i, v in enumerate(ident.gallery) if i not in set(recent)])
+            drop = {i for i in recent if self._topk(ident.gallery[i], rest) < self.learn_sim}
+            if drop:
+                self._remove(ident, drop)
+                self.events.append((t, f"{ident.label}: {len(drop)} crops of someone else taken out"))
+        if ident.anchor is not None:
+            ident.deg, ident.t_deg = ident.anchor
+
     def _learn(self, t, ident, lk, row, idents, i):
-        """Add the track's new vectors to the identity's gallery when the binding is clear."""
+        """Add the track's new vectors to the identity's gallery when the binding is clear:
+        its look confirms it (not only its place), nobody else comes close, and each crop
+        on its own looks like them."""
         if lk is None:
             return
         fresh = [b for b in lk.buf if not b[3]]
         if not fresh:
             return
+        if ident.n >= 5:
+            a, _ = self.app_llr(lk, ident)
+            if a < 1.0:
+                return                            # bound by place, or unsure: don't teach it
         j = next((k for k, x in enumerate(idents) if x is ident), None)
         if j is not None:
             mine = row[j]
@@ -376,19 +623,48 @@ class IdentityBook:
             b[3] = True
             if ident.n >= 5 and self.sample_sim(b[1], ident) < self.learn_sim:
                 continue                          # doesn't look like them: someone else's box
-            self._add(ident, b[1])
+            self._add(ident, b[1], lk.tid, t)
             ident.t_seen = t
 
-    def _add(self, ident, v):
+    def _add(self, ident, v, tid=None, t=None):
         ident.n += 1
         ident.ver += 1
         ident._G = None
+        while len(ident.src) < len(ident.gallery):
+            ident.src.append((None, None))
         if len(ident.gallery) < self.gallery_max:
             ident.gallery.append(v)
+            ident.src.append((tid, t))
             return
         G = np.asarray(ident.gallery)
         k = int(np.argmax(G @ v))                 # replace the most similar: keeps it diverse
         ident.gallery[k] = v
+        ident.src[k] = (tid, t)
+
+    def _remove(self, ident, idx):
+        while len(ident.src) < len(ident.gallery):
+            ident.src.append((None, None))
+        ident.gallery = [v for i, v in enumerate(ident.gallery) if i not in idx]
+        ident.src = [x for i, x in enumerate(ident.src) if i not in idx]
+        ident.ver += 1
+        ident._G = None
+
+    def _clean(self, t):
+        """Each gallery keeps what fits itself: a vector whose best matches among the others
+        (a fifth of them) are below switch_sim is someone else's crop that got in."""
+        for ident in self.ids.values():
+            n = len(ident.gallery)
+            if n < 12:
+                continue
+            G = ident.G()
+            S = G @ G.T
+            np.fill_diagonal(S, -1.0)
+            k = self._k(n - 1)
+            fit = np.sort(S, 1)[:, -k:].mean(1)
+            drop = set(np.nonzero(fit < self.switch_sim)[0].tolist())
+            if drop and len(drop) < n / 2:
+                self._remove(ident, drop)
+                self.events.append((t, f"{ident.label}: {len(drop)} stray crops taken out"))
 
     def _consistent(self, lk):
         """The track's newest min_new vectors look like one person (not a track that slid
@@ -408,32 +684,49 @@ class IdentityBook:
         self.events.append((t, f"new person {ident.label} at {p['deg']:.0f} deg"))
         return ident
 
+    def gallery_sim(self, a, b):
+        """How alike two identities look: each one's gallery vectors against the other's
+        (mean of top-k), both ways, averaged. The same statistic Calib measures."""
+        A, B = a.G(), b.G()
+        if A is None or B is None:
+            return None
+        S = A @ B.T
+        k1, k2 = self._k(S.shape[1]), self._k(S.shape[0])
+        return 0.5 * (float(np.sort(S, 1)[:, -k1:].mean()) + float(np.sort(S, 0)[-k2:, :].mean()))
+
     def _merge(self, t):
         ids = sorted(self.ids.values(), key=lambda x: x.pid)
-        means = {x.pid: x.mean() for x in ids}
         for a in ids:
             for b in ids:
-                if b.pid <= a.pid or means[a.pid] is None or means[b.pid] is None:
+                if b.pid <= a.pid or (a.pid, b.pid) in self.together or a.n < 5 or b.n < 5:
                     continue
-                if (a.pid, b.pid) in self.together or a.n < 5 or b.n < 5:
-                    continue
-                if a.track is not None and b.track is not None:
-                    continue                      # both bound right now: two people
-                if float(means[a.pid] @ means[b.pid]) < self.merge_sim:
+                live = self._live_now
+                if a.track is not None and b.track is not None and a.track in live and b.track in live \
+                        and self._fresh_seen(live[a.track]) and self._fresh_seen(live[b.track]):
+                    continue                      # both in the picture right now: two people
+                s = self.gallery_sim(a, b)
+                if s is None or s < self.merge_sim:
                     continue
                 self._join(t, b, a)
                 return                            # one per round; ids changed
 
     def _join(self, t, b, a):
         """Identity b is a: b's samples and binding go to a, b becomes an alias."""
-        for v in b.gallery:
-            self._add(a, v)
+        for k, v in enumerate(b.gallery):
+            st = b.src[k] if k < len(b.src) else (None, None)
+            self._add(a, v, *st)
         a.talk_s += b.talk_s
         a.name = a.name or b.name
         if b.track is not None:
-            self.bind[b.track] = a.pid
-            a.track = b.track
-            a.deg, a.t_deg = b.deg, b.t_deg
+            keep_b = a.track is None or (b.track in self._live_now and self._fresh_seen(self._live_now[b.track]))
+            if keep_b:
+                if a.track is not None:
+                    self.bind.pop(a.track, None)
+                self.bind[b.track] = a.pid
+                a.track = b.track
+                a.deg, a.t_deg = b.deg, b.t_deg
+            else:
+                self.bind.pop(b.track, None)
         self.alias[b.pid] = a.pid
         for k, v in list(self.alias.items()):
             if v == b.pid:
@@ -481,6 +774,19 @@ class IdentityBook:
             return False
         ident.name = (name or "").strip()[:40] or None
         return True
+
+    def separation(self):
+        """Pairwise look similarity of the identities (gallery_sim) and the calibration, for
+        the page: is appearance telling these people apart?"""
+        ids = sorted(self.ids.values(), key=lambda x: x.pid)
+        pairs = []
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                s = self.gallery_sim(a, b)
+                if s is not None:
+                    pairs.append({"a": a.pid, "b": b.pid, "sim": round(s, 3),
+                                  "llr": round(float(np.clip((s - self.app_mid) / self.app_scale, -9, 9)), 1)})
+        return {"calib": self.calib.summary(), "pairs": pairs}
 
     def snapshot(self, t):
         return [{"pid": x.pid, "label": x.label, "deg": None if x.deg is None else round(x.deg, 1),
