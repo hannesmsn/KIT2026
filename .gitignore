@@ -10,3 +10,9 @@ recordings/takes/
 
 # local editor and agent settings
 .claude/
+
+# video v2: renders and source footage (video/v2/)
+video/v2/out/
+video/v2/src/
+# copies of the Jetson's meetings, transcripts and people logs: people's words, not for git
+recordings/jetson_logs/

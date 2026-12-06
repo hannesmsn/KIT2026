@@ -13,7 +13,7 @@ where the data is created."*
 his words next to him. On the right: the radar of the voices around the deck, the follow switch and the speaker
 timeline.*
 
-▶ **Project video (2:18):** [`video/kit2026_video.mp4`](video/kit2026_video.mp4)
+▶ **Project video (2:18):** [youtu.be/TKgiBRd7tbU](https://youtu.be/TKgiBRd7tbU)
 
 ## The problem
 

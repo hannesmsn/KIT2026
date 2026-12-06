@@ -18,6 +18,17 @@ About 2:18, 1920×1080, H.264 + AAC, about 68 MB.
 
 **Known flaws:** the deck's microphones sound thin and noisy (they are 12-bit ADC mics); noise reduction helps only so much. In take 10 the page lost its Whisper connection at 404 s, so its own "Transcript ready" box never appeared; the minutes card shows the file instead. The second run of take 10 (with the zoom on the whiteboard) could not be used: the page's camera picture was black from about 6:40 of that take.
 
+## Version 2: `Keksimperium final pitch.mp4` (1:38)
+
+The final pitch video. The skit's opening stays (until "…we might have some problems with our funding"). The whiteboard picture is gone: Hannes' explanation plays as voice-over over technical footage.
+
+- **The hardware:** a labelled photo of the deck.
+- **The time differences:** an animated graphic of how the deck hears direction, on a real photo of the deck, with a real knock recorded by the deck.
+- **The heatmap:** the team's live heatmap recordings, a clap and two people talking.
+- **Cheap mics, offline, transcript:** a close-up of a mic, a diagram of where everything runs, then "Cookie, meeting end" over the transcript card.
+
+How it was made, and how to make it again, is in [`v2/README.md`](v2/README.md) (`python video/v2/build_cut.py`).
+
 ## Make it again
 
 The takes are in `recordings/takes/` (not in git: people on camera). On Windows, without ffmpeg:
