@@ -199,7 +199,7 @@ def scenario(name, rng):
                   Person(5, 200, 1.4, rng, mode="leave", leave=55.0)]
         segs = conversation(rng, people, T, overlap=0.2)
         return people, segs, noise, "follow", T
-    # -- the device test plan's two-person tests (software/tracking/README.md, "Try it out") --
+    # -- the device test plan's two-person tests (software/tracking/README.md, "Testing on the deck") --
     if name == "two_view":                      # a: both in the picture, taking turns
         T = 40.0
         people = [Person(0, 255, 1.4, rng), Person(1, 288, 1.5, rng)]

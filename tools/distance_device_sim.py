@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The device test plan's distance test (software/tracking/README.md, "Try it out", part 2), simulated.
+"""The device test plan's distance test (software/tracking/README.md, "Testing on the deck", part 2), simulated.
 
 tools/point_map_simtest.py checks tools/point_map.py at ideal mics. On the deck the three
 mics won't match, so the plan is: calibrate with snaps above the middle of the deck, then

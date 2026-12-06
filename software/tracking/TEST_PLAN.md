@@ -2,7 +2,7 @@
 
 Goal: at least 4 people around the deck each keep one name (P1…P4, or names typed in), while the deck turns to whoever speaks and people shift around slowly. Everything below has only run in simulation and in the laptop preview so far. This is the first time on the Jetson with real camera crops.
 
-Background: [PEOPLE_IDENTITY_FINDINGS.md](PEOPLE_IDENTITY_FINDINGS.md). Details: [tracking/README.md](tracking/README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
+Background: [FINDINGS.md](FINDINGS.md). Details: [README.md](README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
 
 ## 0. Before (on the laptop, 2 minutes)
 

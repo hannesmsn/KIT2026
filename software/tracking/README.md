@@ -4,9 +4,9 @@
 
 **Not wired into the live pipeline yet.** It is only tested against `tools/sim_people.py`.
 
-## Try it out: version "Hannes test", for the Claude session connected to the device
+## Testing on the deck
 
-Two changes to test **directly on the real deck, in this order**. Don't run the simulations: they already ran on the laptop on 2026-12-05/06. That covers the tracker self-test, the `sim_people.py` bench below, `point_map_simtest.py` and `point_map.py --selftest`, and this whole test plan, simulated: `sim_people.py --two` and `distance_device_sim.py`. The simulated sound peaks follow what the real sound chain gives on simulated audio (`tools/sound_model_check.py`). Each step below says what the simulation expects. Write what you find under each part: what worked, what didn't, numbers.
+Two parts to test on the real deck, in this order. The simulations behind them have already run on the laptop (2026-12-05/06): the tracker self-test, the `sim_people.py` bench below, `point_map_simtest.py` and `point_map.py --selftest`, and both parts of this test, simulated, with `sim_people.py --two` and `distance_device_sim.py`. The simulated sound peaks follow what the real sound chain gives on simulated audio (`tools/sound_model_check.py`). Each step below says what the simulation expects; note what worked, what didn't, and the numbers.
 
 ### Part 1: two-person tracking (this folder)
 
@@ -41,10 +41,10 @@ Two changes to test **directly on the real deck, in this order**. Don't run the 
 
 How these tools work is in the main README ("Distance map", "3D point map"). They read the Feather over USB, so plug it into the laptop, or stop the Pi's forwarder first: `ssh pi sudo systemctl stop kit2026-mic-forwarder`.
 
-This part runs the other way round: no taped spots, no tape measure. The tool says where each sound is, and Hannes checks by eye whether that is right.
+This part runs the other way round: no taped spots, no tape measure. The tool says where each sound is, and the person clapping checks by eye whether that is right.
 
 1. **Run it:** `python3 tools/point_map.py --save --record`. Each clap or snap prints bearing, elevation, distance and height: in the terminal and in the table next to the 3D map. `--record` keeps the audio, so the same claps can be run again later with `--replay`.
-2. **Clap around the deck** at different spots: near and far (roughly arm's length up to 2 m), ahead of the camera and to the side, at mic height and higher up. For each clap, Hannes says whether the shown distance, direction and height look right, or roughly how far off they are. Note both.
+2. **Clap around the deck** at different spots: near and far (roughly arm's length up to 2 m), ahead of the camera and to the side, at mic height and higher up. For each clap, the person clapping says whether the shown distance, direction and height look right, or roughly how far off they are. Note both.
 3. **Calibration is optional.** It needs no measuring: `python3 tools/point_map.py --calibrate`, then snap 12 times 30–50 cm straight above the middle of the deck, within about 5 cm of the centre. Without it the map shows "NOT CALIBRATED", and the simulation expects much worse distances (see below). If you skip it, say so with the results.
 4. **What the simulation expects** (`tools/distance_device_sim.py`: 3 random decks with each mic's gain off by 1.5 dB standard deviation, in a room with echoes):
    - **Calibration** recovers each mic's gain to within 0.15 dB, also when the mics are off by 3 dB. Without it, only 0–42 % of claps get a distance within 20 %. Snaps 10 cm off-centre drop the 2 m results from 80 % to 67 %, 20 cm off to 59 %.
@@ -165,7 +165,7 @@ The page's bubbles and `follow_speaker.py` could then use its ids and `speaker()
 
 On top of the tracker: each person gets one **identity** for the whole session (P1, P2, … or a name typed on the page), and each Whisper sentence goes to the person who said it. The deck spins, so the camera sees each person only now and then. Between two looks, position alone gets confused: someone walked, two people swapped seats, the tracker forgot them. Clothes and hair stay the same while nobody looks, so appearance carries the identity across those gaps, and position fills in while someone is only heard.
 
-**First run on the deck:** see [../PEOPLE_TEST_PLAN.md](../PEOPLE_TEST_PLAN.md). The receiver's service file starts it with `--people`.
+**First run on the deck:** see [TEST_PLAN.md](TEST_PLAN.md); what we found so far is in [FINDINGS.md](FINDINGS.md). The receiver's service file starts it with `--people`.
 
 | File | What |
 |---|---|

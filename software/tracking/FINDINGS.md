@@ -1,6 +1,6 @@
 # Who is who, and who said what: findings
 
-Status (2026-12-06, night): second round done, ready for the first test on the deck ([PEOPLE_TEST_PLAN.md](PEOPLE_TEST_PLAN.md)). Still tested in simulation and in the laptop preview of the camera page only: nothing has run on the Jetson, and real camera crops are untested. Code is in `software/tracking/`: `appearance.py`, `identity.py`, `conversation.py` and `people_service.py`. The bench is `tools/sim_identity.py`, the replay of recorded sessions `tools/replay_people.py`. Usage and file details are in [tracking/README.md](tracking/README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
+Status (2026-12-06, night): second round done, ready for the first test on the deck ([TEST_PLAN.md](TEST_PLAN.md)). Still tested in simulation and in the laptop preview of the camera page only: nothing has run on the Jetson, and real camera crops are untested. Code is in `software/tracking/`: `appearance.py`, `identity.py`, `conversation.py` and `people_service.py`. The bench is `tools/sim_identity.py`, the replay of recorded sessions `tools/replay_people.py`. Usage and file details are in [README.md](README.md#identities-and-who-said-what-test-stage-simulated-only-not-run-on-the-jetson-yet).
 
 ## The question
 
@@ -179,7 +179,7 @@ Share of sentences given to the right person:
 
 ## Next steps
 
-1. **First run on the deck:** [PEOPLE_TEST_PLAN.md](PEOPLE_TEST_PLAN.md). Deploy, 4 people, about 15 minutes, recorded. The appearance verdict on the people page answers within minutes whether colour is enough in that room.
+1. **First run on the deck:** [TEST_PLAN.md](TEST_PLAN.md). Deploy, 4 people, about 15 minutes, recorded. The appearance verdict on the people page answers within minutes whether colour is enough in that room.
 2. **Tune on the recording:** `tools/replay_people.py` replays the session in seconds with other parameters or descriptors, and its contact sheet shows whether each name is one person.
 3. **Person re-ID model:** if colour is "fair" or "poor", or for people in similar clothes, export OSNet (`tools/export_reid.py`), compare it on the recording, then use `--people-reid color+osnet.onnx` on the deck.
 4. **Label the recording:** write down who sat where and who spoke when; that turns the recording into the benchmark instead of the simulation.
