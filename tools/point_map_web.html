@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D point map</title>
+<style>
+  :root { --ink: #191919; --ink2: #666; --grid: #e7e7e7; --warn: #dc3c3d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fff; color: var(--ink);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-columns: minmax(0, 1fr) 400px; height: 100vh; }
+  #stage { position: relative; min-width: 0; }
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas.drag { cursor: grabbing; }
+  #views { position: absolute; left: 16px; bottom: 14px; display: flex; gap: 6px; align-items: center; }
+  #views button { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid var(--grid);
+    background: #fff; color: var(--ink); border-radius: 6px; cursor: pointer; }
+  #views button.on { border-color: var(--ink); }
+  #views span { color: var(--ink2); font-size: 12px; margin-left: 8px; }
+  #head { position: absolute; left: 16px; top: 12px; right: 16px; pointer-events: none; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  .note { color: var(--ink2); font-size: 13px; margin: 0; }
+  #warn { color: var(--warn); font-weight: 600; font-size: 13px; margin: 4px 0 0; }
+  aside { border-left: 1px solid var(--grid); padding: 14px 16px; overflow: hidden; display: flex;
+    flex-direction: column; gap: 14px; }
+  h2 { font-size: 14px; margin: 0 0 6px; }
+  #status { font-size: 13px; color: var(--ink2); }
+  #status b { color: var(--ink); font-weight: 600; }
+  #status .bad { color: var(--warn); }
+  table { border-collapse: collapse; width: 100%; font: 12px/1.5 ui-monospace, Consolas, monospace;
+    font-variant-numeric: tabular-nums; }
+  th { text-align: right; color: var(--ink2); font-weight: normal; border-bottom: 1px solid var(--grid); }
+  td { text-align: right; padding: 0 2px; white-space: nowrap; }
+  td:last-child, th:last-child { text-align: left; padding-left: 10px; }
+  tr.dim td { color: var(--ink2); }
+  tr.new td { background: #f1f6fd; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: -1px; }
+  #legend { font-size: 13px; color: var(--ink); display: grid; gap: 4px; }
+  #legend div { display: flex; gap: 8px; align-items: center; }
+  #legend svg { flex: none; }
+  #ramp { height: 10px; border-radius: 2px; margin: 4px 0 2px; }
+  #rampLab { display: flex; justify-content: space-between; color: var(--ink2); font-size: 12px; }
+  #sounds { flex: 1 1 0; min-height: 160px; overflow-y: auto; overflow-x: hidden; }
+  #sounds thead th { position: sticky; top: 0; background: #fff; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="head">
+    <h1>3D point map <span id="live" class="note"></span></h1>
+    <p class="note">Deck frame (turns with the servo): forward = camera direction, up = from the plane of the mics.
+      Bearing and elevation from the arrival times, distance from the levels.</p>
+    <p class="note">3 mics in one plane can't tell above from below: every sound is drawn above the mics.</p>
+    <p id="warn" hidden></p>
+  </div>
+  <div id="views">
+    <button data-v="1" class="on">1 3D</button><button data-v="2">2 top</button>
+    <button data-v="3">3 side</button><button data-v="4">4 camera's view</button>
+    <span>drag to turn, wheel to zoom</span>
+  </div>
+</div>
+<aside>
+  <div id="status">connecting…</div>
+  <div id="sounds">
+    <h2>Sounds (newest first)</h2>
+    <table>
+      <thead><tr><th>time</th><th>bearing</th><th>elev</th><th>dist</th><th>height</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" style="text-align:left;color:#666">none yet</td></tr></tbody>
+    </table>
+  </div>
+  <div>
+    <h2>Key</h2>
+    <div id="legend"></div>
+    <div id="ramp"></div>
+    <div id="rampLab"><span></span><span>dot colour = loudness, dB above the room noise</span><span></span></div>
+  </div>
+</aside>
+<script>
+"use strict";
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let G = null;                    // geometry from /geometry
+let events = [], seq = 0, nowSrv = 0, nowAt = 0, lastState = null, newestSeq = 0;
+const VIEWS = { "1": [-35, 24], "2": [0, 90], "3": [-90, 0], "4": [0, 4] };   // [yaw, pitch] deg
+let yaw = -35, pitch = 24, zoom = 1;
+
+// ---- colours ----
+function hex2rgb(h) { return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function loudRGB(db) {
+  const r = G.loud_ramp.map(hex2rgb), [lo, hi] = G.loud_db;
+  const t = Math.min(1, Math.max(0, (db - lo) / (hi - lo))) * (r.length - 1);
+  const i = Math.min(r.length - 2, Math.floor(t)), f = t - i;
+  return r[i].map((v, k) => Math.round(v + (r[i + 1][k] - v) * f));
+}
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+// ---- projection (orthographic): x = camera's right, y = forward, z = up ----
+let W = 0, H = 0, S = 1, cx = 0, cy = 0;
+function proj(p) {
+  const a = yaw * Math.PI / 180, e = pitch * Math.PI / 180;
+  const x1 = p[0] * Math.cos(a) - p[1] * Math.sin(a), y1 = p[0] * Math.sin(a) + p[1] * Math.cos(a);
+  const up = p[2] * Math.cos(e) + y1 * Math.sin(e);
+  const depth = -y1 * Math.cos(e) + p[2] * Math.sin(e);         // larger = nearer the viewer
+  return [cx + S * x1, cy - S * up, depth];
+}
+function resize() {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  W = r.width; H = r.height;
+}
+function fit() {
+  const R = G.R, Hm = G.H, z0 = -G.table;
+  // extent of the map box on screen at this view, for a scale that fits
+  let xs = [], ys = [];
+  for (const x of [-R, R]) for (const y of [-R, R]) for (const z of [z0, Hm]) {
+    cx = 0; cy = 0; S = 1; const q = proj([x, y, z]); xs.push(q[0]); ys.push(q[1]);
+  }
+  const top = 110, bot = 50, side = 30;
+  const sw = Math.max(...xs) - Math.min(...xs), sh = Math.max(...ys) - Math.min(...ys);
+  S = zoom * Math.min((W - 2 * side) / sw, (H - top - bot) / sh);
+  cx = side + (W - 2 * side) / 2 - S * (Math.max(...xs) + Math.min(...xs)) / 2;
+  cy = top + (H - top - bot) / 2 - S * (Math.max(...ys) + Math.min(...ys)) / 2;
+}
+
+// ---- drawing helpers ----
+function line(pts, color, width = 1, dash = null) {
+  ctx.beginPath();
+  pts.forEach((p, i) => { const q = proj(p); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
+}
+function poly(pts, fill) {
+  ctx.beginPath();
+  pts.forEach((p, i) => { const q = proj(p); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+}
+function text(p, s, color, align = "center", size = 12) {
+  const q = proj(p);
+  ctx.fillStyle = color; ctx.font = `${size}px system-ui, sans-serif`; ctx.textAlign = align;
+  ctx.textBaseline = "middle"; ctx.fillText(s, q[0], q[1]);
+}
+const circ = (r, z = 0, n = 120) => Array.from({ length: n + 1 }, (_, i) =>
+  [r * Math.sin(2 * Math.PI * i / n), r * Math.cos(2 * Math.PI * i / n), z]);
+function edgeLen(u) {
+  const h = Math.hypot(u[0], u[1]);
+  return Math.min(h > 1e-9 ? G.R / h : Infinity, u[2] > 1e-9 ? G.H / u[2] : Infinity);
+}
+const endOn = () => Math.abs(pitch) < 6;          // looking along the plane of the mics
+
+function drawScene() {
+  const C = G.colors, R = G.R;
+  ctx.clearRect(0, 0, W, H);
+  fit();
+  // the plane of the mics: camera view, distance rings, bearings
+  const fov = [[0, 0, 0]];
+  for (let i = 0; i <= 40; i++) {
+    const b = (-G.cam_half_w + 2 * G.cam_half_w * i / 40) * Math.PI / 180;
+    fov.push([R * Math.sin(b), R * Math.cos(b), 0]);
+  }
+  poly(fov, C.fov);
+  for (const v of [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8].filter(v => v <= R)) {
+    line(circ(v), "#dcdcdc", 1);
+    if (!endOn()) text([v * Math.sin(-2.36), v * Math.cos(-2.36), 0], `${v} m`, C.ink2, "center", 11);
+  }
+  for (const [b, lab] of [[0, "0° camera"], [90, "+90°"], [180, "180°"], [-90, "−90°"]]) {
+    const s = Math.sin(b * Math.PI / 180), c = Math.cos(b * Math.PI / 180);
+    line([[0, 0, 0], [R * s, R * c, 0]], "#dcdcdc", 1);
+    if (!endOn()) text([1.07 * R * s, 1.07 * R * c, 0], lab, C.ink2, "center", 12);
+  }
+  // height axis with ticks
+  line([[0, 0, 0], [0, 0, G.H]], "#cfcfcf", 1, [3, 3]);
+  for (let z = 0.5; z <= G.H + 1e-6; z += 0.5) {
+    line([[-0.04, 0, z], [0.04, 0, z]], "#bdbdbd", 1);
+    text([0.07, 0, z], `${z.toFixed(1)} m`, C.ink2, "left", 11);
+  }
+  // table under the rig
+  line(circ(0.3, -G.table, 60), "#d6d6d6", 1, [2, 3]);
+  // the rig to scale: mic circle, mics, camera
+  line(circ(G.radius), C.ink, 1);
+  for (const m of G.mics) { const q = proj(m); ctx.fillStyle = C.ink; ctx.fillRect(q[0] - 3, q[1] - 3, 6, 6); }
+  const a0 = [0, 0, G.cam_z], a1 = [0, 0.15 * R, G.cam_z];
+  line([a0, a1], C.ink, 2);
+  const q1 = proj(a1), q0 = proj(a0), ang = Math.atan2(q1[1] - q0[1], q1[0] - q0[0]);
+  if (Math.hypot(q1[0] - q0[0], q1[1] - q0[1]) > 4) {
+    ctx.beginPath(); ctx.moveTo(q1[0], q1[1]);
+    ctx.lineTo(q1[0] - 9 * Math.cos(ang - 0.4), q1[1] - 9 * Math.sin(ang - 0.4));
+    ctx.lineTo(q1[0] - 9 * Math.cos(ang + 0.4), q1[1] - 9 * Math.sin(ang + 0.4));
+    ctx.closePath(); ctx.fillStyle = C.ink; ctx.fill();
+  }
+  drawSounds();
+}
+
+function drawSounds() {
+  const now = nowSrv + (performance.now() - nowAt) / 1000, R = G.R;
+  const recent = events.filter(e => now - e.t <= G.memory && now - e.t >= -1);
+  const fade = e => 1 - 0.9 * Math.min(1, Math.max(0, (now - e.t) / G.memory));
+  const marks = [];
+  for (const e of recent) {
+    const a = fade(e), col = loudRGB(e.snr_db), isNew = e.seq === newestSeq && now - e.t < 2.5;
+    if (e.dist == null) {                     // direction only: dotted ray to the map's edge
+      const u = e.dir, L = edgeLen(u);
+      line([[0, 0, 0], [u[0] * L, u[1] * L, u[2] * L]], `rgba(102,102,102,${0.45 * a})`, 1, [2, 4]);
+      continue;
+    }
+    const inside = e.dist <= G.rmax * 0.99 && e.horiz <= R && e.z <= G.H;
+    if (inside) {
+      if (e.path) {
+        const q = e.path.filter(p => Math.hypot(p[0], p[1]) <= R && p[2] <= G.H);
+        if (q.length > 1) line(q, `rgba(102,102,102,${0.6 * a})`, 1.8);
+      }
+      line([[e.x, e.y, 0], [e.x, e.y, e.z]], `rgba(102,102,102,${0.5 * a})`, 0.8);
+      const sh = proj([e.x, e.y, 0]);
+      ctx.beginPath(); ctx.arc(sh[0], sh[1], 2.5, 0, 2 * Math.PI);
+      ctx.fillStyle = `rgba(102,102,102,${0.5 * a})`; ctx.fill();
+      marks.push({ p: proj([e.x, e.y, e.z]), col, a, hollow: false, isNew });
+    } else {
+      const u = e.dir, L = edgeLen(u);
+      marks.push({ p: proj([u[0] * L, u[1] * L, u[2] * L]), col, a, hollow: true, isNew });
+    }
+  }
+  marks.sort((m, n) => m.p[2] - n.p[2]);       // far ones first
+  for (const m of marks) {
+    ctx.beginPath(); ctx.arc(m.p[0], m.p[1], 7, 0, 2 * Math.PI);
+    if (m.hollow) { ctx.strokeStyle = rgba(m.col, m.a); ctx.lineWidth = 2; ctx.stroke(); }
+    else { ctx.fillStyle = rgba(m.col, m.a); ctx.fill(); ctx.strokeStyle = `rgba(255,255,255,${m.a})`;
+           ctx.lineWidth = 1.5; ctx.stroke(); }
+    if (m.isNew) {
+      ctx.beginPath(); ctx.arc(m.p[0], m.p[1], 13, 0, 2 * Math.PI);
+      ctx.strokeStyle = rgba(m.col, 0.6); ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+}
+
+// ---- side panel ----
+const fmt = (v, d = 0, plus = false) => (plus && v > 0 ? "+" : "") + v.toFixed(d);
+function renderRows() {
+  const tb = document.getElementById("rows");
+  const show = events.slice(-30).reverse();
+  if (!show.length) return;
+  const now = nowSrv;
+  tb.innerHTML = show.map(e => {
+    let dist, height = "";
+    if (e.clipped) dist = "clipped: no dist.";
+    else if (e.dist == null) dist = "quiet: no dist.";
+    else if (e.dist > G.R) dist = `> ${G.R} m (far)`;
+    else { dist = `${e.dist.toFixed(2)} m`; height = fmt(e.z, 2, true) + " m"; }
+    const c = loudRGB(e.snr_db), old = now - e.t > G.memory;
+    const cls = e.seq === newestSeq ? "new" : old ? "dim" : "";
+    const long = dist.length > 8;
+    return `<tr class="${cls}"><td>${e.t.toFixed(1)} s</td><td>${fmt(e.bearing, 0, true)}°</td>` +
+      `<td>${fmt(e.elev, 0, true)}°</td>` + (long ? `<td colspan="2" style="text-align:left;padding-left:8px">${dist}</td>`
+      : `<td>${dist}</td><td>${height}</td>`) +
+      `<td><span class="dot" style="background:${rgba(c, 1)}"></span> ${e.snr_db.toFixed(0)} dB</td></tr>`;
+  }).join("");
+}
+function renderStatus(s) {
+  const st = s.status, el = document.getElementById("status"), live = document.getElementById("live");
+  const withDist = events.filter(e => e.dist != null).length;
+  if (s.error) {
+    el.innerHTML = `<span class="bad">stopped: ${s.error}</span>`;
+    live.textContent = "· stopped";
+    return;
+  }
+  live.textContent = st.stream ? "· live" : "· waiting for audio";
+  el.innerHTML = `<b>${st.stream ? "Live" : "Waiting for the mic stream"}</b> from ${G.source}` +
+    `<br>${s.now.toFixed(0)} s of audio · ${s.seq} sounds (${withDist} of the last ${events.length} with a distance)` +
+    ` · gaps ${st.gaps} · locator busy ${(100 * st.load).toFixed(0)} %` +
+    `<br>level model: ${G.table > 0 ? `table ${(G.table * 100).toFixed(1)} cm below the mics` : "free field"}` +
+    ` · sigma ${G.sigma.toFixed(2)} dB · points fade over ${G.memory} s`;
+}
+function renderLegend() {
+  const c = G.colors, blue = G.loud_ramp[2];
+  const sw = (svg) => `<svg width="26" height="14" viewBox="0 0 26 14">${svg}</svg>`;
+  const items = [
+    [sw(`<circle cx="13" cy="7" r="5.5" fill="${blue}" stroke="#fff"/>`), `sound at its spot, fades over ${G.memory} s`],
+    [sw(`<line x1="1" y1="7" x2="25" y2="7" stroke="${c.ink2}" stroke-width="1.8"/>`), "spots that still fit the levels"],
+    [sw(`<line x1="13" y1="1" x2="13" y2="13" stroke="${c.ink2}" stroke-width="0.8"/>`), "drop line to the plane of the mics"],
+    [sw(`<circle cx="13" cy="7" r="5" fill="none" stroke="${blue}" stroke-width="2"/>`), `beyond the map (${G.R} m out, ${G.H} m up), at its edge`],
+    [sw(`<line x1="1" y1="7" x2="25" y2="7" stroke="${c.ink2}" stroke-width="1.2" stroke-dasharray="2 4"/>`), "direction only: too quiet or clipped"],
+    [sw(`<rect x="2" y="2" width="22" height="10" fill="#e6e6e6"/>`), `camera view: ±${G.cam_half_w}° across, ${G.cam_tilt - G.cam_half_h}° to +${G.cam_tilt + G.cam_half_h}° up`],
+    [sw(`<rect x="10" y="4" width="6" height="6" fill="${c.ink}"/>`), "mics (to scale), arrow = camera"],
+  ];
+  document.getElementById("legend").innerHTML = items.map(([s, t]) => `<div>${s}<span>${t}</span></div>`).join("");
+  document.getElementById("ramp").style.background = `linear-gradient(90deg, ${G.loud_ramp.join(",")})`;
+  const lab = document.getElementById("rampLab").children;
+  lab[0].textContent = G.loud_db[0]; lab[2].textContent = G.loud_db[1];
+}
+
+// ---- interaction ----
+function setView(k) {
+  [yaw, pitch] = VIEWS[k]; zoom = 1;
+  document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.v === k));
+}
+document.querySelectorAll("#views button").forEach(b => b.onclick = () => setView(b.dataset.v));
+addEventListener("keydown", e => { if (VIEWS[e.key]) setView(e.key); });
+let drag = null;
+cv.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY, yaw, pitch]; cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
+cv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  yaw = drag[2] - (e.clientX - drag[0]) * 0.4;
+  pitch = Math.max(-5, Math.min(90, drag[3] + (e.clientY - drag[1]) * 0.4));
+  document.querySelectorAll("#views button").forEach(b => b.classList.remove("on"));
+});
+cv.addEventListener("pointerup", () => { drag = null; cv.classList.remove("drag"); });
+cv.addEventListener("wheel", e => { e.preventDefault(); zoom = Math.max(0.4, Math.min(6, zoom * Math.exp(-e.deltaY * 0.001))); }, { passive: false });
+addEventListener("resize", resize);
+
+// ---- data ----
+async function poll() {
+  try {
+    const r = await fetch(`/state?since=${seq}`, { cache: "no-store" });
+    const s = await r.json();
+    if (s.seq < seq) { location.reload(); return; }   // server restarted: new calibration, options
+    if (s.events.length) {
+      events = events.concat(s.events).slice(-600);
+      newestSeq = s.events[s.events.length - 1].seq;
+      seq = s.seq;
+      renderRows();
+    } else seq = s.seq;
+    nowSrv = s.now; nowAt = performance.now(); lastState = s;
+    renderStatus(s);
+  } catch (err) {
+    document.getElementById("status").innerHTML = `<span class="bad">no connection to point_map_web.py</span>`;
+    document.getElementById("live").textContent = "· offline";
+  }
+  setTimeout(poll, 250);
+}
+function frame() { if (G) drawScene(); requestAnimationFrame(frame); }
+(async () => {
+  G = await (await fetch("/geometry")).json();
+  if (!G.calibrated) {
+    const w = document.getElementById("warn");
+    w.hidden = false;
+    w.textContent = "NOT CALIBRATED: distances are off until python tools/point_map.py --calibrate has run.";
+  }
+  renderLegend(); resize(); poll(); frame();
+})();
+</script>
+</body>
+</html>

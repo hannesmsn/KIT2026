@@ -267,8 +267,14 @@ class MapView:
         return self.plt.fignum_exists(self.fig.number)
 
 
+def usable_snaps(events):
+    """Snaps the calibration uses: not clipped, 8 dB above the noise on every mic. Quieter
+    room sounds don't count, so they can't end the calibration early."""
+    return [e for e in events if not e["clipped"] and e["dnr_db"] >= 8]
+
+
 def finish_calibration(events, path):
-    ok = [e for e in events if not e["clipped"] and e["dnr_db"] >= 8]
+    ok = usable_snaps(events)
     if len(ok) < 3:
         sys.exit(f"only {len(ok)} usable snaps (not clipped, 8 dB above the noise): try again, "
                  "a bit louder but not clipping")
@@ -322,14 +328,18 @@ def run(args):
     def handle(evs):
         for ev in evs:
             events.append(ev)
-            print(fmt_event(ev, args.max_range, " deg"), flush=True)
+            tag = ""
+            if args.calibrate:
+                tag = (f"   <- snap {len(usable_snaps(events))}/{args.calibrate}" if usable_snaps([ev]) else
+                       "   (clipped: softer)" if ev["clipped"] else "   (not counted: too quiet)")
+            print(fmt_event(ev, args.max_range, " deg") + tag, flush=True)
 
     if args.replay:
         N = x.shape[1]
         read = lambda a, b: x[:, a:b] if a >= 0 and b <= N else None
         for a in range(0, N - rg.hop + 1, rg.hop):
             handle(rg.feed(x[:, a:a + rg.hop], read))
-            if args.calibrate and sum(1 for e in events if not e["clipped"]) >= args.calibrate:
+            if args.calibrate and len(usable_snaps(events)) >= args.calibrate:
                 break
         if args.calibrate:
             finish_calibration(events, args.cal_file)
@@ -360,7 +370,7 @@ def run(args):
                     rg.det.reset(done)
                     continue
                 handle(rg.feed(xh, st.read))
-            if args.calibrate and sum(1 for e in events if not e["clipped"]) >= args.calibrate:
+            if args.calibrate and len(usable_snaps(events)) >= args.calibrate:
                 break
             if view:
                 if not view.alive():
