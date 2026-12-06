@@ -7,3 +7,6 @@ recordings/speech/
 
 # video takes (tools/record_take.py): people on camera, not for git
 recordings/takes/
+
+# local editor and agent settings
+.claude/
