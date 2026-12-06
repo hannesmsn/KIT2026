@@ -4,7 +4,7 @@
 
 Say the wake word, then a command: **"Keksimperium, start meeting"** or **"Cookie Empire, turn left 45"**. Runs on the Jetson next to the camera receiver (`software/comms`) and the transcriber (`software/whisper`), and switches what the camera page switches.
 
-**Short wake word "Cookie"** (also "Cookies", "Kuki"): **"Cookie, zoom in"**, **"follow me, Cookie"**. One word, spelled one of these ways (`SHORT_WAKE`). Without a command next to it the sentence counts as ordinary talk ("I like cookies" goes into the meeting transcript, no red "?"). Careful: "cookie" next to a command word ("stop", "off", "turn") in ordinary talk does run it.
+**Short wake word "Cookie"** (also "Cookies", "Kuki", and "Cook me", as Whisper often hears it): **"Cookie, zoom in"**, **"follow me, Cookie"**. One word, spelled one of these ways (`SHORT_WAKE`). Without a command next to it the sentence counts as ordinary talk ("I like cookies" goes into the meeting transcript, no red "?"). Careful: "cookie" next to a command word ("stop", "off", "turn") in ordinary talk does run it.
 
 ## Commands
 
@@ -29,7 +29,7 @@ English or German. The wake word may come before or after the command.
 | **stop watching** / stop following / nicht mehr beobachten | watching off, and turning to the speaker off too. Also ended by stop, turn, look at me, tracking, meeting, no turns |
 | **german** / **english** | the language Whisper listens for |
 | **filter on** / **filter off** | the speech filter (only the speaker's direction) |
-| **assign name Anna** / ich heiße Anna | whoever said it is called Anna from now on: on the camera page, in the speaker log and the transcript. Also "my name is", "call me", "mein Name ist", "Name zuweisen". Needs the receiver with `--people`. Who said it: the person the people service gave that sentence to; else the person nearest the voice's direction (25°). Fails (red on the page) when the camera hasn't seen the speaker yet |
+| **assign name Anna** / ich heiße Anna | whoever said it is called Anna from now on: on the camera page, in the speaker log and the transcript. Also "my name is", "call me", "mein Name ist", "Name zuweisen", and the looser "I'm Anna", "I am", "this is", "here's", "ich bin", "hier ist" (these only with a capitalized name that isn't a common word, and only when the sentence holds no other command: "Cookie, I'm sorry" does nothing). Needs the receiver with `--people`. Who said it: the person the people service gave that sentence to; else the person nearest the voice's direction (25°). Fails (red on the page) when the camera hasn't seen the speaker yet |
 | **reset speakers** / Sprecher zurücksetzen | forgets **only the speakers**: names, P1/P2… and who said what (`POST /people/reset`; the people logs go on in new files). The people in view get new ids (P1, P2…) at once. Nothing else changes: the people tracking keeps where everyone is, "follow me" stays on the same person, a running meeting goes on and its lines so far keep the names they had. Also "Sprecher zurücksetzen", "forget everyone", "vergiss alle"; "reset" alone does nothing. Needs the receiver with `--people` |
 | **zoom in** / reinzoomen, vergrößern | the camera page's digital zoom one step: 1× → 1.5× → 2× → 3×, about the middle of the picture (where "follow me" keeps the person); boxes, bubbles and heatmap zoom along. The page shows "×2 ⟲"; a click there goes back to 1× |
 | **zoom out** / rauszoomen, verkleinern | one step back. **zoom reset** / kein Zoom: 1× |

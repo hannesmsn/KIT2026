@@ -15,7 +15,8 @@ word and runs the command that follows it by switching what the camera page swit
 Wake word: "Keksimperium", "Cookie Empire" or just "Cookie", anywhere in the sentence. Whisper writes it
 in many ways ("Keks-Imperium", "Kecks Imperium", "Cookie-Empire", "Kuki Empire"); one to
 three words that together come close enough (difflib ratio >= --wake-ratio) count. "Cookie"
-alone (SHORT_WAKE spellings, one word, exact) counts when a command comes with it; without
+alone (SHORT_WAKE spellings, one word, exact, or "Cook me" as Whisper often hears it:
+SHORT_WAKE_PAIRS) counts when a command comes with it; without
 one the sentence is ordinary talk (in the meeting transcript, no red "?" on the page). On
 start the two words are added to the transcriber's "Expected words" (camera page setting
 "prompt"), which makes Whisper spell them right; --no-prompt leaves the setting alone.
@@ -57,7 +58,9 @@ Commands (English or German, after the wake word, or before it):
   filter on / off                          the speech filter (only the speaker's direction)
   assign name Anna   / ich heiße Anna      the person who said it is called Anna from now on
   (also "my name is", "call me", "mein Name ist", "Name zuweisen")   (camera receiver
-                                           with --people: software/tracking)
+  I'm Anna / this is Anna / ich bin Anna   with --people: software/tracking)
+  (also "I am", "here's", "hier ist": only a capitalized, uncommon name, and only when
+  no other command is in the words)
   reset speakers     / Sprecher zurücksetzen  forget only the speakers: names, P1/P2..., who
   (forget everyone, vergiss alle)          said what (POST /people/reset). Following, the
                                            tracking and a meeting go on; the meeting's lines
@@ -138,7 +141,25 @@ PAN_FILLER = {"move", "pan", "go", "nach", "the", "view", "bild", "a", "bit", "l
 # "turn all around", "full turn", "dreh dich einmal im Kreis": 360 deg
 FULL_TURN = ("allaround", "allthewayaround", "fullturn", "fullcircle", "fullrotation", "imkreis",
              "ganzherum", "einmalherum", "einmalrum", "komplett", "rundherum", "einmalganz")
-SHORT_WAKE = ("cookie", "cookies", "cooky", "cookey", "kuki", "kukie", "kookie", "cooki")
+SHORT_WAKE = ("cookie", "cookies", "cooky", "cookey", "kuki", "kukie", "kookie", "cooki",
+              "cookme")
+# "Cook me": how Whisper often hears "Cookie"; two words that count as the short wake word
+SHORT_WAKE_PAIRS = (("cook", "me"), ("cook", "mi"), ("kook", "me"), ("cook", "mee"))
+_SHORT_JOINED = set(SHORT_WAKE) | {"".join(p) for p in SHORT_WAKE_PAIRS}
+
+
+def short_wake_len(toks, i):
+    """How many normalized tokens from toks[i] on make the short wake word: 0, 1 or 2."""
+    if toks[i] in SHORT_WAKE:
+        return 1
+    if i + 1 < len(toks) and (toks[i], toks[i + 1]) in SHORT_WAKE_PAIRS:
+        return 2
+    return 0
+
+
+def is_short_wake(words):
+    """True when these (original) words are just the short wake word ("Cookie", "Cook me")."""
+    return "".join(normalize(" ".join(words)).split()) in _SHORT_JOINED
 
 HELP = ("start meeting · stop meeting · start transcript · start tracking · start marking · "
         "no turns · turn 30 / turn left 45 · turn around · look at me · watch Anna / watch me · "
@@ -176,8 +197,11 @@ def find_wake(tokens, min_ratio=0.82):
             if r >= min_ratio and (best is None or r > best[0]):
                 best = (r, i, i + n)
     if best is None:
-        i = next((i for i, t in enumerate(tokens) if t in SHORT_WAKE), None)
-        return None if i is None else (i, i + 1)
+        for i in range(len(tokens)):
+            n = short_wake_len(tokens, i)
+            if n:
+                return (i, i + n)
+        return None
     return (best[1], best[2])
 
 
@@ -437,6 +461,20 @@ NAME_RE = re.compile(
     r"\bcall\s+me|\bi\s+am\s+called|\bich\s+hei(?:ß|ss)e|\bmein\s+name\s+ist|\bnenn\s+mich|"
     r"\bname\s+zuweisen|\bweise?\s+(?:den\s+)?namen?\s+zu|\bnamen?\s+zuordnen)"
     r"\s*[:,.]?\s+([^\W\d_][\w'\-]*)([.,!?;:]?)(?:\s+([^\W\d_][\w'\-]*))?", re.I)
+# Weaker forms, which ordinary talk uses too: "Cookie, I'm Hannes", "this is Anna", "ich bin
+# Tim". Only a capitalized word that isn't a common one counts as the name ("I'm sorry", "ich
+# bin fertig", "I'm German": no), and only when the words give no other command.
+NAME_WEAK_RE = re.compile(
+    r"(?:\bi\s*['’]\s*m|\bi\s+am|\bthis\s+is|\bhere\s+is|\bhere\s*['’]\s*s|"
+    r"\bich\s+bin|\bhier\s+ist|\bhier\s+spricht)"
+    r"\s*[:,.]?\s+([^\W\d_][\w'\-]*)([.,!?;:]?)(?:\s+([^\W\d_][\w'\-]*))?", re.I)
+NAME_WEAK_STOP = {
+    "sorry", "back", "here", "ready", "done", "fine", "good", "okay", "ok", "not", "so", "just",
+    "english", "englisch", "german", "deutsch", "swiss", "schweizer", "student",
+    "studentin", "meeting", "tracking", "cookie", "hier", "da", "wieder", "fertig", "zurueck",
+    "zurück", "bereit", "dran", "doch", "jetzt", "auch", "noch", "nicht", "kein", "keine",
+    "also", "really", "very", "still", "going", "the", "a", "an", "me", "him", "her",
+    "start", "stop", "zoom", "turn", "help", "hilfe"}
 NAME_FILLER = {"please", "bitte", "now", "jetzt", "and", "und", "the", "der", "die", "das"}
 # words Whisper often puts right after the name: never a second name word
 NAME_STOP = NAME_FILLER | {
@@ -447,12 +485,15 @@ NAME_PRONOUNS = {"you", "me", "i", "him", "her", "them", "it", "your", "my", "we
                  "du", "dich", "dir", "mich", "mir", "ich", "er", "sie", "es", "wir", "uns"}
 
 
-def parse_name(text, min_ratio=0.82):
+def parse_name(text, min_ratio=0.82, weak=False):
     """The name in "assign name Anna" (and the other forms), or None. One word, or two
     when the second is capitalized and not a common word ("Anna Lena", not "Hannes Hello");
-    the wake word and fillers ("bitte", "please") are left out."""
-    m = NAME_RE.search(text)
+    the wake word and fillers ("bitte", "please") are left out. weak: the NAME_WEAK_RE forms
+    ("I'm Anna", "ich bin Tim") instead, which need a capitalized, uncommon name."""
+    m = (NAME_WEAK_RE if weak else NAME_RE).search(text)
     if not m:
+        return None
+    if weak and (not m.group(1)[0].isupper() or m.group(1).lower() in NAME_WEAK_STOP):
         return None
 
     def bad(w):
@@ -539,9 +580,10 @@ def find_wakes(words, min_ratio=0.82):
             r = max(difflib.SequenceMatcher(None, joined, w).ratio() for w in WAKE_FORMS)
             if r >= min_ratio:
                 cands.append((r, owner[i], owner[i + n - 1] + 1))
-    for i, t in enumerate(toks):           # "Cookie": below every long match, so "Cookie Empire" wins
-        if t in SHORT_WAKE:
-            cands.append((min_ratio - 0.01, owner[i], owner[i] + 1))
+    for i in range(len(toks)):             # "Cookie": below every long match, so "Cookie Empire" wins
+        n = short_wake_len(toks, i)
+        if n:
+            cands.append((min_ratio - 0.01, owner[i], owner[i + n - 1] + 1))
     picked = []
     for r, a, b in sorted(cands, reverse=True):
         if all(b <= pa or a >= pb for pa, pb in picked):
@@ -571,7 +613,12 @@ def parse_piece(text, min_ratio=0.82):
     name = parse_name(text, min_ratio)
     if name:
         return Command("assign_name", name)
-    return parse_watch(text, min_ratio) or parse_command(normalize(text))
+    cmd = parse_watch(text, min_ratio) or parse_command(normalize(text))
+    if cmd is None:
+        name = parse_name(text, min_ratio, weak=True)
+        if name:
+            return Command("assign_name", name)
+    return cmd
 
 
 def parse(text, min_ratio=0.82, need_wake=True):
@@ -588,7 +635,7 @@ def parse(text, min_ratio=0.82, need_wake=True):
             cmd = parse_piece(before, min_ratio)
         if cmd is not None:
             return cmd, True
-    if all(b - a == 1 and normalize(words[a]) in SHORT_WAKE for a, b in wakes):
+    if all(is_short_wake(words[a:b]) for a, b in wakes):
         return None, False                 # only "cookie" and no command: ordinary talk
     return None, True
 
@@ -663,7 +710,7 @@ def mentions_wake(text, min_ratio=0.82):
     among its first two words ("Cookie, mach ..."). Such lines never go into the meeting
     transcript, even when no command came of them; "I like cookies" stays."""
     words = text.split()
-    return any(b - a > 1 or normalize(words[a]) not in SHORT_WAKE or a < 2
+    return any(not is_short_wake(words[a:b]) or a < 2
                for a, b in find_wakes(words, min_ratio))
 
 
@@ -1754,6 +1801,31 @@ def selftest():
     # but not ordinary words that only contain one
     check("Cookie, we are estimating the cost", None)
     check("Cookie, I am submitting it", None)
+    # "Cookie, I'm Hannes" and the other weak name forms: a capitalized, uncommon name only
+    check("Cookie, I'm Hannes.", C("assign_name", "Hannes"))
+    check("Cookie, I’m Anna Lena", C("assign_name", "Anna Lena"))
+    check("Cookie I am Tim", C("assign_name", "Tim"))
+    check("Cookie, this is Hannes speaking.", C("assign_name", "Hannes"))
+    check("Cookie, here's Kai.", C("assign_name", "Kai"))
+    check("Cookie, ich bin Jürgen.", C("assign_name", "Jürgen"))
+    check("Cookie, hier ist Tim.", C("assign_name", "Tim"))
+    check("I'm Hannes, Cookie.", C("assign_name", "Hannes"))                   # wake word last
+    check("Cookie, I'm sorry.", None)
+    check("Cookie, I'm Sorry.", None)
+    check("Cookie, ich bin fertig.", None)
+    check("Cookie, I'm Swiss.", None)
+    check("Cookie, I'm the one who talks", None)
+    check("I'm Hannes.", None)                                                  # no wake word
+    check("Cookie, I'm back, start meeting.", C("meeting_start"))              # the command wins
+    # "Cook me": how Whisper hears "Cookie"
+    check("Cook me, start meeting.", C("meeting_start"))
+    check("Cook me zoom in", C("zoom", "in"))
+    check("Cookme, stop.", C("stop"))
+    check("Cook-me, follow me", C("watch", None))
+    check("Turn left 30, cook me.", C("turn", -30.0))
+    check("Cook me, I'm Hannes.", C("assign_name", "Hannes"))
+    check("Can you cook me some pasta tonight?", None)                         # ordinary talk
+    check("I like to cook meat.", None)
 
     # phrases over the end of one utterance and the start of the next
     def xcheck(prev, text, want, complete=None, spent=False):
