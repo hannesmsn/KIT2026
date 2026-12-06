@@ -187,7 +187,17 @@ def route_key(room_deg, boxes, pad=ROUTE_PAD):
 class PeopleService:
     def __init__(self, overlay=None, embedder=None, speech_url="http://127.0.0.1:8081/events",
                  speech_sources=("tcp:5701", "tcp:5703"), port=0, log_dir=None, fov=None,
-                 rec_dir=None, route_to=("127.0.0.1", 5704)):
+                 rec_dir=None, route_to=("127.0.0.1", 5704), cam_lag_s=0.13, settle_s=0.2):
+        # cam_lag_s: a frame shows the deck where its angle record had it this long before
+        # the frame's capture time. Measured on the deck 2026-12-06 (recording
+        # 20261206_114754, turns up to 400 deg/s): seated people's room bearings line up
+        # best through turns with the angle 0.12-0.16 s earlier (mean miss 3.8 deg instead
+        # of 5.6). Without it, the first frames after the deck stops counted as still while
+        # the picture was still turning: boxes rate x lag off in the room, smeared crops
+        # learned. settle_s: a frame counts as taken while the deck stood still only if it
+        # also stood still this long before (for quality(), which drops smeared crops).
+        self.cam_lag_ns, self.settle_s = int(cam_lag_s * 1e9), settle_s
+        self._rates = collections.deque()   # (t, |deck rate|) of the last frames
         # route_to: where the transcriber listens for person labels (--route): for each
         # heatmap period, whose box the loudest spot was on (_route_labels); None = off
         self.route_to, self.route_pad = route_to, ROUTE_PAD
@@ -336,11 +346,15 @@ class PeopleService:
         t_start = time.monotonic()
         t_ns = getattr(info, "jetson_ns", None) or time.monotonic_ns()
         t = t_ns / 1e9
-        theta = self.deck.at(t_ns)
+        theta = self.deck.at(t_ns - self.cam_lag_ns)
         rate = 0.0
         if self._last_cam is not None and t > self._last_cam[0] + 1e-3:
             rate = PT.wrap180(theta - self._last_cam[1]) / (t - self._last_cam[0])
         self._last_cam = (t, theta)
+        self._rates.append((t, abs(rate)))
+        while self._rates and self._rates[0][0] < t - self.settle_s:
+            self._rates.popleft()
+        rate_q = max(r for _, r in self._rates)     # still only once it has been still a while
         dets = [d._asdict() if hasattr(d, "_asdict") else dict(d) for d in dets]
         frame_size = tuple(frame_size or (1640, 1232))
         img_hw = rgb.shape[:2]
@@ -349,7 +363,7 @@ class PeopleService:
         flipped = self._flipped(cam) if cam is not None else False
         pdets = [d for d in dets if d.get("name", "person") == "person"]
         persons = PT.boxes_to_people(pdets, cam, flipped) if cam is not None else []
-        q = A.quality(pdets, frame_size, img_hw, rate)
+        q = A.quality(pdets, frame_size, img_hw, rate_q)
         good = [i for i, qq in enumerate(q) if qq > 0 and i < len(persons)]
         t0 = time.monotonic()
         vecs = self.embedder.embed(rgb, [A.letterbox_rect(pdets[i]["box"], frame_size, img_hw) for i in good],

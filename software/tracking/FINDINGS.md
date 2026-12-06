@@ -132,6 +132,8 @@ With two people seated at the table, only one of six names was held by look; the
 
 On the simulation bench (4 seeds) the new calibration changes nothing but walkers (names per person 6.25 → 5.65, sentences 39 → 38 %): rendered people look the same after a break as before it, so the bench can't show the live problem, only that nothing got worse. Deployed 2026-12-06 11:24; in the first 110 frames after it, 203 crops counted (before: none of the two seated people's). Whether names now hold needs a recording with people.
 
+**Rotation: frames were paired with a deck angle 0.13 s too new.** Re-ID worked while the deck stood still. Recorded with turns up to 400 °/s (20261206_114754): seated people's room bearings line up best through turns when each frame takes the deck angle from 0.12–0.16 s before its capture time (mean miss 3.8° instead of 5.6°). So the first frames after a stop counted as still while the picture was still turning: boxes off by rate × 0.13 s, smeared crops learned. `PeopleService` now looks the angle up `cam_lag_s` = 0.13 s earlier, and `quality()` gets the fastest rate of the last `settle_s` = 0.2 s. After deploying, a second recording (20261206_115135) fits best at −0.04 s, which is within noise. Turns themselves still carry names by place only: the tracker ignores frames while the deck turns faster than 10 °/s.
+
 ### Second-round results (simulation, 4 seeds)
 
 | Scene | Tracker ids alone: shown / said | First version: shown / said | **Now: shown / said** | Names per person (now) |

@@ -1346,6 +1346,14 @@ class Voice:
         if w["t_turn"] is not None and now - w["t_turn"] < self.a.watch_gap:
             return None
         fol = self.http.get("/follow.json")
+        if fol.get("enabled"):
+            # "Turn to the speaker" was switched on (the page, "start following") while
+            # watching: that ends watching. Before 2026-12-06 the next watch turn switched
+            # it off again, about a second after it was switched on.
+            log.info("watching %s off (turn to the speaker switched on)", w["label"])
+            self.watch = None
+            self.http.post("/modes", {"watch": None})
+            return None
         if fol.get("turning_by_request"):
             return None
         self.http.post("/follow", {"enabled": False, "turn": off})
