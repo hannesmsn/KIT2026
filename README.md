@@ -24,14 +24,16 @@ A small turning deck that sits in the middle of the meeting table:
 
 - **Three microphones** on one clock hear when a voice reaches each of them, which gives its direction.
 - **A servo turns the camera** to whoever is talking (or to the middle of the group when several people take turns).
-- **YOLO** finds the people in the picture, and each person **keeps one identity** all meeting, by appearance and
-  position, even while the camera looks away.
-- **Whisper** transcribes what is said, from the microphones steered toward the speaker, and each sentence goes to the
-  person who said it: as a speech bubble next to them, and into the minutes.
+- **YOLO** finds the people in the picture, and each person **keeps one identity** all meeting, by appearance (a
+  person re-ID network plus clothing colours) and position, even while the camera looks away.
+- **Whisper** transcribes what is said, **one stream per person**: the audio is split by whose box the sound came
+  from, so each sentence goes to the person who said it, as a speech bubble next to them and into the minutes.
 - **Voice commands** run the meeting: *"Cookie, start meeting"*, *"Cookie, turn 360"*, *"Cookie, meeting end"*.
 - At the end, the **minutes are ready**: a Markdown file with time, speaker and text for every line, stored on the device.
 
-Everything runs on the deck and a Jetson next to it. No cloud, no internet; nothing leaves the room.
+Everything runs on the deck and a Jetson next to it, with **three AI models in parallel on the Jetson's GPU**:
+YOLO26s (people), OSNet-AIN (who is who) and Whisper large-v3-turbo (speech). No cloud, no internet; nothing leaves
+the room.
 
 <table>
 <tr>
@@ -72,9 +74,10 @@ a Prusa Core One. See [`cad/`](cad/).
 
 ```
  3 mics ─► Feather ─USB─► Pi ═Wi-Fi═► Jetson: direction finding (SRP-PHAT) ──► sound map, who is talking where
- camera ──────────────────► Pi ═Wi-Fi═► Jetson: H.264 decode ─► YOLO26s (TensorRT FP16) ─► people with identities
-                                        Jetson: mics steered to the speaker ─► Whisper large-v3-turbo (whisper.cpp, CUDA)
-                                        Jetson: each sentence ─► the person who said it ─► bubbles, transcript, minutes
+ camera ──────────────────► Pi ═Wi-Fi═► Jetson: H.264 decode ─► YOLO26s (TensorRT FP16) ─► person boxes
+                                        Jetson: person crops ─► OSNet-AIN re-ID (TensorRT FP16) + colours ─► identities
+                                        Jetson: audio split by whose box it came from ─► one Whisper large-v3-turbo
+                                                stream per person (whisper.cpp, CUDA) ─► bubbles, transcript, minutes
  servo ◄── UART ── Jetson: follow_speaker turns the camera to the speaker
 ```
 
@@ -84,12 +87,16 @@ a Prusa Core One. See [`cad/`](cad/).
    [`docs/sound-detection-physics.html`](docs/sound-detection-physics.html).
 2. **Turning.** The servo's angle is timestamped to well under a millisecond on the Jetson's clock, so every sound and
    every camera frame is placed in the room's frame even while the deck turns.
-3. **Seeing and knowing who is who.** YOLO26s finds people at 10 detections/s. Each person gets an identity from the
-   colours of their head, top and legs plus where they are in the room; it survives the camera looking away.
-4. **Understanding.** The mics are steered toward the speaker before the audio goes to Whisper. A first guess shows
-   about 2 s after someone starts talking; the final text 1–3 s after they stop.
-5. **Who said it.** Each sentence is judged at the moment it was spoken (the deck may already have turned since), from
-   where the voice came from and who was there.
+3. **Seeing and knowing who is who.** YOLO26s finds people at 10 detections/s. A person re-ID network
+   (OSNet-AIN x1.0, 12 ms for one crop) and the colours of head, top and legs describe each person's look; together
+   with where they are in the room, that gives each person one identity that survives the camera looking away.
+   Faces are not used.
+4. **Who said it.** About every 40 ms, the loudest spot of the sound map is matched to a person's box. Each
+   utterance is split along those labels, so every person gets their own Whisper stream, and each sentence goes to
+   where it was heard (the deck may already have turned since).
+5. **Understanding.** Whisper runs each person's part once it holds 1 s of their speech; all streams share one
+   Whisper worker on the GPU, next to YOLO and the re-ID network. A first guess shows about 2 s after someone starts
+   talking; the final text 1–3 s after they stop.
 
 ## Repository layout
 
@@ -131,8 +138,8 @@ CI runs the self-tests and the room simulation on every push ([`.github/workflow
 | Camera stream, YOLO26s, camera page | Live on the deck |
 | Turning to the speaker, voice commands, meeting minutes | Live on the deck (as in the video) |
 | Whisper transcription, steered toward the speaker | Live on the deck |
-| Names and who said what | On the deck (as in the video). Identities by appearance are tuned in simulation (85–92 % of people named right, 88–90 % of sentences to the right person in seated groups), not yet measured on the deck |
-| Two people talking at once | Bench only; the live two-stream mode is switched off |
+| Names and who said what, one Whisper stream per person | On the deck. Identities by appearance (colour + OSNet-AIN re-ID) are tuned in simulation (85–92 % of people named right, 88–90 % of sentences to the right person in seated groups); how much the re-ID network adds on real people is not measured yet |
+| Two people talking at once | Partly: each moment of audio goes to the stream of the person it came from; separating overlapping voices (MVDR) is bench only |
 | Distance and 3D position of sounds | Test stage, not used live ([`tools/`](tools/)) |
 | Continuous spin with a 360° panorama | Simulated and dry-run only ([`software/spin/`](software/spin/)) |
 
@@ -144,7 +151,8 @@ Measurements and findings are in each folder's README.
   The decoding and CUDA glue in `detector.py` are ours.
 - **Whisper large-v3-turbo** (OpenAI, MIT) run with **whisper.cpp** (MIT) on the Jetson's GPU, with the **Silero VAD**
   model that whisper.cpp ships.
-- **Optional:** OSNet person re-identification from **torchreid** (MIT), exported by `tools/export_reid.py`.
+- **OSNet-AIN x1.0** person re-identification (torchreid model zoo, trained on MSMT17, MIT), exported to ONNX by
+  `tools/export_reid.py` and run with TensorRT FP16. The embedders and matching in `software/tracking/` are ours.
 - **NVIDIA JetPack:** TensorRT, CUDA, GStreamer, PyGObject. **Pi:** Raspberry Pi OS with `rpicam-vid` (libcamera).
 - **Feather:** the arduino-pico core and the Pico SDK (ADC, DMA, clocks).
 - **Python:** numpy, pyserial, matplotlib, OpenCV, Pillow.
@@ -161,10 +169,11 @@ Measurements and findings are in each folder's README.
 - **Live and offline:** mic capture, direction finding, the servo turning to the speaker, camera, YOLO, people
   identities, Whisper, speech bubbles, voice commands and the minutes. All of it runs on the Feather, the Pi and the
   Jetson; the laptop only shows the page.
-- **Pretrained, not trained by us:** YOLO26s, Whisper large-v3-turbo, Silero VAD.
+- **Pretrained, not trained by us:** YOLO26s, OSNet-AIN x1.0, Whisper large-v3-turbo, Silero VAD. No face model is
+  used.
 - **Prepared beforehand:** model weights downloaded while online, TensorRT engines built in advance, the mics' gain
   calibration.
 - **Added in the video edit:** the title, the chapter tags, the minutes card (its text is the file the deck wrote,
   shortened) and the end card. Everything else in the video is the page as the deck showed it.
-- **Limits:** speakers are told apart by where they are and how they look, not by their voice; two people talking at
-  the same time are only partly separated; the mics are 12-bit and sound thin.
+- **Limits:** speakers are told apart by where they are and how they look, not by their voice or face; two people
+  talking at the same time are only partly separated; the mics are 12-bit and sound thin.

@@ -16,7 +16,7 @@ Each script starts with a docstring that lists its options; `--help` prints them
 | **Replays** | `speech_rec.py` + `speech_replay.py` (camera page streams, for the speech bubbles), `replay_people.py` (a recorded people session) |
 | **Video** | `record_take.py` (one take: camera page, raw camera, deck mics, transcript into `recordings/takes/`, which git ignores) |
 | **Servo** | `servo_check.py` (quick USB check of an STS3215; the real servo code is in [`software/servo`](../software/servo/)) |
-| **Models** | `export_reid.py` (person re-identification network to ONNX for `software/tracking`; optional, colour histograms work without it) |
+| **Models** | `export_reid.py` (exports the OSNet-AIN x1.0 person re-ID network to ONNX for `software/tracking`; the deck runs it next to colour histograms) |
 
 Install once: `pip install numpy pyserial matplotlib` (the simulations need only numpy).
 

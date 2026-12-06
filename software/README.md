@@ -5,16 +5,17 @@ Three computers, one job each:
 - **Feather RP2350** ([`firmware/`](../firmware/)) samples the three mics on one clock.
 - **Raspberry Pi 4** (on the turning deck) forwards the mic stream and the camera's H.264 over Wi-Fi, so no cable
   crosses the turning joint.
-- **Jetson Orin Nano Super** (on the table) does all the processing: direction finding, YOLO, Whisper, people,
-  servo, and the web pages. The laptop only opens a browser.
+- **Jetson Orin Nano Super** (on the table) does all the processing: direction finding, people, servo and the web
+  pages, with three models side by side on its GPU: YOLO26s (people), OSNet-AIN x1.0 (who is who) and Whisper
+  large-v3-turbo (speech). The laptop only opens a browser.
 
 ```
  deck (turns)                                         Jetson
  ────────────                                         ──────
  3 mics ─► Feather ─USB─► Pi: pi_forwarder ═Wi-Fi═► doa_live.py ──► sound map ──────────────┐
                                                         │                                    │
-                                                        └─► speech, steered to the speaker   │
-                                                              ─► transcriber ─► Whisper      │
+                                                        └─► speech ─► transcriber: one      │
+                                                              stream per person ─► Whisper   │
                                                                        │                     ▼
  camera ─► Pi: camera_sender ══════════Wi-Fi═════════► camera_receiver: decode, YOLO, people, page :8080
                                                                        │                     │
@@ -28,8 +29,8 @@ Three computers, one job each:
 |---|---|---|---|
 | [`mics/`](mics/) | Pi → Jetson | Forwards the Feather's 3-channel stream; the Jetson runs [`tools/doa_live.py`](../tools/doa_live.py) on it (SRP-PHAT direction finding), sends the sound map to the camera page and speech toward the speaker to Whisper | `kit2026-mic-forwarder` (Pi), `kit2026-doa` |
 | [`comms/`](comms/) | Pi → Jetson | Camera stream, YOLO26s on the GPU (TensorRT FP16), and the **camera page**: live picture, sound heatmap, speech bubbles beside each person, transcript, settings | `kit2026-camera-sender` (Pi), `kit2026-camera-receiver`, **:8080** |
-| [`whisper/`](whisper/) | Jetson | Speech to text with whisper.cpp (large-v3-turbo, CUDA), cut into utterances with timestamps on the same clock as the servo and the camera | `kit2026-whisper-server`, `kit2026-transcriber`, :8081 |
-| [`tracking/`](tracking/) | Jetson | People around the deck: one identity each (appearance + position, in the room's frame), and who said each sentence | inside the camera receiver (`--people`), :8083 |
+| [`whisper/`](whisper/) | Jetson | Speech to text with whisper.cpp (large-v3-turbo, CUDA): utterances with timestamps on the same clock as the servo and the camera, split into one stream per person by where the sound came from (`--route`) | `kit2026-whisper-server`, `kit2026-transcriber`, :8081 |
+| [`tracking/`](tracking/) | Jetson | People around the deck: one identity each (OSNet-AIN re-ID + colour, plus position in the room's frame; no faces), and who said each sentence | inside the camera receiver (`--people`, `--people-reid`), :8083 |
 | [`servo/`](servo/) | Jetson | STS3215 driver with precisely timestamped angles, and `follow_speaker.py`, which turns the camera to whoever talks | `kit2026-follow-speaker` |
 | [`voice/`](voice/) | Jetson | Voice commands with the wake word "Cookie" / "Keksimperium": start/stop meeting, turn, zoom, follow me, … Writes the meeting minutes | `kit2026-voice`, :8084 |
 | [`transcript/`](transcript/) | Jetson | Always-on log of every sentence with time and speaker | `kit2026-transcript`, :8085 |
