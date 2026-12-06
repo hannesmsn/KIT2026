@@ -26,7 +26,11 @@ It serves its own small page and JSON on --people-port (default 8083), so the ca
   /people.json      tracks with identities, identities, recent decisions
   /people           the same as server-sent events, 5 a second
   /conversation.json  attributed sentences, newest last
+  /speakers.json    who spoke when: speaker turns with their person id (also logged, and
+                    written to speakers_<time>.jsonl next to the conversation file)
   POST /people/name {"pid": 2, "name": "Hannes"}
+  POST /people/reset  forget the speakers: identities, names, speaker turns, who said what;
+                    the tracks (where people are) stay; new log files ("reset speakers")
 
 Run inside the receiver: camera_receiver.py --people (see software/tracking/README.md).
 Standalone without a camera: python3 people_service.py --selftest
@@ -87,14 +91,8 @@ class PeopleService:
             hz = float(cam.project(cam.centre + np.array([0.0, -10.0, 0.0]))[1])
             edge = cam.rays(np.array([0.0, 1.0]), np.array([hz, hz]))
             fov = [float(np.degrees(np.arctan2(e[1], e[0])) % 360) for e in edge]
-        self.tracker = PT.PersonTracker(fov=fov) if fov else PT.PersonTracker()
-        self.book = ID.IdentityBook()
-        self.book.attach(self.tracker)
-        log_path = None
-        if log_dir:
-            os.makedirs(log_dir, exist_ok=True)
-            log_path = os.path.join(log_dir, time.strftime("conversation_%Y%m%d_%H%M%S.jsonl"))
-        self.conv = CV.Conversation(self.book, log_path=log_path)
+        self.fov, self.log_dir = fov, log_dir
+        self._fresh()
         self.embedder = embedder or A.ColorEmbedder()
         self.speech_url, self.speech_sources = speech_url, set(speech_sources or ())
         self.port = port
@@ -102,8 +100,37 @@ class PeopleService:
         self._frame = None
         self._cond = threading.Condition()
         self._last_cam = None            # (t, deck angle) of the last camera frame
+        self._last_resolve = 0.0
         self.stats = {"frames": 0, "samples": 0, "embed_ms": None, "speech": 0, "speech_ok": None}
         self.version = 0
+
+    def _fresh(self, tracker=True):
+        """A new identity book, conversation and speaker turns (and log files); with tracker,
+        a new tracker too (at start). The tracker's tracks are where people are, not who."""
+        if tracker:
+            self.tracker = PT.PersonTracker(fov=self.fov) if self.fov else PT.PersonTracker()
+        self.book = ID.IdentityBook()
+        self.book.attach(self.tracker)
+        log_path = turns_path = None
+        if self.log_dir:
+            os.makedirs(self.log_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            log_path = os.path.join(self.log_dir, f"conversation_{stamp}.jsonl")
+            turns_path = os.path.join(self.log_dir, f"speakers_{stamp}.jsonl")
+        self.conv = CV.Conversation(self.book, log_path=log_path)
+        self.turns = CV.SpeakerTurns(self.book, log_path=turns_path, on_turn=self._log_turn)
+
+    def reset(self):
+        """Forget the speakers (voice command "reset speakers"): identities and their names,
+        speaker turns, who said what. Nothing else: the tracker keeps its tracks (where
+        people are), so the people in view get new ids (P1, P2, ...) at once. Logging goes
+        on in new files. {"ok", "forgot": [labels]}."""
+        with self.lock:
+            forgot = [x.label for x in sorted(self.book.ids.values(), key=lambda x: x.pid)]
+            self._fresh(tracker=False)
+            self.version += 1
+        log.info("people: reset, forgot %d (%s)", len(forgot), ", ".join(forgot) or "nobody")
+        return {"ok": True, "forgot": forgot}
 
     # -- inputs -------------------------------------------------------------------------
     def on_frame(self, rgb, dets, info, frame_size=None):
@@ -189,7 +216,26 @@ class PeopleService:
         ppl = self.tracker.people(t, theta)
         self.book.update(t, ppl)
         self.conv.record(t, ppl, {tr.id: tr.talk for tr in self.tracker.tracks})
+        sp = self.tracker.speaker(t)
+        deg = None
+        if sp is not None:
+            deg = next((p["deg"] for p in ppl if p["id"] == sp.id), None)
+        self.turns.update(t, None if sp is None else sp.id, deg)
+        if (self.conv.unresolved or self.turns.unresolved) and t - self._last_resolve > 0.5:
+            self._last_resolve = t
+            for line in self.conv.resolve_pending():
+                pid = self.conv.pid(line)
+                log.info("said by %s (pid %s, now known): %s", self.book.label(pid), pid, line["text"][:80])
+            self.turns.resolve_pending()
         self.version += 1
+
+    @staticmethod
+    def _log_turn(turn):
+        log.info("speaker %s (pid %s, track #%s) spoke %s - %s (%.1f s)%s",
+                 turn["label"], turn["pid"], turn["track"],
+                 time.strftime("%H:%M:%S", time.localtime(turn["wall0"])),
+                 time.strftime("%H:%M:%S", time.localtime(turn["wall1"])), turn["dur"],
+                 "" if turn["deg"] is None else f" at {turn['deg']:.0f} deg")
 
     def _speech_loop(self):
         while True:
@@ -218,8 +264,9 @@ class PeopleService:
             line = self.conv.speech(ev, self.deck.at)
             if line is not None and line["final"]:
                 self.stats["speech"] += 1
-                log.info("said by %s: %s", self.book.label(self.conv.pid(line)) if self.conv.pid(line) else "?",
-                         line["text"][:80])
+                pid = self.conv.pid(line)
+                log.info("said by %s (pid %s, track #%s): %s",
+                         self.book.label(pid) if pid else "?", pid, line["track"], line["text"][:80])
             self.version += 1
         return line
 
@@ -230,12 +277,23 @@ class PeopleService:
             theta = self.deck.at(int(t * 1e9))
             ppl = self.tracker.people(t, theta)
             sp = self.tracker.speaker(t)
+            boxes = {tr.id: tr.box for tr in self.tracker.tracks
+                     if tr.box is not None and tr.seen is not None and t - tr.seen < 0.6}
+            flipped = self._flipped()
             for p in ppl:
                 pid = self.book.who(p["id"])
                 p["pid"] = pid
                 p["label"] = self.book.label(pid) if pid is not None else None
+                b = boxes.get(p["id"])     # the last box, in the picture as the page shows it
+                if b is not None:
+                    x1, y1, x2, y2 = b
+                    p["box"] = [round(v, 4) for v in ((1 - x2, 1 - y2, 1 - x1, 1 - y1) if flipped else b)]
+            cur = self.turns.current()
             return {"t": round(t, 3), "deck": round(theta, 1), "fov": list(self.tracker.fov),
                     "people": ppl, "speaker": None if sp is None else sp.id,
+                    "speaker_pid": None if cur is None else cur["pid"],
+                    "speaker_label": None if cur is None else cur["label"],
+                    "turns": self.turns.lines(12) + ([cur] if cur else []),
                     "identities": self.book.snapshot(t),
                     "events": [(round(a, 2), b) for a, b in
                                (self.tracker.events[-8:] + self.book.events[-12:])][-16:],
@@ -245,9 +303,74 @@ class PeopleService:
         with self.lock:
             return self.conv.lines(n)
 
+    def page_state(self):
+        """For the camera page (camera_receiver.py /people.json): people with their boxes,
+        identities, speaker turns, and who said which sentence (by source and utt)."""
+        snap = self.snapshot()
+        with self.lock:
+            cur = self.turns.current()
+            snap["turns"] = self.turns.lines(40) + ([cur] if cur else [])
+        snap["said"] = [{"source": x["source"], "utt": x["utt"], "pid": x["pid"], "label": x["label"]}
+                        for x in self.conversation(60)]
+        return snap
+
+    def name_speaker(self, name, source=None, utt=None, deck_deg=None, wait=3.0):
+        """Give a name to whoever said one sentence (a voice command "assign name ..."):
+        the person this service gave that sentence (source, utt) to; else the person nearest
+        the voice's bearing (deck frame now, within 25 deg); else the last speaker turn of the
+        last 10 s. The transcriber's event may reach us a moment after the voice command
+        script, so this waits up to `wait` s for the sentence. {"ok", "pid", "label", "how"}."""
+        t_end = time.monotonic() + wait
+        pid, how = None, None
+        while True:
+            with self.lock:
+                if source is not None and utt is not None:
+                    line = self.conv.utts.get((source, utt))
+                    if line is not None and line["final"]:
+                        pid = self.conv.pid(line)
+                        how = "said it" if pid is not None else None
+                if pid is None and deck_deg is not None:
+                    t = time.monotonic()
+                    best = None
+                    for p in self.tracker.people(t, self.deck.at(int(t * 1e9))):
+                        q = self.book.who(p["id"])
+                        d = abs(PT.wrap180(p["deck_deg"] - float(deck_deg)))
+                        if q is not None and d <= 25.0 and (best is None or d < best[0]):
+                            best = (d, q)
+                    if best is not None and (source is None or time.monotonic() >= t_end):
+                        pid, how = best[1], f"nearest to the voice ({best[0]:.0f} deg off)"
+                if pid is None and source is None and deck_deg is None:
+                    now = time.monotonic()
+                    for turn in reversed(self.turns.lines(20) + ([self.turns.current()] if self.turns.cur else [])):
+                        if turn["pid"] is not None and now - turn["t1"] < 10.0:
+                            pid, how = turn["pid"], "last speaker"
+                            break
+                if pid is not None:
+                    old = self.book.label(pid)
+                    ok = self.book.set_name(int(pid), name)
+                    if ok:
+                        self.turns.note(event="name", pid=int(pid), label=self.book.label(int(pid)),
+                                        was=old, how="voice: " + how)
+                        log.info("person %s (%s) is now called %s (voice command, %s)", pid, old,
+                                 self.book.label(int(pid)), how)
+                    return {"ok": ok, "pid": pid, "label": self.book.label(pid), "was": old, "how": how}
+            if time.monotonic() >= t_end:
+                return {"ok": False, "pid": None, "label": None,
+                        "how": "nobody known said it (not seen by the camera yet?)"}
+            time.sleep(0.15)
+
+    def speakers(self, n=200):
+        with self.lock:
+            cur = self.turns.current()
+            return self.turns.lines(n) + ([dict(cur, open=True)] if cur else [])
+
     def set_name(self, pid, name):
         with self.lock:
-            return self.book.set_name(int(pid), name)
+            ok = self.book.set_name(int(pid), name)
+            if ok:
+                self.turns.note(event="name", pid=int(pid), label=self.book.label(int(pid)))
+                log.info("person %s is now called %s", pid, self.book.label(int(pid)))
+            return ok
 
     # -- running ------------------------------------------------------------------------
     def start(self, rx=None):
@@ -311,11 +434,15 @@ def make_handler(svc):
                 return self._send(200, "application/json", dumps(svc.snapshot()))
             if path == "/conversation.json":
                 return self._send(200, "application/json", dumps(svc.conversation()))
+            if path == "/speakers.json":
+                return self._send(200, "application/json", dumps(svc.speakers()))
             if path == "/people":
                 return self._sse()
             self._send(404, "text/plain", b"not found")
 
         def do_POST(self):
+            if self.path.split("?")[0] == "/people/reset":
+                return self._send(200, "application/json", dumps(svc.reset()))
             if self.path.split("?")[0] != "/people/name":
                 return self._send(404, "text/plain", b"not found")
             try:
@@ -356,10 +483,13 @@ h2{font-size:13px;font-weight:600;color:#999;margin:10px 14px 6px;text-transform
 .meta{color:#666;font-size:11px;margin-left:6px}
 #ids{padding:0 14px 8px;display:flex;flex-wrap:wrap;gap:6px}
 .id{border:1px solid #444;border-radius:12px;padding:2px 9px;cursor:pointer}
+#turns{font:12px ui-monospace,monospace;padding:0 14px 8px;max-height:20vh;overflow:auto}
+.turn.open{font-weight:600}
 #ev{font:11px ui-monospace,monospace;color:#777;padding:0 14px 10px;max-height:22vh;overflow:auto;white-space:pre}
 </style></head><body>
 <div id="map"><canvas id="c" width="560" height="560"></canvas></div>
-<div id="side"><h2>People</h2><div id="ids"></div><h2>Who said what</h2><div id="tx"></div>
+<div id="side"><h2>People</h2><div id="ids"></div><h2>Who spoke when</h2><div id="turns"></div>
+<h2>Who said what</h2><div id="tx"></div>
 <h2>Decisions</h2><div id="ev"></div></div>
 <script>
 const COL=['#4e9be6','#f08a4b','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#c2c2c2'];
@@ -391,6 +521,11 @@ function render(s){
   document.getElementById('ids').innerHTML=s.identities.map(i=>
     `<span class="id" data-pid="${i.pid}" style="border-color:${col(i.pid)}">${i.label}`+
     `<span class="meta">${i.track!=null?'here':'away'} · ${i.talk_s}s</span></span>`).join('');
+  const hm=w=>new Date(w*1000).toTimeString().slice(0,8);
+  document.getElementById('turns').innerHTML=(s.turns||[]).slice().reverse().map((u,k)=>
+    `<div class="turn ${k===0&&s.speaker_label?'open':''}">`+
+    `<span style="color:${col(u.pid)}">${esc(u.label)}</span>  ${hm(u.wall0)}–${hm(u.wall1)}  ${u.dur.toFixed(1)}s`+
+    `${u.deg!=null?'  '+u.deg.toFixed(0)+'°':''}</div>`).join('');
   const tx=document.getElementById('tx'), atEnd=tx.scrollTop+tx.clientHeight>=tx.scrollHeight-20;
   tx.innerHTML=(s.conversation||[]).map(l=>`<div class="line ${l.final?'':'partial'}">`+
     `<span class="who" style="color:${col(l.pid)}">${l.label||'?'}</span>${esc(l.text)}`+
@@ -471,6 +606,65 @@ def selftest():
           and svc.conv.pid(line) == left["pid"])
     svc.set_name(left["pid"], "Kai")
     check("names show in the transcript", svc.conversation()[-1]["label"] == "Kai")
+    r = svc.name_speaker("Hannes", "tcp:5701", 1, wait=0.2)
+    check(f"voice command names whoever said the sentence ({r['how']})",
+          r["ok"] and r["pid"] == left["pid"] and r["was"] == "Kai" and svc.book.label(left["pid"]) == "Hannes")
+    r = svc.name_speaker("Nobody", "tcp:5701", 999, wait=0.2)
+    check("unknown sentence: nobody is named", not r["ok"])
+    svc.set_name(left["pid"], "Kai")
+    # who spoke when: the left person talked from frame 20 on; nobody after that
+    with svc.lock:
+        svc._after(info.jetson_ns / 1e9 + 2.0, 0.0)
+    sp = svc.speakers()
+    check(f"speaker turn logged with the person id ({[(x['label'], x['dur']) for x in sp]})",
+          len(sp) == 1 and sp[0]["pid"] == left["pid"] and sp[0]["label"] == "Kai"
+          and 1.0 < sp[0]["dur"] < 2.5)
+    tracks_before = [tr.id for tr in svc.tracker.tracks]
+    r = svc.reset()
+    check(f"reset forgets the speakers ({r['forgot']})", r["ok"] and "Kai" in r["forgot"]
+          and not svc.snapshot()["identities"] and not svc.speakers() and not svc.conversation()
+          and svc.tracker.look_cost == svc.book.look_cost)
+    check("reset keeps the tracker's tracks (where people are)",
+          tracks_before and [tr.id for tr in svc.tracker.tracks] == tracks_before)
+    for k in range(40, 60):               # the camera goes on seeing them
+        img = np.full((640, 640, 3), 120, np.uint8)
+        for lk, b in zip(looks, boxes):
+            r = A.letterbox_rect(b, fs, hw)
+            img[r[1]:r[3], r[0]:r[2]] = lk.render(r[3] - r[1], r[2] - r[0], rng, bg=(120, 120, 120))
+        info = Info()
+        info.jetson_ns = t_ns + int(k * 1e9 / 10)
+        svc._camera(img, [{"cls": 0, "name": "person", "conf": 0.9, "box": b} for b in boxes], info, fs)
+    snap2 = svc.snapshot()
+    check(f"after the reset the people in view get new ids ({[p['label'] for p in snap2['people']]})",
+          len(snap2["identities"]) == 2 and "Kai" not in [p["label"] for p in snap2["people"]])
+    # a line said by a track without a person yet is logged again once it has one
+    class B2:
+        def __init__(self): self.m = {}; self.ids = {}
+        def who(self, tid): return self.m.get(tid)
+        def resolve(self, pid): return pid
+        def label(self, pid): return f"P{pid}"
+    b2 = B2(); cv2 = CV.Conversation(b2)
+    cv2.record(10.0, [{"id": 7, "deg": 180.0, "sigma": 5, "talking": True, "kind": "heard"}], {7: 1.0})
+    cv2.record(10.5, [{"id": 7, "deg": 180.0, "sigma": 5, "talking": True, "kind": "heard"}], {7: 1.0})
+    ln = cv2.speech({"type": "final", "utt": 9, "source": "tcp:5701", "text": "behind you",
+                     "t_start_ns": int(10.0e9), "t_end_ns": int(10.5e9), "deg": 180.0}, lambda t: 0.0)
+    first = cv2.resolve_pending()
+    b2.m[7] = 3
+    later = cv2.resolve_pending()
+    check("a voice seen later: its line gets the person", ln is not None and not first
+          and len(later) == 1 and cv2.pid(later[0]) == 3 and not cv2.unresolved)
+    # turns: a one-ring flicker does not switch, a held change does
+    class B:
+        def who(self, tid): return {1: 1, 2: 2}.get(tid)
+        def resolve(self, pid): return pid
+        def label(self, pid): return f"P{pid}"
+    tu = CV.SpeakerTurns(B())
+    seq = [1] * 12 + [2] + [1] * 12 + [2] * 15 + [None] * 12
+    for k, tid in enumerate(seq):
+        tu.update(100 + k / 12, tid, 10.0 * (tid or 0))
+    tu.flush()
+    got = [(x["label"], round(x["dur"], 1)) for x in tu.lines()]
+    check(f"turns: flicker ignored, switch kept ({got})", [g[0] for g in got] == ["P1", "P2"])
     print("all ok" if ok else "FAILED")
     return ok
 

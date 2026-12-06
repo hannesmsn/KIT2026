@@ -54,6 +54,7 @@ import argparse
 import math
 import os
 import sys
+from collections import deque
 
 import numpy as np
 
@@ -198,10 +199,41 @@ def scenario(name, rng):
                   Person(5, 200, 1.4, rng, mode="leave", leave=55.0)]
         segs = conversation(rng, people, T, overlap=0.2)
         return people, segs, noise, "follow", T
+    # -- the device test plan's two-person tests (software/tracking/README.md, "Try it out") --
+    if name == "two_view":                      # a: both in the picture, taking turns
+        T = 40.0
+        people = [Person(0, 255, 1.4, rng), Person(1, 288, 1.5, rng)]
+        return people, conversation(rng, people, T), noise, "fixed", T
+    if name == "two_apart":                     # b: 90-150 deg apart, the deck turns between them
+        T = 60.0
+        apart = rng.uniform(90, 150) * rng.choice([-1, 1])
+        people = [Person(0, 270, 1.3, rng), Person(1, 270 + apart, 1.4, rng)]
+        return people, conversation(rng, people, T), noise, "follow", T
+    if name == "two_behind":                    # c: one in the picture, one behind the deck
+        T = 50.0
+        people = [Person(0, 270, 1.3, rng), Person(1, 90 + rng.uniform(-20, 20), 1.5, rng)]
+        return people, conversation(rng, people, T), noise, "follow", T
+    if name == "two_phone":                     # d: a phone plays where nobody sits
+        T = 55.0
+        people = [Person(0, 255, 1.4, rng), Person(1, 290, 1.4, rng)]
+        noise = [{"deg": 160.0 + rng.uniform(-20, 20), "dist": 1.5, "loud": 1.0,
+                  "on": [(8, 14), (25, 30), (40, 46)]}]
+        segs = [s for s in conversation(rng, people, T)
+                if not any(a - 0.5 < s[1] and s[0] < b + 0.5 for a, b in noise[0]["on"])]
+        return people, segs, noise, "follow", T
+    if name in ("two_cross", "two_cross_same"):  # e: two walk past each other in the picture
+        T = 40.0
+        da, db = (2.0, 2.7) if name == "two_cross" else (2.2, 2.4)
+        a = [(0, 235, da)] + [(2 + 6 * k, 235 if k % 2 == 0 else 305, da) for k in range(8)]
+        b = [(0, 305, db)] + [(2 + 6 * k, 305 if k % 2 == 0 else 235, db) for k in range(8)]
+        people = [Person(0, 235, da, rng, mode="path", path=a),
+                  Person(1, 305, db, rng, mode="path", path=b)]
+        return people, conversation(rng, people, T, hold=(1.0, 3.0), gap=(1.0, 3.0)), noise, "fixed", T
     raise SystemExit(f"unknown scenario {name}")
 
 
 SCENARIOS = ["table", "crossing", "walkers", "behind", "party"]
+TWO = ["two_view", "two_apart", "two_behind", "two_phone", "two_cross", "two_cross_same"]
 
 
 # ---------------------------------------------------------------------------------------
@@ -265,8 +297,12 @@ def _overlap(a, b):
     return w * h
 
 
-def camera_frame(people, t, theta, cam, rng, miss=0.08, jitter=0.005, fp_rate=0.02):
+CAMERA = dict(miss=0.08, lag=0.0)       # --miss, --video-lag
+
+
+def camera_frame(people, t, theta, cam, rng, miss=None, jitter=0.005, fp_rate=0.02):
     """YOLO-like results: [{"name", "box", "conf", "pid"}] (pid: who made it; None if false)."""
+    miss = CAMERA["miss"] if miss is None else miss
     vis = []
     for p in people:
         if not p.present(t):
@@ -291,19 +327,48 @@ def camera_frame(people, t, theta, cam, rng, miss=0.08, jitter=0.005, fp_rate=0.
     return out, {pid for _, pid, _ in vis}
 
 
-def ring_frame(people, segs, noise, t, theta, rng, turning, p_det=0.85, sigma=3.0,
-               merge=20.0, rel_min=0.35, spurious=0.03):
-    """Sound overlay sources(): [(deck bearing, rel)] and who is audible."""
+# Sound models. "chain" is measured with tools/sound_model_check.py (two talkers in
+# sim_room's room through doa_live + SoundOverlay, 2026-12-05): peaks show up over the first
+# 0.5 s, linger about 1 s after the talker stops, the quieter of two simultaneous talkers is
+# often missing, and there are stray peaks. Its bearing error there was 0.7 deg; the 3 deg
+# kept here is on purpose pessimistic (real mics, mouths and rooms are worse than sim_room).
+# "simple" is the first model (until 2026-12-05).
+SOUND_MODELS = {
+    "chain": dict(on=[(0.1, 0.4), (0.2, 0.75), (0.5, 0.85), (math.inf, 0.95)],
+                  off=[(0.5, 0.95), (0.8, 0.85), (1.2, 0.6)], second=0.5, spurious=0.06, silence=0.16,
+                  smooth=0.6),
+    "simple": dict(on=[(0.2, 0.0), (math.inf, 0.85)], off=[(0.5, 0.85)], second=1.0, spurious=0.03,
+                   silence=0.0),
+}
+SOUND = dict(model="chain", sigma=3.0, bias=2.0)
+
+
+def _p_found(table, dt):
+    return next((p for lim, p in table if dt < lim), 0.0)
+
+
+def ring_frame(people, segs, noise, t, theta, rng, turning, merge=20.0, rel_min=0.35):
+    """Sound overlay sources(): [(deck bearing, rel)] and who is audible (SOUND picks the model)."""
+    m = SOUND_MODELS[SOUND["model"]]
     src = []
-    for t0, t1, pid in segs:
-        if t0 + 0.2 <= t < t1 + 0.5 and people[pid].present(t):
-            p = people[pid]
-            src.append((p.deg + p.bias, p.loud / max(p.dist, 0.5), pid))
+    for pid in {q for _, _, q in segs}:
+        p = people[pid]
+        if not p.present(t):
+            continue
+        mine = [(a, b) for a, b, q in segs if q == pid]
+        on = [t - a for a, b in mine if a <= t < b]
+        off = [t - b for a, b in mine if b <= t]
+        pf = _p_found(m["on"], on[0]) if on else (_p_found(m["off"], min(off)) if off else 0.0)
+        if pf > 0 and rng.random() < pf:
+            lv = p.loud / max(p.dist, 0.5)
+            if m.get("smooth"):               # the ring is smoothed: peaks rise and fade
+                lv *= (1 - math.exp(-on[0] / m["smooth"])) if on else math.exp(-min(off) / m["smooth"])
+            src.append((p.deg + p.bias * SOUND["bias"] / 2.0, lv, pid))
     for k, n in enumerate(noise):
-        if any(a <= t < b for a, b in n["on"]):
+        if any(a <= t < b for a, b in n["on"]) and rng.random() < 0.95:
             src.append((n["deg"], n["loud"] / n["dist"], -1 - k))
-    sig = sigma * (3 if turning else 1)
-    src = [(d + rng.normal(0, sig), lv, pid) for d, lv, pid in src if rng.random() < p_det]
+    sig = SOUND["sigma"] * (3 if turning else 1)
+    src = [(d + rng.normal(0, sig), lv, pid) for d, lv, pid in src]
     src.sort(key=lambda s: -s[1])
     acc = []                                  # [deg, level, [pids]]
     for d, lv, pid in src:
@@ -315,11 +380,15 @@ def ring_frame(people, segs, noise, t, theta, rng, turning, p_det=0.85, sigma=3.
                 break
         else:
             acc.append([d % 360.0, lv, [pid]])
+    if acc:                                   # the quieter of simultaneous talkers is often lost
+        acc = acc[:1] + [a for a in acc[1:] if rng.random() < m["second"]]
     if not acc:
+        if rng.random() < m["silence"]:
+            return [(rng.uniform(0, 360), 1.0)], set()
         return [], set()
     top = max(a[1] for a in acc)
     peaks = [((a[0] - theta) % 360.0, a[1] / top) for a in acc if a[1] / top >= rel_min]
-    if rng.random() < spurious:
+    if rng.random() < m["spurious"]:
         peaks.append((rng.uniform(0, 360), rng.uniform(0.35, 0.6)))
     audible = {pid for a in acc if a[1] / top >= rel_min for pid in a[2] if pid >= 0}
     return sorted(peaks, key=lambda p: -p[1]), audible
@@ -485,6 +554,9 @@ def run(name, seed, deck_mode=None, log=False, record=False, tracker_kw=None):
     base = PictureTracker()
     deck = Deck(deck_mode or mode)
     sc_room, sc_pic = Score(), Score()
+    aim = {"on": 0, "at": 0, "marked": None}
+    follow = {"id": None, "person": None}
+    hist = deque(maxlen=120)                 # (t, deck angle), the last 2 s
     known = set()
     frames = []
     t, next_cam, next_ring, ev_done = 0.0, 0.0, 0.0, 0
@@ -492,8 +564,19 @@ def run(name, seed, deck_mode=None, log=False, record=False, tracker_kw=None):
     while t < T:
         for p in people:
             p.step(t, STEP)
+        # follow: the speaker; if what the deck turned to turns out to be no person (a phone),
+        # back to the last person who spoke
         sp = tk.speaker(t)
-        deck.step(STEP, None if sp is None else sp.deg)
+        if sp is not None:
+            follow["id"] = sp.id
+            if sp.origin == "camera":
+                follow["person"] = sp.id
+        cur = next((tr for tr in tk.tracks if tr.id == follow["id"]), None)
+        if cur is None or cur.not_person:
+            follow["id"] = follow["person"]
+            cur = next((tr for tr in tk.tracks if tr.id == follow["id"]), None)
+        deck.step(STEP, None if cur is None or cur.not_person else cur.deg)
+        hist.append((t, deck.theta))
         turning = abs(deck.omega) > 20
         if t >= next_ring:
             next_ring += RING_DT
@@ -504,7 +587,9 @@ def run(name, seed, deck_mode=None, log=False, record=False, tracker_kw=None):
             last_peaks = peaks
         if t >= next_cam:
             next_cam += CAM_DT
-            dets, visible = camera_frame(people, t, deck.theta, cam, rng)
+            # the picture is CAMERA["lag"] s old: taken with the deck where it was then
+            th_pic = next((th for tt, th in reversed(hist) if tt <= t - CAMERA["lag"]), hist[0][1])
+            dets, visible = camera_frame(people, t, th_pic, cam, rng)
             known |= {d["pid"] for d in dets if d["pid"] is not None}
             persons = PT.boxes_to_people(dets, cam)
             for d, p in zip(dets, persons):
@@ -516,6 +601,13 @@ def run(name, seed, deck_mode=None, log=False, record=False, tracker_kw=None):
                     if p["box"] is tr["box"]:
                         tr["half"] = p["width"] / 2
             last_dets = persons
+            if t >= 2.0 and noise:              # where the camera looks while a noise plays
+                on = [n for n in noise if any(a0 <= t < b0 for a0, b0 in n["on"])]
+                cam_room = deck.theta + CAM_YAW
+                aim["on"] += bool(on)
+                aim["at"] += any(abs(wrap180(cam_room - n["deg"])) < 25 for n in on)
+                if aim["marked"] is None and any("nobody there" in e[1] for e in tk.events):
+                    aim["marked"] = next(e[0] for e in tk.events if "nobody there" in e[1])
             if t >= 2.0:
                 gt = [(p.pid, p.deg) for p in people if p.present(t) and p.pid in known]
                 ppl = [x for x in tk.people(t, deck.theta) if x["kind"] != "sound"]
@@ -543,7 +635,12 @@ def run(name, seed, deck_mode=None, log=False, record=False, tracker_kw=None):
                 print(f"  {e[0]:6.2f} s  {e[1]}")
             ev_done = len(tk.events)
         t += STEP
-    return sc_room.summary(), sc_pic.summary(), frames, (people, segs, noise, fov)
+    r = sc_room.summary()
+    r["events"] = list(tk.events)
+    if noise:
+        r["aim"] = aim["at"] / aim["on"] if aim["on"] else float("nan")
+        r["marked"] = None if aim["marked"] is None else aim["marked"] - noise[0]["on"][0][0]
+    return r, sc_pic.summary(), frames, (people, segs, noise, fov)
 
 
 # ---------------------------------------------------------------------------------------
@@ -664,25 +761,37 @@ def animate(frames, info, out=None, every=2, title=""):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--scenario", choices=SCENARIOS, action="append",
-                    help="one or more (default: all)")
+    ap.add_argument("--scenario", choices=SCENARIOS + TWO, action="append",
+                    help="one or more (default: all of " + ", ".join(SCENARIOS) + ")")
+    ap.add_argument("--two", action="store_true",
+                    help="the device test plan's two-person tests: " + ", ".join(TWO))
     ap.add_argument("--seeds", type=int, default=5)
     ap.add_argument("--seed", type=int, default=0, help="first seed")
     ap.add_argument("--deck", choices=["follow", "fixed", "spin"], help="override the scenario's deck mode")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                     help="a PersonTracker parameter, e.g. --set memory_s=30 --set audio_gate=12")
+    ap.add_argument("--sound", choices=list(SOUND_MODELS), default="chain",
+                    help="sound model: chain (measured on the real chain, default) or simple (the first one)")
+    ap.add_argument("--sound-sigma", type=float, default=3.0, help="bearing noise of the sound peaks, deg")
+    ap.add_argument("--sound-bias", type=float, default=2.0, help="fixed bearing bias per person, deg (std)")
+    ap.add_argument("--miss", type=float, default=0.08, help="share of visible people YOLO misses")
+    ap.add_argument("--video-lag", type=float, default=0.0,
+                    help="s the picture is older than the deck angle the tracker is given with it")
     ap.add_argument("--log", action="store_true", help="print the tracker's decisions (first seed)")
     ap.add_argument("--anim", metavar="GIF", help="animate the first seed of the first scenario")
     ap.add_argument("--show", action="store_true", help="the same, in a window")
     a = ap.parse_args()
-    names = a.scenario or SCENARIOS
+    names = a.scenario or (TWO if a.two else SCENARIOS)
     kw = {k: float(v) for k, v in (x.split("=", 1) for x in a.set)}
+    SOUND.update(model=a.sound, sigma=a.sound_sigma, bias=a.sound_bias)
+    CAMERA.update(miss=a.miss, lag=a.video_lag)
     if a.anim or a.show:
         r, p, frames, info = run(names[0], a.seed, a.deck, log=a.log, record=True, tracker_kw=kw)
         animate(frames, info, a.anim, title=names[0])
         return
     cols = ["in", "out", "false", "ids", "err", "sp", "sp_out"]
-    head = (f"{'scenario':10} {'tracker':8} {'in view':>8} {'out':>6} {'false':>6} {'ids/person':>10} "
+    w = max(10, max(len(n) for n in names))
+    head = (f"{'scenario':{w}} {'tracker':8} {'in view':>8} {'out':>6} {'false':>6} {'ids/person':>10} "
             f"{'err':>5} {'speaker':>8} {'out':>6}")
     print(head)
     print("-" * len(head))
@@ -698,8 +807,14 @@ def main():
             m = {c: np.nanmean([x[c] for x in rows]) if any(not math.isnan(x[c]) for x in rows)
                  else float("nan") for c in cols}
             pct = lambda v: "   -" if math.isnan(v) else f"{100 * v:4.0f}%"
-            print(f"{name:10} {k:8} {pct(m['in']):>8} {pct(m['out']):>6} {m['false']:6.2f} "
+            print(f"{name:{w}} {k:8} {pct(m['in']):>8} {pct(m['out']):>6} {m['false']:6.2f} "
                   f"{m['ids']:10.2f} {m['err']:5.1f} {pct(m['sp']):>8} {pct(m['sp_out']):>6}")
+        rows = res["room"]
+        if "aim" in rows[0]:
+            mk = [x["marked"] for x in rows if x["marked"] is not None]
+            print(f"{'':{w}} noise: camera on it {100 * np.nanmean([x['aim'] for x in rows]):.0f}% of the time it "
+                  f"plays; marked 'sound, nobody there' in {len(mk)}/{len(rows)} runs, "
+                  f"median {np.median(mk) if mk else float('nan'):.1f} s after it starts")
     print("\nin view / out: people with a track within 15 deg; false: tracks with nobody, per frame;\n"
           "ids/person: 1.00 = each person kept one id; speaker: one person talking, system names them\n"
           "(out: while they are outside the picture). Simulated sensors: compare methods, not absolute numbers.")

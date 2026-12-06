@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import queue
+import re
 import socket
 import sys
 import threading
@@ -53,6 +54,36 @@ except ImportError:  # running from the repo checkout: protocol.py is one level 
 
 log = logging.getLogger("camera_receiver")
 FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+# meeting transcripts of software/voice (--out-dir default: ~/kit2026/meetings, next to this file)
+MEETINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meetings")
+MEETING_RE = re.compile(r"meeting_\d{8}_\d{6}")
+
+
+def meeting_html(name, rows, md_tail=""):
+    """A transcript to read in the browser: time, speaker (one colour each), text."""
+    from html import escape as esc
+    cols = ["#ff8a00", "#4fc3f7", "#aed581", "#f06292", "#ffd54f", "#9575cd", "#4db6ac", "#e57373"]
+    who = {}
+    items = []
+    for r in rows:
+        sp = str(r.get("speaker") or "?")
+        c = who.setdefault(sp, cols[len(who) % len(cols)])
+        t = time.strftime("%H:%M:%S", time.localtime(r["t"])) if isinstance(r.get("t"), (int, float)) else ""
+        items.append('<li><time>%s</time><b style="color:%s">%s</b><span>%s</span></li>'
+                     % (t, c, esc(sp), esc(str(r.get("text") or ""))))
+    day = "%s-%s-%s %s:%s" % (name[8:12], name[12:14], name[14:16], name[17:19], name[19:21])
+    return ("""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Meeting %s</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;padding:28px 20px;max-width:860px;background:#111;color:#eee}
+h1{font-size:22px;margin:0 0 4px}p.m{color:#999;margin:0 0 20px;font-size:14px}a{color:#ff8a00}
+ul{list-style:none;padding:0;margin:0}li{display:grid;grid-template-columns:76px 130px 1fr;gap:10px;padding:8px 0;border-top:1px solid #2a2a2a}
+time{color:#888;font:13px/1.9 ui-monospace,monospace}b{font-weight:600;overflow-wrap:anywhere}
+@media(max-width:600px){li{grid-template-columns:1fr}}@media print{body{background:#fff;color:#000}a{display:none}}</style></head>
+<body><h1>Meeting %s</h1><p class="m">%d lines · %d speakers: %s · <a href="%s.md?download=1">Download .md</a> ·
+<a href="%s.jsonl?download=1">.jsonl</a> · <a href="javascript:print()">Print</a></p><ul>%s</ul>
+<p class="m" style="margin-top:20px">%s</p></body></html>"""
+            % (day, day, len(rows), len(who), esc(", ".join(who)) or "nobody", name, name,
+               "".join(items) or '<li><span>Nothing was said.</span></li>', esc(md_tail))).encode()
 
 
 class FrameInfo(NamedTuple):
@@ -545,7 +576,10 @@ PAGE = r"""<!doctype html>
  #benchBtn[aria-pressed=true]{color:var(--bg);background:var(--ink);border-color:var(--ink)}
  main{display:grid;grid-template-columns:minmax(0,1fr) 330px;grid-template-areas:"video inst";gap:16px 20px;padding:16px;align-items:start}
  #stage{grid-area:video;position:relative;display:flex;justify-content:center;line-height:0}
- #wrap{position:relative;background:#000}
+ #wrap{position:relative;background:#000;overflow:hidden}
+ #wrap img,#ov{transform-origin:50% 50%;transition:transform .35s ease}
+ #zoomBadge{position:absolute;top:10px;right:10px;font:600 13px/1 var(--mono);color:#fff;background:rgba(0,0,0,.55);border:1px solid var(--or);padding:6px 9px;cursor:pointer;z-index:2}
+ #zoomBadge[hidden]{display:none}
  #wrap img{display:block;max-width:100%;max-height:calc(100vh - 84px);min-height:180px;width:auto;height:auto;aspect-ratio:4/3;color:transparent}
  #ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
  #wait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mut);font:13px/1.4 var(--mono)}
@@ -560,6 +594,20 @@ PAGE = r"""<!doctype html>
  #sub small{display:block;font:12px var(--mono);color:var(--mut)}
  #sub[hidden]{display:none}
  #tx{border-top:1px solid var(--line);padding-top:12px}
+ #spk{border-top:1px solid var(--line);padding-top:12px}
+ #spk[hidden]{display:none}
+ #spk h2 small{color:var(--or)}
+ .spkids{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+ .spkids button{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px;background:none;border:1px solid var(--line);cursor:pointer;font-size:13px}
+ .spkids button i{width:8px;height:8px;flex:none}
+ .spkids button.talk{border-color:var(--or)}
+ .spkids small{font:11px var(--mono);color:var(--mut)}
+ #spkTl{display:block;width:100%;height:40px}
+ #spkTurns{list-style:none;margin:6px 0 0;padding:0;max-height:22vh;overflow:auto;font:12px var(--mono);color:var(--mut)}
+ #spkTurns li{display:grid;grid-template-columns:62px minmax(0,1fr) 48px;gap:8px;padding:2px 0}
+ #spkTurns li.none{display:block}
+ #spkTurns b{font-weight:500} #spkTurns span:last-child{text-align:right}
+ #txList .who{font-weight:600;margin-right:6px}
  #tx[hidden]{display:none}
  #txList{list-style:none;margin:0;padding:0;max-height:38vh;overflow:auto}
  #txList li{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;padding:4px 0;font-size:15px;line-height:1.35}
@@ -584,6 +632,9 @@ PAGE = r"""<!doctype html>
  .sw[aria-checked=true] .k:after{left:14px;background:var(--bg)}
  #folState{font:12px var(--mono);color:var(--mut)} #folState.bad{color:var(--red)}
  #voiceState{font:12px var(--mono);color:var(--or)} #voiceState.bad{color:var(--red)}
+ #txReady{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;border:1px solid var(--or);padding:10px 12px;margin-top:12px;font-size:14px}
+ #txReady[hidden]{display:none} #txReady b{color:var(--or);font-weight:600} #txReady a{color:var(--ink)}
+ #txReady small{color:var(--mut);font:12px var(--mono)} #txReady button{margin-left:auto;background:none;border:0;color:var(--mut);font-size:18px;cursor:pointer}
  .lang{display:inline-flex;border:1px solid var(--line);margin-left:auto}
  .lang button{font:500 13px var(--mono);background:none;border:0;color:var(--mut);padding:0 12px;height:38px;cursor:pointer}
  .lang button.on{background:var(--ink);color:var(--bg)}
@@ -654,7 +705,7 @@ PAGE = r"""<!doctype html>
  <button id="benchBtn" aria-pressed="false" title="Debug and tuning (key D)">Bench</button>
 </header>
 <main>
- <div id="stage"><div id="wrap"><img id="img" src="/stream.mjpg" width="1280" height="960" alt=""><canvas id="ov"></canvas></div>
+ <div id="stage"><div id="wrap"><img id="img" src="/stream.mjpg" width="1280" height="960" alt=""><canvas id="ov"></canvas><button id="zoomBadge" hidden title="Digital zoom (voice: zoom in / zoom out). Click: back to 1x"></button></div>
   <div id="wait">No picture from the Pi camera</div></div>
  <div id="inst">
   <canvas id="scope"></canvas>
@@ -666,6 +717,11 @@ PAGE = r"""<!doctype html>
    <span id="voiceState" title="Last voice command (software/voice)"></span>
    <span class="lang" title="Language Whisper listens for"><button data-lang="de">DE</button><button data-lang="en">EN</button></span>
   </div>
+  <div id="txReady" hidden title="The meeting transcript (software/voice, status page :8084)"></div>
+  <section id="spk" hidden><h2>Speakers<small id="spkNow"></small></h2>
+   <div class="spkids" id="spkIds" title="Click a person to give them a name"></div>
+   <canvas id="spkTl" title="Who spoke when, the last 2 minutes"></canvas>
+   <ol id="spkTurns"></ol></section>
   <section id="tx" hidden><ul id="txList"><li class="none">Nothing said yet</li></ul></section>
  </div>
  <div id="panel">
@@ -674,7 +730,9 @@ PAGE = r"""<!doctype html>
    <label><input type="checkbox" id="peopleOnly" checked>People only</label>
    <label><input type="checkbox" id="markSpk" checked>Mark speaker</label>
    <label><input type="checkbox" id="showSpeech" checked>Speech bubbles</label>
-   <label><input type="checkbox" id="showTx">Transcript</label></div></section>
+   <label><input type="checkbox" id="showTx">Transcript</label>
+   <label><input type="checkbox" id="showNames" checked>Names</label>
+   <label><input type="checkbox" id="showSpk" checked>Speakers</label></div></section>
   <section><h2>Sound in the picture</h2>
    <div class="pick" id="sndStyle"><button data-v="band">Band</button><button data-v="heat">Heatmap</button><button data-v="glow">Glow</button><button data-v="off">Off</button></div>
    <div class="rng"><label for="sndOp">Opacity</label><input type="range" id="sndOp" min="0.2" max="1" step="0.05" value="0.8"><output id="sndOpV"></output></div>
@@ -920,6 +978,26 @@ function drawScope(){
       g.lineWidth=1.5; g.arc(cx,cy,R-16,A(Math.min(0,r)),A(Math.max(0,r))); g.stroke(); g.setLineDash([]);}
     const [x,y]=P(r,R-1), [xl,yl]=P(r-3.5,R-11), [xr,yr]=P(r+3.5,R-11);
     g.fillStyle=INK; g.beginPath(); g.moveTo(x,y); g.lineTo(xl,yl); g.lineTo(xr,yr); g.closePath(); g.fill();}
+  // the people (camera_receiver.py --people) by direction from the camera; the distance is
+  // not known, so all sit on one circle. Filled: in the picture now; faded: remembered (out of
+  // view); a ring: only heard so far; grey dot: a sound with nobody there. Orange halo: speaking.
+  if(pplOn()&&$('showNames').checked){
+    const rp=R*0.8, items=(ppl.people||[]).map(p=>({p, r:rel(p.deck_deg)})).sort((a,b)=>a.r-b.r);
+    let prevR=-1e9, alt=0;
+    for(const {p,r} of items){
+      alt=r-prevR<14?1-alt:0; prevR=r;                       // neighbours: labels on alternating sides
+      const [x,y]=P(r,rp), col=pcol(p.pid), rad=small?5:6.5, talk=p.talking||ppl.speaker===p.id;
+      if(p.kind==='sound'){g.fillStyle='#5a5e66'; g.beginPath(); g.arc(x,y,3,0,7); g.fill(); continue;}
+      if(talk){g.strokeStyle=OR; g.lineWidth=2.5; g.beginPath(); g.arc(x,y,rad+4,0,7); g.stroke();}
+      g.globalAlpha=p.kind==='remembered'?0.5:1;
+      if(p.kind==='heard'){g.strokeStyle=col; g.lineWidth=2; g.beginPath(); g.arc(x,y,rad,0,7); g.stroke();}
+      else{g.fillStyle=col; g.beginPath(); g.arc(x,y,rad,0,7); g.fill();}
+      g.globalAlpha=1;
+      const name=p.label||(p.kind==='heard'?'voice':'#'+p.id);
+      const [lx,ly]=P(r,alt?rp+rad+(small?12:15):rp-rad-(small?11:14));
+      g.font=`600 ${small?10:12}px ${FONT}`; g.fillStyle=p.kind==='remembered'?MUT:INK;
+      g.textAlign='center'; g.textBaseline='middle'; g.fillText(name,lx,ly);}
+  }
   // the deck: three mics (lit when the mics send), the camera at the top
   const dr=R0*0.62; g.strokeStyle='#5a5e66'; g.lineWidth=1; g.beginPath();
   MICS.forEach((m,i)=>{const [x,y]=P(rel(m),dr); i?g.lineTo(x,y):g.moveTo(x,y);}); g.closePath(); g.stroke();
@@ -946,11 +1024,34 @@ function modesShow(){const m=snd&&snd.modes; if(!m) return;
   if(m.version!==modesV){modesV=m.version;
     const set=(id,v)=>{const el=$(id); if(v==null||el.checked===v) return; el.checked=v; el.dispatchEvent(new Event('change'));};
     if(m.marking!=null){set('markSpk',m.marking); set('showSpeech',m.marking);}
-    if(m.meeting!=null) set('showTx',m.meeting);}
+    if(m.meeting!=null) set('showTx',m.meeting);
+    if(m.sound!=null&&m.sound!==sndStyle){const b=document.querySelector(`#sndStyle button[data-v="${m.sound}"]`); if(b) b.click();}
+    txReadyShow(m.transcript);}
+  zoomShow(m.zoom,m.pan);
   const v=m.voice, el=$('voiceState');
   if(!v||v.age>8){el.textContent=''; return;}
   el.textContent=v.ok?'\u{1F3A4} '+v.command:'\u{1F3A4} ? "'+v.heard+'"'; el.className=v.ok?'':'bad';
   el.title=`heard: "${v.heard}"`;}
+// the transcript of a meeting that just ended ("stop meeting", "show transcript"): links to the
+// voice status page (port 8084), which serves the files
+// digital zoom ("zoom in" / "zoom out", /modes "zoom"): the picture and its overlay together,
+// about the middle (where "follow me" keeps the person); the receiver holds the factor
+let zoomNow='1,0,0';
+function zoomShow(z,pan){z=+z||1; const [px,py]=pan||[0,0], key=z+','+px+','+py; if(key===zoomNow) return; zoomNow=key;
+  // pan: the middle of the view, as a fraction of the picture from its centre (+ = right / down)
+  for(const el of [img,cv]) el.style.transform=z>1?`scale(${z}) translate(${-px*100}%,${-py*100}%)`:'';
+  const b=$('zoomBadge'); b.hidden=z<=1; b.textContent='×'+(Math.round(z*10)/10)+' ⟲';}
+$('zoomBadge').onclick=()=>fetch('/modes',{method:'POST',body:JSON.stringify({zoom:1})});
+let txReadyId=null;
+function txReadyShow(t){if(!t||t.id===txReadyId) return; txReadyId=t.id;
+  if(t.age>600||localStorage.getItem('kit2026.txDone')===t.id+':'+t.name) return;
+  const base=`/meetings/${encodeURIComponent(t.name)}`;   // served by this receiver too
+  const el=$('txReady');
+  el.innerHTML=`<b>Transcript ready</b><small>${esc(t.name)} · ${t.lines} lines · ${t.speakers} speakers</small>`+
+    `<a href="${base}.html" target="_blank">Open</a><a href="${base}.md?download=1">Download .md</a>`+
+    `<a href="${base}.jsonl?download=1">.jsonl</a><button title="Close">×</button>`;
+  el.querySelector('button').onclick=()=>{el.hidden=true; localStorage.setItem('kit2026.txDone',t.id+':'+t.name);};
+  el.hidden=false;}
 function onsetList(){if(!bench()) return; const h=(snd&&snd.hits||[]).filter(t=>t.age<60).slice(-8).reverse();
   $('onsets').innerHTML=h.length?h.map(t=>{const r=Math.round(rel(t.deg)); return `<li><b>${r>0?'+':''}${r}°</b> ${t.age.toFixed(1)} s</li>`;}).join(''):'<li>none yet</li>';}
 // ---- speech filter (POST /speech_filter; /sound reports it back)
@@ -994,6 +1095,13 @@ function draw(){
       const r=Math.min(10,W*0.08,H*0.08);
       if(d===best&&$('markSpk').checked){ctx.lineWidth=2.5; ctx.strokeStyle=OR; ctx.beginPath(); ctx.roundRect(X,Y,W,H,r); ctx.stroke();}
       else{ctx.globalAlpha=.75; ctx.lineWidth=1; ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.roundRect(X+.5,Y+.5,W,H,r); ctx.stroke(); ctx.globalAlpha=1;}}
+    if($('showNames').checked&&pplOn()) for(const d of dets){   // the person's name (people service), top left in the box
+      const tr=d.tid==null?null:tracks.find(t=>t.id===d.tid); if(!tr||tr.pid==null) continue;
+      const fs=Math.max(12,Math.round(w/70)), X=Math.round(d.box[0]*w)+4, Y=Math.round(d.box[1]*h)+4;
+      ctx.font=`600 ${fs}px ${FONT}`; const tw=ctx.measureText(tr.plabel).width;
+      ctx.fillStyle=pcol(tr.pid); ctx.beginPath(); ctx.roundRect(X,Y,tw+fs,fs*1.6,fs*0.3); ctx.fill();
+      ctx.fillStyle='#fff'; ctx.textAlign='left'; ctx.textBaseline='middle'; ctx.fillText(tr.plabel,X+fs/2,Y+fs*0.82);
+      if(ppl&&ppl.speaker_pid===tr.pid){ctx.fillStyle=OR; ctx.beginPath(); ctx.arc(X+tw+fs*1.6,Y+fs*0.8,fs*0.35,0,7); ctx.fill();}}
   }
   drawBubbles(w,h,now); drawScope();
   requestAnimationFrame(draw);
@@ -1115,22 +1223,42 @@ function attribute(r,now,prev){  // whose utterance r is: a track id, or null (n
     let t=null; for(const tr of tracks) if(now-tr.hotT<SPEAKER_MS&&(!t||tr.hotT>t.hotT)) t=tr;
     if(t) id=t.id;}
   return id;}
+// "follow me" / "watch Anna" (voice, /modes "watch"): the deck stays on one person, and their
+// bubble only gets sentences that came from their direction, not ones from elsewhere that the
+// bearing or the people service gave them.
+const WATCH_TOL=20;   // deg beyond the half width of their box
+function watchedTrack(now){const w=snd&&snd.modes&&snd.modes.watch; if(!w) return null;
+  return tracks.find(t=>t.pid===w.pid&&now-t.seenT<=LOST_MS)||null;}
+function fromTrack(u,tr){  // did sentence u come from where track tr's box is?
+  if(u.deg==null) return false;                              // no bearing: not sure it was them
+  const a=colDeg(tr.box[0]), b=colDeg(tr.box[2]); if(a==null||b==null) return true;   // no geometry yet
+  const half=Math.abs(wrapDeg(b-a))/2, c=(a+wrapDeg(b-a)/2+360)%360;
+  return Math.abs(wrapDeg(u.deg-c))<=half+WATCH_TOL;}
 function wrapText(text,maxW){const words=text.split(/\s+/), lines=[]; let cur='';
   for(const wd of words){const t=cur?cur+' '+wd:wd; if(ctx.measureText(t).width>maxW&&cur){lines.push(cur); cur=wd;} else cur=t;}
   if(cur) lines.push(cur); return lines.length>3?['…'+lines.slice(-3)[0]].concat(lines.slice(-2)):lines;}
-// Bubbles: each frame works out where every body should sit (above, or below, its speaker's head,
+// Bubbles: each frame works out where every body should sit (beside its speaker, at chin height,
 // moved aside just enough not to overlap another), then each body eases towards that spot. No springs,
 // so nothing overshoots or wobbles: a body slides there and stops. Its tail's tip stays on the head,
 // so while the body is aside the tail stretches.
 const BUB={TAU:0.16, ITER:24};               // easing time constant (s); passes of the overlap solve
-const bubSim=new Map();                      // tid -> {x,y,below}: where each body is now
+const bubSim=new Map();                      // tid -> {x,y,side}: where each body is now
 let simT=null;
 function drawBubbles(w,h,now){
-  const on=$('showSpeech').checked, per=new Map(); let newest=null;
+  const on=$('showSpeech').checked, per=new Map(), wt=watchedTrack(now); let newest=null;
+  // the part of the picture on screen: all of it, or the digitally zoomed view (the canvas is scaled
+  // and cut by CSS together with the picture), so bubbles stay inside what is visible
+  const zp=zoomNow.split(',').map(Number), Z=zp[0]>1?zp[0]:1, zx=Z>1?zp[1]||0:0, zy=Z>1?zp[2]||0:0;
+  const V={x0:w*(0.5-0.5/Z+zx), x1:w*(0.5+0.5/Z+zx), y0:h*(0.5-0.5/Z+zy), y1:h*(0.5+0.5/Z+zy)};
+  const seen=b=>{const cx=(b[0]+b[2])/2*w, cy=(b[1]*0.8+b[3]*0.2)*h; return cx>V.x0&&cx<V.x1&&cy>V.y0&&cy<V.y1;};
   if(on) for(const u of utts.values()){
     if(!u.text||u.copy||now-u.t>FINAL_MS) continue;
+    const sb=pplOn()&&saidBy.get(u.source+'|'+u.utt);   // whose sentence it is, as the people log has it
+    if(sb&&sb.pid!=null){u.who=sb.label; const tr=tracks.find(t=>t.pid===sb.pid&&now-t.seenT<=LOST_MS); u.tid=tr?tr.id:-1;}
     if(!newest||u.utt>newest.utt) newest=u;
     const tr=u.tid==null?null:tracks.find(t=>t.id===u.tid); if(!tr||now-tr.seenT>LOST_MS) continue;  // turned away, out of view
+    if(!seen(tr.box)) continue;               // zoomed in: they are outside the view
+    if(tr===wt&&!fromTrack(u,tr)) continue;   // following this person: only what came from their direction
     const p=per.get(u.tid); if(!p||u.utt>p.u.utt) per.set(u.tid,{u,tr});}
   const inView=!!newest&&[...per.values()].some(p=>p.u===newest);
   const sub=$('sub'), showSub=!!(newest&&!inView);   // the newest sentence has no one in view to sit on
@@ -1138,22 +1266,46 @@ function drawBubbles(w,h,now){
   const said=newest&&(newest.tr||newest.text);
   if(showSub&&$('subTxt').textContent!==said){$('subTxt').textContent=said;
     const from=newest.deg??(snd?snd.peak_deg:null);   // where its stream was listening, else the loudest sound
-    $('subDir').textContent=from!=null?'from '+dirText(from):'';}
-  const fs=Math.max(17,Math.round(w/34)), lh=fs*1.25, tail=fs*1.1;
-  // where each body wants to be: above its speaker's head, or below when there is no room above
+    $('subDir').textContent=(newest.who?newest.who+(from!=null?' · ':''):'')+(from!=null?'from '+dirText(from):'');}
+  const fs=Math.max(15,Math.round(w/40))/Z, lh=fs*1.25, tail=fs*1.1, M=6/Z;   // same size on screen when zoomed
+  // where each body wants to be: beside its speaker, on the side with more room
   const items=[];
+  // beside the speaker, not over a face: on the side of their box with more free room up to the next
+  // person or the picture's edge (it keeps its side until the other has clearly more); the tail from the
+  // bubble's side to their shoulder. With no room on either side: above their head (below at the top).
+  const others=tracks.filter(t=>now-t.seenT<=LOST_MS);
+  const need=fs*7.5;
   for(const [tid,p] of per){
     const u=p.u; ctx.font=bubbleFont(fs);
-    const lines=wrapText(u.tr||u.text,Math.min(w*0.42,460));
-    const tw=Math.max(...lines.map(l=>ctx.measureText(l).width)), th=fs+(lines.length-1)*lh;
-    const bw=tw+2*fs*0.95, bh=th+2*fs*0.7+(u.final?0:fs*0.6);   // a partial keeps room for its dots
-    const [x1,y1,x2]=p.tr.box, cx=(x1+x2)/2*w, top=y1*h;
-    const st=bubSim.get(tid)||{x:null,y:0,below:false};
-    const aboveY=top-fs*0.35-tail-bh;
-    st.below=st.below?aboveY<6+fs:aboveY<6;   // hysteresis: no flicker at the top edge
-    st.tipX=cx; st.tipY=st.below?top+fs*0.6:top-fs*0.35;
-    st.tgx=Math.min(Math.max(cx-bw/2,6),w-bw-6);
-    st.tgy=st.below?st.tipY+tail:st.tipY-tail-bh;
+    const [x1,y1,x2,y2]=p.tr.box, bwid=(x2-x1)*w, bh0=(y2-y1)*h;
+    const st=bubSim.get(tid)||{x:null,y:0,side:null,below:false};
+    let limR=V.x1, limL=V.x0;                     // the next person's box at head height, each way
+    for(const o of others){ if(o===p.tr||!o.box) continue;
+      const [a1,b1,a2,b2]=o.box; if(b2*h<y1*h||b1*h>y1*h+bh0*0.45) continue;
+      if(a1>=x2-0.02) limR=Math.min(limR,a1*w); else if(a2<=x1+0.02) limL=Math.max(limL,a2*w);}
+    const roomR=limR-x2*w-tail*0.6-2*M, roomL=x1*w-limL-tail*0.6-2*M;
+    const fits=sd=>(sd==='r'?roomR:roomL)>=need;
+    if(st.side==null||st.side==='a'||!fits(st.side)||(st.side==='r'?roomL>roomR+fs*4:roomR>roomL+fs*4))
+      st.side=fits('r')||fits('l')?(roomR>=roomL?'r':'l'):'a';
+    const size=room=>{const lines=wrapText(u.tr||u.text,Math.max(fs*5,Math.min((V.x1-V.x0)*0.36,420/Z,room-2*fs*0.95)));
+      const tw=Math.max(...lines.map(l=>ctx.measureText(l).width)), th=fs+(lines.length-1)*lh;
+      return {lines,bw:tw+2*fs*0.95,bh:th+2*fs*0.7+(u.final?0:fs*0.6)};};   // a partial keeps room for its dots
+    let {lines,bw,bh}=size(st.side==='r'?roomR:st.side==='l'?roomL:V.x1-V.x0);
+    if(st.side!=='a'&&bw>(st.side==='r'?roomR:roomL)){   // a long word doesn't fit beside them: above
+      st.side='a'; ({lines,bw,bh}=size(V.x1-V.x0));}
+    st.own=p.tr;
+    if(st.side==='a'){                            // above the head, or below it when there is no room above
+      const cx=(x1+x2)/2*w, top=y1*h, aboveY=top-fs*0.35-tail-bh;
+      st.below=st.below?aboveY<V.y0+M+fs:aboveY<V.y0+M;
+      st.tipX=cx; st.tipY=st.below?top+bh0*0.3:top-fs*0.35;          // below: from the chin, onto the chest
+      st.tgx=Math.min(Math.max(cx-bw/2,V.x0+M),V.x1-bw-M);
+      st.tgy=st.below?st.tipY+tail:st.tipY-tail-bh;
+    }else{
+      st.edge=st.side==='r'?x2*w+tail*0.6:x1*w-tail*0.6;          // the body stays outside their box
+      st.tipX=st.side==='r'?x2*w-bwid*0.1:x1*w+bwid*0.1;          // at the shoulder, just inside the box
+      st.tipY=y1*h+Math.min(bh0*0.18,fs*2.2);                      // about chin height
+      st.tgx=st.side==='r'?st.edge:st.edge-bw;
+      st.tgy=st.tipY-bh*0.6;}
     if(st.x==null){st.x=st.tgx; st.y=st.tgy;}   // a new bubble starts where it belongs
     Object.assign(st,{u,lines,bw,bh});
     bubSim.set(tid,st); items.push(st);}
@@ -1161,11 +1313,22 @@ function drawBubbles(w,h,now){
   // layout: start every body on its spot, then move overlapping pairs apart, each by half the overlap,
   // along the axis where the overlap is smaller. Bubbles side by side are told apart by where their
   // speakers stand, not where the bodies are now, so the order of two bubbles does not flip mid-slide.
-  const keep=st=>{   // stay in the picture, and on the tail's side of the tip (the tail is what reaches the head)
-    st.lx=Math.min(Math.max(st.lx,6),w-st.bw-6);
-    st.ly=Math.min(Math.max(st.ly,6),h-st.bh-6);
-    st.ly=st.below?Math.max(st.ly,st.tipY+4):Math.min(st.ly,st.tipY-4-st.bh);};
-  for(const st of items){st.lx=st.tgx; st.ly=st.tgy; keep(st);}
+  const inside=st=>{   // the view wins over everything: never (partly) out of the picture
+    st.lx=Math.min(Math.max(st.lx,V.x0+M),V.x1-st.bw-M);
+    st.ly=Math.min(Math.max(st.ly,V.y0+M),V.y1-st.bh-M);};
+  const keep=st=>{   // on the tail's side (the tail is what reaches the speaker), inside the view
+    if(st.side==='r') st.lx=Math.max(st.lx,st.edge);
+    else if(st.side==='l') st.lx=Math.min(st.lx,st.edge-st.bw);
+    else st.ly=st.below?Math.max(st.ly,st.tipY+4):Math.min(st.ly,st.tipY-4-st.bh);
+    inside(st);};
+  const heads=others.filter(t=>t.box).map(t=>({t,x1:t.box[0]*w,x2:t.box[2]*w,y1:t.box[1]*h,
+                                              y2:t.box[1]*h+(t.box[3]-t.box[1])*h*0.3}));
+  const dodge=st=>{   // off other people's heads (the top of their boxes): up or down, whichever is less
+    for(const hd of heads){ if(hd.t===st.own&&st.side==='a') continue;
+      if(st.lx+st.bw<=hd.x1||st.lx>=hd.x2||st.ly+st.bh<=hd.y1||st.ly>=hd.y2) continue;
+      const up=hd.y1-st.bh-4, dn=hd.y2+4;
+      st.ly=(up>=V.y0+M&&(st.ly-up<=dn-st.ly||dn+st.bh>V.y1-M))?up:dn; keep(st);}};
+  for(const st of items){st.lx=st.tgx; st.ly=st.tgy; keep(st); dodge(st);}
   const m=fs*0.5;   // a small margin: bubbles keep a gap
   for(let it=0;it<BUB.ITER;it++){let moved=false;
     for(let i=0;i<items.length;i++) for(let j=i+1;j<items.length;j++){
@@ -1174,7 +1337,7 @@ function drawBubbles(w,h,now){
       if(ox<=0.5||oy<=0.5) continue; moved=true;
       if(ox<oy){const s=(A.tipX<B.tipX||(A.tipX===B.tipX&&A.u.t<B.u.t))?-1:1; A.lx+=s*ox/2; B.lx-=s*ox/2;}
       else     {const s=(A.tipY<B.tipY||(A.tipY===B.tipY&&A.u.t<B.u.t))?-1:1; A.ly+=s*oy/2; B.ly-=s*oy/2;}
-      keep(A); keep(B);}
+      keep(A); keep(B); dodge(A); dodge(B);}
     if(!moved) break;}
   // motion: each body eases towards its spot (exponential, frame-rate independent): fast at first, then settles
   const dt=simT==null?0:Math.min(0.1,Math.max(0,(now-simT)/1000)); simT=now;
@@ -1182,8 +1345,11 @@ function drawBubbles(w,h,now){
   for(const st of items){
     st.x+=(st.lx-st.x)*a; st.y+=(st.ly-st.y)*a;
     if(Math.abs(st.lx-st.x)<0.3) st.x=st.lx; if(Math.abs(st.ly-st.y)<0.3) st.y=st.ly;
-    // the tail side is a hard rule: the body never crosses its own tip, even mid-slide
-    st.y=st.below?Math.max(st.y,st.tipY+4):Math.min(st.y,st.tipY-4-st.bh);}
+    // the tail side is a hard rule: the body never crosses its speaker, even mid-slide
+    if(st.side==='r') st.x=Math.max(st.x,st.edge);
+    else if(st.side==='l') st.x=Math.min(st.x,st.edge-st.bw);
+    else st.y=st.below?Math.max(st.y,st.tipY+4):Math.min(st.y,st.tipY-4-st.bh);
+    st.x=Math.min(Math.max(st.x,V.x0+M),V.x1-st.bw-M); st.y=Math.min(Math.max(st.y,V.y0+M),V.y1-st.bh-M);}
   // draw: oldest first, so the newest body is on top
   const dpr=window.devicePixelRatio||1;
   if(bub.width!==cv.width||bub.height!==cv.height){bub.width=cv.width; bub.height=cv.height;}
@@ -1216,6 +1382,7 @@ const bub=document.createElement('canvas');
 // (whichever faces the tip) as a short neck, waists in, and ends in a soft point on the tip. A tip far
 // to the side makes the tail longer and more slanted, which is how a stretched tail looks.
 function bubblePath(x,y,W,H,r,tipX,tipY,fs){
+  if(tipX<x||tipX>x+W) return bubblePathSide(x,y,W,H,Math.min(r,fs*0.7),tipX,tipY,fs);
   const bw2=Math.min(fs*0.8,(W-2*r)/2-1), below=tipY<y, e=below?y:y+H, s=below?-1:1;
   const Lv=Math.max(4,Math.abs(tipY-e)), tx=Math.min(Math.max(tipX,x+r+bw2),x+W-r-bw2), P=new Path2D();
   const ny=e+s*Lv*0.1, ty=tipY-s*Lv*0.55;   // the neck leaves the edge; the sides come in to the tip
@@ -1228,6 +1395,21 @@ function bubblePath(x,y,W,H,r,tipX,tipY,fs){
     P.bezierCurveTo(tx+bw2*0.6,ny, tipX+bw2*0.2,ty, tipX,tipY);
     P.bezierCurveTo(tipX-bw2*0.2,ty, tx-bw2*0.6,ny, tx-bw2,y+H);}
   P.lineTo(x+r,y+H); P.arcTo(x,y+H,x,y+H-r,r); P.lineTo(x,y+r); P.arcTo(x,y,x+r,y,r); P.closePath();
+  return P;}
+// the same with the tail leaving the left or right edge (the tip is beside the body)
+function bubblePathSide(x,y,W,H,r,tipX,tipY,fs){
+  const left=tipX<x, e=left?x:x+W, s=left?-1:1, bw2=Math.max(2,Math.min(fs*0.6,(H-2*r)/2-1));
+  const Lh=Math.max(4,Math.abs(tipX-e)), ty=Math.min(Math.max(tipY,y+r+bw2),y+H-r-bw2), P=new Path2D();
+  const nx=e+s*Lh*0.1, tx=tipX-s*Lh*0.55;
+  P.moveTo(x+r,y); P.lineTo(x+W-r,y); P.arcTo(x+W,y,x+W,y+r,r);
+  if(!left){P.lineTo(x+W,ty-bw2);
+    P.bezierCurveTo(nx,ty-bw2*0.6, tx,tipY-bw2*0.2, tipX,tipY);
+    P.bezierCurveTo(tx,tipY+bw2*0.2, nx,ty+bw2*0.6, x+W,ty+bw2);}
+  P.lineTo(x+W,y+H-r); P.arcTo(x+W,y+H,x+W-r,y+H,r); P.lineTo(x+r,y+H); P.arcTo(x,y+H,x,y+H-r,r);
+  if(left){P.lineTo(x,ty+bw2);
+    P.bezierCurveTo(nx,ty+bw2*0.6, tx,tipY+bw2*0.2, tipX,tipY);
+    P.bezierCurveTo(tx,tipY-bw2*0.2, nx,ty-bw2*0.6, x,ty-bw2);}
+  P.lineTo(x,y+r); P.arcTo(x,y,x+r,y,r); P.closePath();
   return P;}
 const bubbleFont=fs=>`700 ${fs}px "Comic Neue","Comic Sans MS",${FONT}`;
 document.fonts.load('700 16px "Comic Neue"').catch(()=>{});   // canvas text does not load a font by itself
@@ -1256,7 +1438,7 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
   Object.assign(u,{text:r.text, final:r.type==='final', t:now, deg, source:r.source,
     moved:steer!=null&&deg!==steer, t0n:r.t_start_ns, t1n:r.t_end_ns}); speech=u;   // speech: the latest, for the transcript
   markCopies();
-  if(u.final&&!u.copy){const it={utt:r.utt, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
+  if(u.final&&!u.copy){const it={utt:r.utt, source:r.source, text:r.text, t:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, sp=u;
     heard.unshift(it); heard.length=Math.min(heard.length,30);
     translate(r.text).then(tr=>{if(tr&&it.text===r.text){it.tr=tr; sp.tr=tr; showTx();}});}
   showTx();};
@@ -1264,7 +1446,9 @@ new EventSource('/speech?all').onmessage=e=>{let r; try{r=JSON.parse(e.data);}ca
 const heard=[];
 function showTx(){const box=$('tx'); box.hidden=!$('showTx').checked; if(box.hidden) return;
   const p=speech&&!speech.final?`<li><time>now</time><span class="p">${esc(speech.text)}</span></li>`:'';
-  $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
+  const who=x=>{const s=pplOn()&&saidBy.get(x.source+'|'+x.utt);
+    return s?`<span class="who" style="color:${pcol(s.pid)}">${esc(s.label||'?')}</span>`:'';};
+  $('txList').innerHTML=p+heard.map(x=>`<li><time>${x.t}</time><span>${who(x)}${esc(x.tr||x.text)}${x.tr?`<span class="o">${esc(x.text)}</span>`:''}</span></li>`).join('')
     ||'<li class="none">Nothing said yet</li>';}
 // ---- translation with the browser's on-device Translator API (Chrome 138+), finals only
 let trObj=null, trKey='';
@@ -1385,6 +1569,54 @@ $('sndReset').onclick=()=>{   // the sound display back to its defaults
   sliders(); rngShow(); buildSound();};
 rngShow(); showTx();
 if(Q.has('people')) $('peopleOnly').checked=true;
+// ---- people with identities (camera_receiver.py --people, software/tracking): a name on each
+// person box, who spoke when, and whose sentence each line and bubble is. These are the same
+// decisions the people service logs (conversations/*.jsonl), so page and log agree.
+const PCOL=['#4e9be6','#3cc48c','#e8566f','#a07ae6','#e0b93c','#53c9d8','#f0a3c8','#c2c2c2'];
+const pcol=pid=>pid==null?MUT:PCOL[(pid-1)%PCOL.length];
+let ppl=null, pplT=0, saidSig='', idsSig='';
+const saidBy=new Map();                 // "source|utt" -> {pid, label}
+const pplOn=()=>!!ppl&&performance.now()-pplT<3000;
+function pplTracks(now){   // the page's box tracks -> people: the box the people service last saw them in
+  const ps=(ppl.people||[]).filter(p=>p.box&&p.pid!=null);
+  for(const tr of tracks){if(now-tr.seenT>LOST_MS) continue;
+    let best=null, bv=0.3; for(const p of ps){const v=iou(tr.box,p.box); if(v>bv){bv=v; best=p;}}
+    if(best){tr.pid=best.pid; tr.plabel=best.label;}}}
+const hms=w=>new Date(w*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function spkShow(){
+  const box=$('spk'); box.hidden=!$('showSpk').checked||!pplOn(); if(box.hidden) return;
+  $('spkNow').textContent=ppl.speaker_label?'now: '+ppl.speaker_label:'';
+  const ids=ppl.identities||[], sig=JSON.stringify(ids.map(i=>[i.pid,i.label,Math.round(i.talk_s),i.track!=null]))+ppl.speaker_pid;
+  if(sig!==idsSig){idsSig=sig;
+    $('spkIds').innerHTML=ids.map(i=>`<button data-pid="${i.pid}" class="${ppl.speaker_pid===i.pid?'talk':''}">`+
+      `<i style="background:${pcol(i.pid)}"></i>${esc(i.label)}<small>${Math.round(i.talk_s)} s${i.track!=null?'':' · away'}</small></button>`).join('')
+      ||'<span class="state">Nobody recognised yet</span>';}
+  // timeline: the last 2 minutes, one bar per turn in the speaker's colour (grey: a voice without a person yet)
+  const c=$('spkTl'), W=c.clientWidth, H=c.clientHeight; if(!W) return;
+  const g=fit(c,W,H), span=120, t1=Date.now()/1000, t0=t1-span, X=t=>(t-t0)/span*W;
+  g.fillStyle='#232428'; g.fillRect(0,4,W,H-20);
+  for(const u of ppl.turns||[]){if(u.wall1<t0) continue;
+    g.fillStyle=pcol(u.pid); g.fillRect(X(Math.max(u.wall0,t0)),4,Math.max(2,X(u.wall1)-X(Math.max(u.wall0,t0))),H-20);}
+  g.fillStyle=MUT; g.font='10px '+MONO; g.textBaseline='bottom';
+  for(let k=0;k<=4;k++){const x=k/4*W; g.textAlign=k===0?'left':k===4?'right':'center'; g.fillText(k===4?'now':`-${(4-k)*30}s`,x,H);}
+  $('spkTurns').innerHTML=(ppl.turns||[]).slice(-10).reverse().map(u=>`<li><span>${hms(u.wall0)}</span>`+
+    `<b style="color:${pcol(u.pid)}">${esc(u.label)}</b><span>${u.dur.toFixed(1)} s</span></li>`).join('')
+    ||'<li class="none">Nobody has spoken yet</li>';}
+$('spkIds').onclick=e=>{const b=e.target.closest('button'); if(!b) return;
+  const name=prompt('Name for this person:'); if(name==null) return;
+  fetch('/people/name',{method:'POST',body:JSON.stringify({pid:+b.dataset.pid,name})}).then(()=>{idsSig='';});};
+async function pplPoll(){let ok=false;
+  try{const r=await fetch('/people.json'); if(r.ok){ppl=await r.json(); pplT=performance.now(); ok=true;
+    for(const x of ppl.said||[]) saidBy.set(x.source+'|'+x.utt,x);
+    while(saidBy.size>200) saidBy.delete(saidBy.keys().next().value);
+    pplTracks(pplT); spkShow();
+    const sig=(ppl.said||[]).map(x=>x.utt+':'+x.pid).join(',');
+    if(sig!==saidSig){saidSig=sig; showTx();}}}
+  catch(e){}
+  if(!ok){ppl=null; $('spk').hidden=true;}
+  setTimeout(pplPoll,ok?250:5000);}
+pplPoll();
+$('showSpk').addEventListener('change',spkShow);
 new EventSource('/detections').onmessage=e=>{last=JSON.parse(e.data); lastT=performance.now(); updateTracks(last,lastT);};
 requestAnimationFrame(draw);
 }
@@ -1429,10 +1661,18 @@ class FollowState:
             return out
 
 
+ZOOMS = (1.0, 1.5, 2.0, 3.0)    # the page's digital zoom steps ("zoom in" / "zoom out")
+
+
 class ModeState:
     """What the voice commands switched (software/voice/voice_commands.py, POST /modes), for
     the page: "marking" (orange box and speech bubbles on whoever speaks), "meeting" (the
-    meeting transcript is being written; the page shows its transcript list), and the last
+    meeting transcript is being written; the page shows its transcript list), "sound" (the
+    sound display: band, heat, glow or off; voice "heatmap on/off"), "transcript" (a meeting
+    transcript that just ended: the page shows links to it on the voice status page), "watch"
+    (the person "follow me" stays on: their bubble only gets what came from them), "zoom" (the
+    page's digital zoom, 1-3; POST {"zoom": "in" | "out" | factor}), "pan" (where the zoomed
+    view sits; POST {"pan": "up" | "down" | "left" | "right" | "center" | [x, y]}), and the last
     command heard ("voice"), which the page shows for a few seconds. "version" counts the
     changes: the page applies marking/meeting only when it changes, so its own checkboxes
     keep working in between. None = never set since the receiver started."""
@@ -1440,9 +1680,21 @@ class ModeState:
     def __init__(self):
         self.marking = None
         self.meeting = None
+        self.sound = None               # the sound display: band, heat, glow or off ("heatmap off")
+        self.transcript = None          # {"name", "lines", "speakers", "id", "t"}: a meeting that ended
+        self.watch = None               # {"pid", "label"}: "follow me" / "watch Anna"
+        self.zoom = 1.0                 # the page's digital zoom: "zoom in" / "zoom out"
+        self.pan = [0.0, 0.0]           # middle of the zoomed view, from the picture's centre
+        self.pan_at_edge = False        # the last pan hit the edge of the picture
         self.voice = None               # {"heard", "command", "ok", "t"}
         self.version = 0
         self._lock = threading.Lock()
+
+    def _clamp_pan(self):
+        """Keep the zoomed view inside the picture: at zoom z the middle may move
+        (z - 1) / (2 z) of the picture from its centre each way."""
+        lim = (self.zoom - 1.0) / (2.0 * self.zoom)
+        self.pan = [round(min(max(c, -lim), lim), 4) + 0.0 for c in self.pan]
 
     def update(self, body):
         with self._lock:
@@ -1452,6 +1704,57 @@ class ModeState:
                     v = None if body[k] is None else bool(body[k])
                     changed |= v != getattr(self, k)
                     setattr(self, k, v)
+            if body.get("sound") in ("band", "heat", "glow", "off"):
+                self.sound = body["sound"]
+                changed = True          # every time: the page may have switched it back since
+            if "zoom" in body:
+                z = body["zoom"]
+                if z == "in":
+                    z = next((x for x in ZOOMS if x > self.zoom), ZOOMS[-1])
+                elif z == "out":
+                    z = next((x for x in reversed(ZOOMS) if x < self.zoom), ZOOMS[0])
+                try:
+                    z = min(max(float(z), ZOOMS[0]), ZOOMS[-1])
+                except (TypeError, ValueError):
+                    z = self.zoom
+                changed |= z != self.zoom
+                self.zoom = z
+                self._clamp_pan()
+            if "pan" in body:            # "Cookie, left": move the zoomed view
+                v = body["pan"]
+                step = 1.0 / self.zoom / 3   # a third of what is in view
+                dx, dy = {"left": (-step, 0), "right": (step, 0), "up": (0, -step),
+                          "down": (0, step)}.get(v, (None, None)) if isinstance(v, str) else (None, None)
+                if dx is not None:
+                    self.pan = [self.pan[0] + dx, self.pan[1] + dy]
+                elif v == "center":
+                    self.pan = [0.0, 0.0]
+                elif isinstance(v, (list, tuple)) and len(v) == 2:
+                    try:
+                        self.pan = [float(v[0]), float(v[1])]
+                    except (TypeError, ValueError):
+                        pass
+                old = list(self.pan)
+                self._clamp_pan()
+                self.pan_at_edge = any(abs(a - b) > 1e-3 for a, b in zip(old, self.pan))
+                changed = True
+            if "watch" in body:
+                w = body["watch"]
+                try:
+                    w = None if w is None else {"pid": int(w["pid"]), "label": str(w.get("label") or "")[:40]}
+                except (TypeError, ValueError, KeyError):
+                    w = self.watch
+                changed |= w != self.watch
+                self.watch = w
+            tx = body.get("transcript")
+            if isinstance(tx, dict) and re.fullmatch(r"meeting_\d{8}_\d{6}", str(tx.get("name"))):
+                try:
+                    lines, spk = int(tx.get("lines") or 0), int(tx.get("speakers") or 0)
+                except (TypeError, ValueError):
+                    lines = spk = 0
+                self.transcript = {"name": tx["name"], "lines": lines, "speakers": spk,
+                                   "id": self.version + 1, "t": time.monotonic()}
+                changed = True
             if changed:
                 self.version += 1
             v = body.get("voice")
@@ -1462,7 +1765,13 @@ class ModeState:
 
     def snapshot(self):
         with self._lock:
-            out = {"marking": self.marking, "meeting": self.meeting, "version": self.version}
+            out = {"marking": self.marking, "meeting": self.meeting, "sound": self.sound,
+                   "watch": self.watch, "zoom": self.zoom, "pan": list(self.pan),
+                   "pan_at_edge": self.pan_at_edge, "version": self.version}
+            tx = self.transcript
+            if tx is not None:
+                out["transcript"] = {"name": tx["name"], "lines": tx["lines"], "speakers": tx["speakers"],
+                                     "id": tx["id"], "age": round(time.monotonic() - tx["t"], 1)}
             v = self.voice
             if v is not None and time.monotonic() - v["t"] < 30.0:
                 out["voice"] = {"heard": v["heard"], "command": v["command"], "ok": v["ok"],
@@ -1470,9 +1779,14 @@ class ModeState:
             return out
 
 
+def people_dumps(o) -> bytes:
+    """json for people_service snapshots (numpy scalars in them)."""
+    return json.dumps(o, default=lambda v: v.item() if hasattr(v, "item") else str(v)).encode()
+
+
 def make_http_handler(rx: CameraReceiver, sound=None,
                       speech_url="http://127.0.0.1:8081/events", speech_source="tcp:5701",
-                      flink=None, settings=None, follow=None, modes=None):
+                      flink=None, settings=None, follow=None, modes=None, people=None):
     whisper_base = speech_url.rsplit("/", 1)[0]
     follow = follow or FollowState()
     modes = modes or ModeState()
@@ -1535,6 +1849,10 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 self._detections_sse()
             elif path == "/sound.json":
                 self._send(200, "application/json", json.dumps(sound_snapshot()).encode())
+            elif path == "/people.json":      # --people: names, speaker turns, who said what
+                if people is None:
+                    return self._send(404, "text/plain", b"people off (camera_receiver.py --people)\n")
+                self._send(200, "application/json", people_dumps(people.page_state()))
             elif path == "/follow.json":
                 self._send(200, "application/json", json.dumps(follow.snapshot()).encode())
             elif path == "/modes.json":
@@ -1549,6 +1867,8 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                         self._send(200, "application/json", r.read())
                 except (urllib.error.URLError, OSError) as e:
                     self._send(503, "text/plain", ("transcriber: %s\n" % e).encode())
+            elif path.startswith("/meetings/"):        # transcripts (voice "stop meeting")
+                self._meeting(os.path.basename(path), "download=1" in self.path)
             elif path.startswith("/fonts/") and path.endswith(".ttf"):
                 self._font(os.path.basename(path))
             elif path == "/settings":
@@ -1559,6 +1879,33 @@ def make_http_handler(rx: CameraReceiver, sound=None,
                 self._send(404, "text/plain", b"not found\n")
 
         def do_POST(self):
+            if self.path == "/people/name_speaker":     # voice command "assign name ..."
+                if people is None:
+                    return self._send(404, "text/plain", b"people off\n")
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    b = json.loads(self.rfile.read(n) or b"{}")
+                    name = str(b["name"]).strip()[:40]
+                    if not name:
+                        raise ValueError("empty name")
+                    res = people.name_speaker(name, b.get("source"), b.get("utt"), b.get("deg"))
+                except (ValueError, KeyError, TypeError) as e:
+                    return self._send(400, "text/plain", ("%s\n" % e).encode())
+                return self._send(200 if res["ok"] else 404, "application/json", people_dumps(res))
+            if self.path == "/people/reset":            # voice command "reset speakers"
+                if people is None:
+                    return self._send(404, "text/plain", b"people off\n")
+                return self._send(200, "application/json", people_dumps(people.reset()))
+            if self.path == "/people/name":
+                if people is None:
+                    return self._send(404, "text/plain", b"people off\n")
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    ok = people.set_name(body["pid"], body.get("name"))
+                except (ValueError, KeyError, TypeError):
+                    return self._send(400, "text/plain", b'want {"pid": 2, "name": "..."}\n')
+                return self._send(200 if ok else 404, "application/json", json.dumps({"ok": ok}).encode())
             if self.path == "/settings":
                 if settings is None:
                     return self._send(503, "text/plain", b"no settings\n")
@@ -1622,6 +1969,41 @@ def make_http_handler(rx: CameraReceiver, sound=None,
             except (ValueError, OSError) as e:
                 return self._send(400, "text/plain", ("%s\n" % e).encode())
             self._send(200 if ok else 503, "application/json", json.dumps({"sent": ok}).encode())
+
+        def _meeting(self, fname, download):
+            stem, _, ext = fname.rpartition(".")
+            if not MEETING_RE.fullmatch(stem) or ext not in ("md", "jsonl", "html"):
+                return self._send(404, "text/plain", b"not found\n")
+            src = os.path.join(MEETINGS_DIR, stem + (".jsonl" if ext == "html" else "." + ext))
+            try:
+                with open(src, "rb") as f:
+                    body = f.read()
+            except OSError:
+                return self._send(404, "text/plain", b"no such transcript\n")
+            if ext == "html":
+                rows = []
+                for line in body.decode("utf-8", "replace").splitlines():
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        pass
+                tail = ""
+                try:
+                    with open(os.path.join(MEETINGS_DIR, stem + ".md"), encoding="utf-8") as f:
+                        md = f.read()
+                    tail = md.rsplit("---\n", 1)[1].strip() if "\n---\n" in md else ""
+                except OSError:
+                    pass
+                return self._send(200, "text/html; charset=utf-8", meeting_html(stem, rows, tail))
+            ctype = "text/plain; charset=utf-8" if ext == "md" else "application/json; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if download:
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % fname)
+            self.end_headers()
+            self.wfile.write(body)
 
         def _font(self, name):
             """The bubble font (fonts/ next to this file), so the page needs no internet."""
@@ -1838,6 +2220,7 @@ def main() -> None:
         flink = SpeechFilterLink(sound, fresh_dets, args.speech_filter_port,
                                  enabled=args.speech_filter == "on")
         flink.start()
+    people = None
     if args.people:
         if sound is None:
             log.warning("--people needs the sound overlay (--sound-port): off")
@@ -1853,11 +2236,12 @@ def main() -> None:
                 people.start(rx)
             except Exception:
                 log.exception("people disabled")
+                people = None
     from live_settings import LiveSettings
     settings = LiveSettings(args.settings, sound, flink, args.speech_url.rsplit("/", 1)[0])
     ThreadingHTTPServer.daemon_threads = True
     http = ThreadingHTTPServer(("0.0.0.0", args.http_port), make_http_handler(
-        rx, sound, args.speech_url, args.speech_source, flink, settings))
+        rx, sound, args.speech_url, args.speech_source, flink, settings, people=people))
     log.info("browser view on port %d, H.264 relay on port %s", args.http_port,
              args.relay_port or "off")
     threading.Thread(target=http.serve_forever, daemon=True).start()

@@ -31,13 +31,20 @@ Rules:
   - a track that should be in the picture (inside the field of view, not hidden behind a
     nearer box) but isn't seen for drop_view_s has left: it is dropped. One outside the
     picture is kept for memory_s, since the camera simply isn't looking.
-  - sound peaks are matched to tracks by bearing; a matched person is talking for
-    talk_hold s. The voice updates the bearing of someone the camera doesn't see right now.
+  - sound peaks are matched to tracks by bearing; voice_n peaks within voice_s s (one alone
+    may be an echo) make a person talking for talk_hold s, and the median of those peaks
+    updates the bearing of someone the camera doesn't see right now.
     Repeated sound from where nobody is starts a "heard" track (someone talking behind the
     deck); when the camera turns there and sees a person, it becomes theirs; if it sees
-    nobody, it is marked as a sound that isn't a person (a radio, a door) and dropped once quiet.
+    nobody, it is marked as a sound that isn't a person (a radio, a door), kept
+    sound_memory_s after it was last heard so its next burst doesn't pull the deck again.
   - while the deck turns faster than turn_rate deg/s the ring smears: sound then counts
     turn_noise times less precise and starts no new tracks.
+  - while the deck turns faster than cam_turn_rate deg/s (default 10) camera results are
+    ignored: a picture paired with the deck angle of even 50-100 ms later puts every box
+    rate x lag off in the room (12 deg at 120 deg/s and 100 ms), and the tracker loses
+    people. Pair each detection with the deck angle at the frame's capture time; once a
+    timing check shows the lag is small, cam_turn_rate=1e9 tracks walking people better.
 
 Angles in degrees, counterclockwise seen from above, as everywhere in this repo. Only numpy.
 software/tracking/README.md has the simulation (tools/sim_people.py) and what it shows.
@@ -147,6 +154,8 @@ class Track:
         self.talk = 0.0                   # sound evidence, fades with talk_hold
         self.not_person = False           # heard, looked at, no person there
         self.speed = 0.0                  # |rate| while seen, deg/s (smoothed): walking or not
+        self.dup = 0.0                    # s spent unmatched right on another track's box
+        self.voice = []                   # (t, room bearing, rel) of the sound peaks matched lately
 
     @property
     def deg(self):
@@ -161,10 +170,11 @@ class PersonTracker:
     def __init__(self, fov=(318.1, 221.9), cam_sigma=1.5, audio_sigma=5.0, accel=40.0,
                  gate=3.5, max_jump=25.0, audio_gate=18.0, confirm_hits=3, drop_tentative_s=0.4,
                  drop_view_s=1.5, memory_s=60.0, audio_confirm=4, audio_drop_s=1.5,
-                 sound_memory_s=5.0, talk_hold=0.8, merge_deg=8.0, vel_tau=1.0, max_sigma=35.0,
+                 sound_memory_s=60.0, talk_hold=0.8, merge_deg=8.0, vel_tau=1.0, max_sigma=35.0,
                  reid_max_deg=60.0, turn_rate=45.0, turn_noise=3.0, spawn_rel=0.5, view_margin=4.0, remember_hits=12,
                  reacquire_s=0.5, width_log=0.2, walking=12.0,
-                 memory_walking_s=8.0):
+                 memory_walking_s=8.0, dup_hold=1.0,
+                 voice_n=2, voice_s=0.5, cam_turn_rate=10.0, voice_box=0.35, voice_box_max=20.0):
         """fov: deck bearings of the picture's left and right edge at the horizon
         (SoundOverlay.fov; the default is the deck camera's, about 97 deg wide around 270)."""
         self.set_fov(fov)
@@ -177,7 +187,10 @@ class PersonTracker:
                          turn_rate=turn_rate, turn_noise=turn_noise, spawn_rel=spawn_rel,
                          view_margin=view_margin, remember_hits=remember_hits,
                          reacquire_s=reacquire_s, width_log=width_log, walking=walking,
-                         memory_walking_s=memory_walking_s).items():
+                         memory_walking_s=memory_walking_s, dup_hold=dup_hold,
+                         voice_n=voice_n, voice_s=voice_s,
+                         cam_turn_rate=cam_turn_rate, voice_box=voice_box,
+                         voice_box_max=voice_box_max).items():
             setattr(self, k, v)
         self.tracks = []
         self.next_id = 1
@@ -258,6 +271,8 @@ class PersonTracker:
         self.last_cam_t = t
         for tr in self.tracks:
             self._predict(tr, t)
+        if abs(self.deck_rate) > self.cam_turn_rate:
+            return                            # mid-turn, video lag misplaces every box (rate x lag)
         dets = [dict(p, room=(p["deg"] + theta) % 360.0) for p in people]
         rc = self.cam_sigma ** 2
         cost = np.full((len(self.tracks), len(dets)), np.inf)
@@ -301,11 +316,14 @@ class PersonTracker:
             if not hidden:
                 tr.unseen_view += dt
         # two tracks on one person: the matched one and an unmatched one right on its box.
-        # The older id stays.
+        # The older id stays. Two people the camera has followed each are only merged after
+        # dup_hold s on one box: someone walking past behind another is hidden for less.
         drop = set()
         for i, tr in enumerate(self.tracks):
             if i in used_t or id(tr) in drop:
+                tr.dup = 0.0
                 continue
+            on_box = False
             for k in used_t:
                 m = self.tracks[k]
                 if id(m) in drop or m.box is None:
@@ -315,6 +333,10 @@ class PersonTracker:
                     continue
                 if tr.width and m.width and m.width >= 1.15 * tr.width:
                     continue                    # behind them, farther away
+                on_box = True
+                both = tr.confirmed and m.confirmed and tr.origin == "camera" and m.origin == "camera"
+                if both and tr.dup + dt < self.dup_hold:
+                    break
                 if tr.confirmed and (tr.born < m.born or not m.confirmed):
                     tr.x, tr.P, tr.t, tr.seen, tr.box = m.x.copy(), m.P.copy(), m.t, m.seen, m.box
                     tr.width, tr.unseen_view, tr.hits = m.width or tr.width, 0.0, tr.hits + m.hits
@@ -326,6 +348,7 @@ class PersonTracker:
                 else:
                     drop.add(id(tr))
                 break
+            tr.dup = tr.dup + dt if on_box else 0.0
         if drop:
             self.tracks = [tr for tr in self.tracks if id(tr) not in drop]
         for j, d in enumerate(dets):
@@ -372,6 +395,15 @@ class PersonTracker:
         self.tracks.remove(tr)
 
     # -- sound ----------------------------------------------------------------------------------
+    def _slack(self, tr, t):
+        """How far from a seen person's box centre their voice may come from without counting
+        as off: the mouth is rarely at the box's middle (an arm or a laptop widens the box,
+        someone leans). voice_box of the box's angular width, at most voice_box_max deg, for
+        people the camera saw in the last 2 s; 0 for everyone else."""
+        if tr.origin != "camera" or tr.width is None or tr.seen is None or t - tr.seen > 2.0:
+            return 0.0
+        return min(self.voice_box_max, self.voice_box * tr.width)
+
     def sound(self, t, theta, peaks):
         """One ring's sources: [(deck bearing, height relative to the strongest), ...]."""
         self._deck(t, theta)
@@ -384,18 +416,23 @@ class PersonTracker:
         for i, tr in enumerate(self.tracks):
             if not tr.confirmed and tr.origin == "camera":
                 continue
+            sl = self._slack(tr, t)
             for j, (deg, _) in enumerate(ps):
-                dd = wrap180(deg - tr.x[0])
-                if abs(dd) <= self.audio_gate:
+                dd = max(0.0, abs(wrap180(deg - tr.x[0])) - sl)   # inside the box's slack: on them
+                if dd <= self.audio_gate:
                     cost[i, j] = dd ** 2 / (tr.P[0, 0] + ra)
         used = set()
         for i, j in assign(cost, max(self.gate, 3.0) ** 2):
             tr, (deg, rel) = self.tracks[i], ps[j]
             used.add(j)
+            tr.voice = [v for v in tr.voice if t - v[0] < self.voice_s] + [(t, deg, rel)]
+            if tr.origin == "camera" and len(tr.voice) < self.voice_n:
+                continue                      # a single peak may be an echo: wait for the next
             tr.heard = t
             tr.talk = min(1.0, tr.talk + 0.25 * rel)
             if tr.seen is None or t - tr.seen > 0.5:        # the camera doesn't see them now
-                self._update(tr, deg, ra)
+                med = float(np.median([wrap180(v[1] - tr.x[0]) for v in tr.voice]))
+                self._update(tr, tr.x[0] + med, ra, rate=False)   # a voice is too rough for a rate
             if tr.origin == "audio":
                 tr.hits += 1
                 if not tr.confirmed and tr.hits >= self.audio_confirm:
@@ -404,7 +441,7 @@ class PersonTracker:
         for j, (deg, rel) in enumerate(ps):
             if j in used or rel < self.spawn_rel or turning:
                 continue
-            if any(abs(wrap180(deg - tr.x[0])) < self.audio_gate for tr in self.tracks):
+            if any(abs(wrap180(deg - tr.x[0])) - self._slack(tr, t) < self.audio_gate for tr in self.tracks):
                 continue
             self._new(t, deg, ra * 4, "audio")
         self._prune(t)
@@ -441,7 +478,8 @@ class PersonTracker:
         out = []
         for tr in keep:
             if tr.origin == "audio" and not tr.not_person:
-                near = [p for p in people if abs(wrap180(p.x[0] - tr.x[0])) < self.merge_deg]
+                near = [p for p in people
+                        if abs(wrap180(p.x[0] - tr.x[0])) < self.merge_deg + self._slack(p, t)]
                 if near:
                     p = near[0]
                     if tr.heard is not None and (p.heard is None or tr.heard > p.heard):
@@ -485,9 +523,12 @@ class PersonTracker:
         return out
 
     def speaker(self, t):
-        """The person talking now (most talk evidence among those talking), or None."""
+        """The person talking now, or None: of those talking, the one with the strongest
+        peaks over the last voice_s s (the ring's smoothing makes a voice that just
+        stopped fade, and one that just started grow)."""
         cand = [tr for tr in self.tracks if tr.confirmed and not tr.not_person and self.talking(tr, t)]
-        return max(cand, key=lambda tr: (tr.talk, tr.heard), default=None)
+        loud = lambda tr: sum(v[2] for v in tr.voice if t - v[0] < self.voice_s)
+        return max(cand, key=lambda tr: (loud(tr), tr.heard), default=None)
 
 
 def selftest():

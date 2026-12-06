@@ -13,4 +13,4 @@ scp -q "$here/voice_commands.py" "$here/README.md" "$here/systemd/$unit" jetson:
 ssh jetson "sudo install -m 644 ~/kit2026/voice/$unit /etc/systemd/system/$unit \
   && sudo systemctl daemon-reload && sudo systemctl enable -q $unit \
   && sudo systemctl restart $unit && sleep 2 && echo \"jetson $unit: \$(systemctl is-active $unit)\""
-echo "status page: http://192.168.55.1:8083/   log: ssh jetson journalctl -u ${unit%.service} -f"
+echo "status page: http://192.168.55.1:8084/   log: ssh jetson journalctl -u ${unit%.service} -f"

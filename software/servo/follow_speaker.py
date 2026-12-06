@@ -97,6 +97,9 @@ log = logging.getLogger("follow_speaker")
 CAMERA_DECK_DEG = 270.0       # the camera looks along -y of the deck (sound_overlay.CAMERA)
 
 
+FULL_TURN_LEAD = 45.0   # deg: a full turn moves on to its next piece this far before the target
+
+
 def wrap180(d):
     """Angle difference folded to -180..180."""
     return (d + 180.0) % 360.0 - 180.0
@@ -263,6 +266,7 @@ class Follower:
         self.turn_req = None           # requested turn not started yet: deg, + = right
         self.turn_target = None        # room bearing of the turn under way
         self.turn_until = 0            # give up the turn after this (clock ns)
+        self.turn_queue = []           # the rest of a full turn ("turn 360"): pieces of <= 120 deg
         self.last_report = None
         self.sound_ok = self.speech_ok = False
         self.rings = self.utts = 0
@@ -326,7 +330,8 @@ class Follower:
         tracker = self.tracker
         st = {"web": self.a.web, "active": tracker is not None, "dry_run": self.a.dry_run,
               "mode": self.a.mode, "error": self.error, "moving": self.moving,
-              "turning_by_request": self.turn_req is not None or self.turn_target is not None,
+              "turning_by_request": self.turn_req is not None or self.turn_target is not None
+              or bool(self.turn_queue),
               "target_deck": None, "speakers_deck": []}
         if tracker is not None:
             theta = self.theta()
@@ -527,10 +532,19 @@ class Follower:
                 if self.turn_req is not None or self.turn_target is not None:
                     log.info("turn cancelled")
                 self.turn_req = self.turn_target = None
+                self.turn_queue = []
                 return
-            self.turn_req = wrap180(float(deg))
+            deg = float(deg)
+            if abs(deg) >= 355:        # "turn 360": all the way round, in pieces the target
+                n = math.ceil(abs(deg) / 120.0)   # bearing can tell apart (not 0 = 360)
+                self.turn_queue = [deg / n] * n
+                self.turn_req = self.turn_queue.pop(0)
+                log.info("turn request: %+.0f deg (+ = right) in %d pieces", deg, n)
+            else:
+                self.turn_queue = []
+                self.turn_req = wrap180(deg)
+                log.info("turn request: %+.0f deg (+ = right)", self.turn_req)
             self.turn_until = now + int(15e9)
-        log.info("turn request: %+.0f deg (+ = right)", self.turn_req)
 
     # input: one Whisper result
     def on_speech(self, ev):
@@ -601,6 +615,7 @@ class Follower:
             if self.turn_target is not None and now > self.turn_until:
                 log.warning("turn request: not there after 15 s, giving up")
                 self.turn_target = None
+                self.turn_queue = []
         tgt, sp = self.target(now)
         self.report(tgt, sp, cam)
         if tgt is None:
@@ -608,6 +623,15 @@ class Follower:
             self.moving = False
             return
         err = wrap180(tgt - cam)       # deck turn needed, counterclockwise from above
+        if self.turn_target is not None and self.turn_queue and abs(err) < FULL_TURN_LEAD:
+            # a full turn: the next piece's target before this one is reached, so the deck
+            # never slows down in between (left: < 45 + 120 deg, still the right way round)
+            with self.lock:
+                piece = self.turn_queue.pop(0)
+                self.turn_target = (self.turn_target - piece) % 360.0
+                self.turn_until = now + int(15e9)
+            tgt = self.turn_target
+            err = wrap180(tgt - cam)
         ff = self.aim_v if self.a.mode == "loudest" else 0.0   # the talker's own motion
         if not self.moving and abs(err) > self.a.deadband:
             self.moving = True
@@ -617,8 +641,15 @@ class Follower:
         if not self.moving:
             self.drive(0.0)
             if self.turn_target is not None:
-                log.info("turn request: done (%.1f deg off)", abs(err))
-                self.turn_target = None        # back to following, or the servo is let go
+                with self.lock:
+                    if self.turn_queue:        # a full turn: on to the next piece, from the
+                        piece = self.turn_queue.pop(0)          # last target (no drift)
+                        self.turn_target = (self.turn_target - piece) % 360.0
+                        self.turn_until = now + int(15e9)
+                        log.info("turn request: piece done, %d to go", len(self.turn_queue) + 1)
+                    else:
+                        log.info("turn request: done (%.1f deg off)", abs(err))
+                        self.turn_target = None    # back to following, or the servo is let go
             return
         # proportional plus the talker's speed, and on the way in never faster than the
         # servo can brake within the error (it ramps at --acc), so it slows down into the
@@ -653,6 +684,7 @@ class Follower:
         self.moving = False
         self.loud = self.aim = None    # don't retry the same target straight away
         self.turn_req = self.turn_target = None
+        self.turn_queue = []
 
     def drive(self, deg_s):
         servo = self.servo
@@ -825,6 +857,28 @@ def selftest():
         good = not f.wanted() and f.turn_target is None
         ok &= good
         print("%-46s %s" % ("servo let go after the turn%s" % tag, "ok  " if good else "FAIL"))
+        # "turn 360": once all the way round (right = clockwise = the room bearing goes down)
+        prev, moved, stalls, going = f.camera_room(), 0.0, 0, False
+        for k in range(int(25 / 0.04)):
+            clk[0] += int(0.04e9)
+            f.on_sound(dict(quiet, follow={"enabled": False, "turn": {"id": 4, "deg": 360, "age": 0.1}}),
+                       clk[0])
+            f.step()
+            cur = f.camera_room()
+            moved += wrap180(cur - prev)
+            prev = cur
+            if abs(f.cmd) > 30:
+                going = True
+            elif going and abs(moved) < 300:       # slowed right down before the end
+                stalls += 1
+        check("turn 360: once round%s" % tag, moved, -360.0, tol=3 * args.deadband)
+        good = stalls == 0
+        ok &= good
+        print("%-46s %s  (%d slow steps on the way)" % ("turn 360: one continuous motion%s" % tag,
+                                                     "ok  " if good else "FAIL", stalls))
+        good = not f.wanted() and f.turn_target is None and not f.turn_queue
+        ok &= good
+        print("%-46s %s" % ("servo let go after the full turn%s" % tag, "ok  " if good else "FAIL"))
     print("self-test", "passed" if ok else "FAILED")
     return ok
 

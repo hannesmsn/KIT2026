@@ -38,6 +38,7 @@ class Conversation:
         self.max_lines = max_lines
         self.log_path = log_path
         self.version = 0                 # bumps on every change (for SSE)
+        self.unresolved = {}             # key -> line logged without a person yet
 
     def record(self, t, people, talk):
         """One moment: people = PersonTracker.people(t), talk = {track id: talk evidence}."""
@@ -140,12 +141,175 @@ class Conversation:
                             else (None if line["room_deg"] is None else f"voice at {line['room_deg']:.0f}°")))
         return out
 
-    def _log(self, line):
+    def _log(self, line, **extra):
+        pid = self.pid(line)
+        key = (line["source"], line["utt"])
+        if pid is None and line["track"] is not None:
+            self.unresolved[key] = line
+        else:
+            self.unresolved.pop(key, None)
         if not self.log_path:
             return
         try:
-            pid = self.pid(line)
             with open(self.log_path, "a") as f:
-                f.write(json.dumps(dict(line, pid=pid, label=self.book.label(pid) if pid else None)) + "\n")
+                f.write(json.dumps(dict(line, pid=pid, label=self.book.label(pid) if pid else None,
+                                        **extra)) + "\n")
         except OSError:
             pass
+
+    def resolve_pending(self):
+        """Lines logged before their voice had a person (heard behind the deck, seen later):
+        once the track has an identity, log the line again with "resolved": true, so the
+        file names the right person. Returns the lines resolved."""
+        done = []
+        for key, line in list(self.unresolved.items()):
+            if self.utts.get(key) is not line:   # revised, retracted or dropped since
+                self.unresolved.pop(key, None)
+                continue
+            if self.pid(line) is not None:
+                self._log(line, resolved=True)
+                ident = self.book.ids.get(self.pid(line))
+                if ident is not None:
+                    ident.talk_s += max(0.0, line["t1"] - line["t0"])
+                done.append(line)
+        return done
+
+
+class SpeakerTurns:
+    """Who spoke when, from the tracker's speaker alone (no Whisper needed): a list of turns
+    {t0, t1, dur, track, pid, label, deg, wall0, wall1}.
+
+    update(t, track id or None, room deg) is called after every tracker update. A new
+    speaker takes over only after switch_s of being the speaker without a break (a one-ring
+    flicker changes nothing); a turn ends after gap_s of nobody talking. Turns shorter than
+    min_s are dropped. The pid is the identity the track had during the turn, else the one
+    it gets later (a voice heard behind the deck before it was seen), through merges.
+    Finished turns go to the log (one line each) and, with log_path, to a JSONL file."""
+
+    def __init__(self, book, switch_s=0.3, gap_s=0.7, min_s=0.4, log_path=None, max_turns=500,
+                 on_turn=None):
+        self.book = book
+        self.switch_s, self.gap_s, self.min_s = switch_s, gap_s, min_s
+        self.log_path, self.max_turns, self.on_turn = log_path, max_turns, on_turn
+        self.turns = collections.deque(maxlen=max_turns)
+        self.unresolved = []             # turns logged without a person yet
+        self.cur = None                  # open turn
+        self.cand = None                 # (track, t first, t last) a possible next speaker
+        self.version = 0
+
+    @staticmethod
+    def _wall(t):
+        return time.time() - (time.monotonic() - t)
+
+    def _open(self, tid, t, deg):
+        self.cur = {"t0": t, "t1": t, "track": tid, "pid": self.book.who(tid), "degs": [deg]}
+
+    def _close(self, t_end=None):
+        cur, self.cur = self.cur, None
+        if cur is None:
+            return None
+        if t_end is not None:
+            cur["t1"] = max(cur["t0"], min(cur["t1"], t_end))
+        if cur["t1"] - cur["t0"] < self.min_s:
+            return None
+        degs = sorted(d for d in cur["degs"] if d is not None)
+        turn = {"t0": round(cur["t0"], 2), "t1": round(cur["t1"], 2),
+                "dur": round(cur["t1"] - cur["t0"], 2), "track": cur["track"], "pid_at": cur["pid"],
+                "deg": round(degs[len(degs) // 2], 1) if degs else None,
+                "wall0": round(self._wall(cur["t0"]), 2), "wall1": round(self._wall(cur["t1"]), 2)}
+        self.turns.append(turn)
+        self.version += 1
+        out = self.resolved(turn)
+        if out["pid"] is None:
+            self.unresolved.append(turn)
+        self._write(out)
+        return out
+
+    def _write(self, out):
+        if self.log_path:
+            try:
+                with open(self.log_path, "a") as f:
+                    f.write(json.dumps(out) + "\n")
+            except OSError:
+                pass
+        if self.on_turn:
+            self.on_turn(out)
+
+    def resolve_pending(self):
+        """Turns of a voice that got its person later: logged again with "resolved": true."""
+        done = []
+        for turn in list(self.unresolved):
+            out = self.resolved(turn)
+            if out["pid"] is not None:
+                self.unresolved.remove(turn)
+                self._write(dict(out, resolved=True))
+                done.append(out)
+            elif turn not in self.turns:
+                self.unresolved.remove(turn)
+        return done
+
+    def note(self, **ev):
+        """A plain event in the turn log (a name given on the page)."""
+        if self.log_path:
+            try:
+                with open(self.log_path, "a") as f:
+                    f.write(json.dumps(dict(ev, wall=round(time.time(), 2))) + "\n")
+            except OSError:
+                pass
+
+    def update(self, t, tid, deg=None):
+        cur = self.cur
+        if cur is not None and tid == cur["track"]:
+            cur["t1"] = t
+            cur["degs"] = (cur["degs"] + [deg])[-200:]
+            if cur["pid"] is None:
+                cur["pid"] = self.book.who(tid)
+            self.cand = None
+            return
+        if cur is not None and t - cur["t1"] > self.gap_s:
+            self._close()
+            cur = None
+        if tid is None:
+            self.cand = None
+            return
+        if cur is None:
+            self._open(tid, t, deg)
+            self.cand = None
+            return
+        # someone else while a turn is open: switch only once they hold it for switch_s
+        if self.cand is None or self.cand[0] != tid or t - self.cand[2] > self.gap_s:
+            self.cand = (tid, t, t)
+        else:
+            self.cand = (tid, self.cand[1], t)
+        if t - self.cand[1] >= self.switch_s:
+            t_switch = self.cand[1]
+            self._close(t_switch)
+            self._open(tid, t_switch, deg)
+            self.cur["t1"] = t
+            self.cand = None
+
+    def flush(self):
+        return self._close()
+
+    def resolved(self, turn):
+        pid = turn["pid_at"]
+        if pid is None and turn["track"] is not None:
+            pid = self.book.who(turn["track"])
+        pid = None if pid is None else self.book.resolve(pid)
+        label = self.book.label(pid) if pid is not None else (
+            f"voice at {turn['deg']:.0f}°" if turn["deg"] is not None else f"#{turn['track']}")
+        return dict(turn, pid=pid, label=label)
+
+    def current(self):
+        """The open turn, resolved, or None."""
+        if self.cur is None:
+            return None
+        c = self.cur
+        degs = sorted(d for d in c["degs"] if d is not None)
+        return self.resolved({"t0": round(c["t0"], 2), "t1": round(c["t1"], 2),
+                              "dur": round(c["t1"] - c["t0"], 2), "track": c["track"], "pid_at": c["pid"],
+                              "deg": round(degs[len(degs) // 2], 1) if degs else None,
+                              "wall0": round(self._wall(c["t0"]), 2), "wall1": round(self._wall(c["t1"]), 2)})
+
+    def lines(self, n=100):
+        return [self.resolved(x) for x in list(self.turns)[-n:]]

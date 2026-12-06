@@ -88,7 +88,7 @@ python3 transcriber.py --http-port 8082 ...           # alongside the running se
 | model | `ggml-small.bin` (multilingual) | Change the service's `-m` to `models/ggml-base.en.bin` (English only, about 3× faster) if the GPU is busy with YOLO. |
 | `--language` | `en` (the service: `auto`) | `de`, `en` or `auto`. The service uses `auto` because the room speaks mostly German: forced to English, Whisper translated German or put out "Thank you." / "Bye." with high confidence. `auto` can be wrong on very short phrases. |
 | `--snr-db` | 10 | Raise in a loud hall if noise keeps starting utterances; lower if quiet speech is missed. |
-| `--max-utterance` | 12 s | Longer speech is cut here. Whisper can take up to 30 s. |
+| `--max-utterance` | 12 s | Longest utterance. From 7 s on, a 0.3 s pause already ends it (instead of 0.9 s), so it ends between sentences; speech that reaches 12 s without one is cut at the quietest 100 ms of its last 3 s (a breath or a gap between words), not mid-word. Whisper can take up to 30 s. |
 | `--prompt` | none | Names and jargon Whisper should spell right ("KIT2026, Jetson, Orin"). |
 | `--no-partials` | off | Saves GPU time: each partial is one more Whisper run. |
 | `--partial-s` | 1 s (the service: 1) | Time between partials. |
@@ -321,3 +321,10 @@ The Jetson has no internet, so `deploy.sh` does the following:
 Logs: `journalctl -u kit2026-whisper-server -u kit2026-transcriber -f`.
 
 **Memory:** the 8 GB is shared by CPU and GPU. Whisper small takes about 1 GB on top of the camera receiver and YOLO.
+
+## Speaker change without a pause
+
+An utterance used to end only after 900 ms of quiet (or at 12 s), so when someone took over without a pause both talkers ended up in one result, with one bearing and one person. On a stamped stream (doa_live, `tcp:5701`/`5703`) each block says which bearing it was steered at. When that stays more than `--change-deg` (35°) away from the bearing the utterance started at for `--change-ms` (300 ms), the segmenter cuts the utterance at the quietest frame of the 0.8 s before the change (the breath between the two) and the rest starts a new one, with its own bearing. Not in the first 1.5 s of an utterance: that is the steering catching up with the new talker, so the utterance just takes the new bearing. Flickering bearings (reflections) and one talker drifting 20° don't cut.
+
+Live: `POST /control {"change_deg": 0}` switches it off, `/stats.json` counts the cuts (`speaker_splits`). `python3 transcriber.py --selftest` checks it on synthetic audio (no whisper-server needed). It only helps as far as the steering follows the talker (the camera receiver names the speaker for doa_live).
+
