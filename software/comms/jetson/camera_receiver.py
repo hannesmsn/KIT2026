@@ -1026,7 +1026,8 @@ function modesShow(){const m=snd&&snd.modes; if(!m) return;
     if(m.marking!=null){set('markSpk',m.marking); set('showSpeech',m.marking);}
     if(m.meeting!=null) set('showTx',m.meeting);
     if(m.sound!=null&&m.sound!==sndStyle){const b=document.querySelector(`#sndStyle button[data-v="${m.sound}"]`); if(b) b.click();}
-    txReadyShow(m.transcript);}
+    if(m.meeting) $('txReady').hidden=true;   // a meeting is running: the last transcript waits
+    else txReadyShow(m.transcript);}
   zoomShow(m.zoom,m.pan);
   const v=m.voice, el=$('voiceState');
   if(!v||v.age>8){el.textContent=''; return;}
@@ -1044,6 +1045,11 @@ function zoomShow(z,pan){z=+z||1; const [px,py]=pan||[0,0], key=z+','+px+','+py;
 $('zoomBadge').onclick=()=>fetch('/modes',{method:'POST',body:JSON.stringify({zoom:1})});
 let txReadyId=null;
 function txReadyShow(t){if(!t||t.id===txReadyId) return; txReadyId=t.id;
+  // every meeting that just ended is downloaded once (.md), by one open page (localStorage)
+  const got=t.id+':'+t.name;
+  if(t.age<120&&localStorage.getItem('kit2026.txGot')!==got){localStorage.setItem('kit2026.txGot',got);
+    const a=document.createElement('a'); a.href=`/meetings/${encodeURIComponent(t.name)}.md?download=1`;
+    a.download=t.name+'.md'; document.body.appendChild(a); a.click(); a.remove();}
   if(t.age>600||localStorage.getItem('kit2026.txDone')===t.id+':'+t.name) return;
   const base=`/meetings/${encodeURIComponent(t.name)}`;   // served by this receiver too
   const el=$('txReady');
@@ -1702,6 +1708,8 @@ class ModeState:
             for k in ("marking", "meeting"):
                 if k in body:
                     v = None if body[k] is None else bool(body[k])
+                    if k == "meeting" and v and not self.meeting:
+                        self.transcript = None   # a new meeting: the last one's box goes away
                     changed |= v != getattr(self, k)
                     setattr(self, k, v)
             if body.get("sound") in ("band", "heat", "glow", "off"):
