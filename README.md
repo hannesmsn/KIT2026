@@ -1,3 +1,5 @@
+▶ **Project demo: [youtu.be/TKgiBRd7tbU](https://youtu.be/TKgiBRd7tbU)**
+
 # KIT2026 acoustic camera
 
 **Hears who is talking, turns the camera to them, and writes down who said what. With the internet off.**
