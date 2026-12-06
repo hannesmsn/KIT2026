@@ -1,9 +1,10 @@
-# Option 1: turntable rig (candidate, not chosen)
+# Option 1: turntable rig (first version)
 
-> This is one candidate design for the mic rig. The team has not decided to use it, so treat it as
-> an option to compare against others, not the final build.
+> The first full model of the turntable. The build itself uses its successors: [upper deck v2](../upper-deck/),
+> [lower level](../lower-level/) and [servo holder](../servo-holder/). The bought-part dimensions here are still the
+> reference for them, and `rig.py` is imported by the models in [archive/](../archive/).
 
-Parametric CadQuery model of the build described in `Software pipeline research.md`.
+Parametric CadQuery model of the build described in [`docs/research-rotating-mic-array.md`](../../docs/research-rotating-mic-array.md).
 It has a horizontal platform on a 6" lazy-Susan bearing. The STS3215 servo turns the
 platform step by step, and its encoder gives the angle. Three SEN0487 mics sit at 120° on a **70 mm radius**
 (121 mm apart). The power bank (160 × 82 × 28 mm) lies flat on the hub between four legs and is locked by a
@@ -11,7 +12,7 @@ pull-out pin. An upper deck on the legs sits over it and carries the mic posts, 
 Raspberry Pi 4 and the Feather RP2350 (right behind the mast, near the axis).
 
 Interactive viewer: open `viewer/index.html` through any local web server
-(`python -m http.server -d cad/option1-turntable/viewer`), or use the published artifact.
+(`python -m http.server -d cad/option1-turntable/viewer`).
 
 ## Files
 

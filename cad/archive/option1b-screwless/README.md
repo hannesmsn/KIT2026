@@ -1,6 +1,6 @@
 # Option 1b: turntable rig with no screws (candidate, not chosen)
 
-Option 1 ([../option1-turntable/](../option1-turntable/)) with every screw, nut, insert and the bought bearing
+Option 1 ([../../option1-turntable/](../../option1-turntable/)) with every screw, nut, insert and the bought bearing
 taken out. All joints are printed. The only metal left is the servo's own horn screw, which comes with the servo.
 
 | | Option 1 | Option 1b |
@@ -18,10 +18,10 @@ taken out. All joints are printed. The only metal left is the servo's own horn s
 Previews: `out/preview_iso.png`, `out/preview_top.png`, `out/preview_parts.png` (every part as it lies on the bed).
 
 ```
-.venv/Scripts/python cad/option1b-screwless/rig_screwless.py    # STL (print orientation) + STEP + GLB
-.venv/Scripts/python cad/option1b-screwless/check_fit.py        # interference checks
-.venv/Scripts/python cad/option1b-screwless/render_preview.py   # assembly previews
-.venv/Scripts/python cad/option1b-screwless/render_parts.py     # parts sheet
+.venv/Scripts/python cad/archive/option1b-screwless/rig_screwless.py    # STL (print orientation) + STEP + GLB
+.venv/Scripts/python cad/archive/option1b-screwless/check_fit.py        # interference checks
+.venv/Scripts/python cad/archive/option1b-screwless/render_preview.py   # assembly previews
+.venv/Scripts/python cad/archive/option1b-screwless/render_parts.py     # parts sheet
 ```
 
 ## Printed parts

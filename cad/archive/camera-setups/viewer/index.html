@@ -7,13 +7,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
-/* VOICE: work. A drawing set the team compares and builds from, calm and exact.
-   IDEA: the option 1 assembly sheet grown into a set of four variant sheets, A to D, on one stand.
-   PICTURE: the live 3D rig of the chosen setup running its own scan, mic triangle and camera view drawn on it.
-   COLOUR: night desk as in option 1: plum-black ground, rose prints, dusk base, sound yellow, camera sky blue.
-   TYPE: Inter Tight 300 for titles and figures, Inter for text.
-   LAYOUT: laptop: title, then model with a control column, then the comparison, the coverage maps, the build sheets.
-           phone: title, model, setup tabs and controls, then the same sections stacked. */
 :root{color-scheme:dark;--bg:#1a0f1f;--panel:#24162b;--line:#3a2742;--ink:#fff;--mute:#c9bcd2;--rose:#ff8fa3;--dusk:#8f7aa8;--snd:#ffd36e;--sky:#9fd8ff}
 :root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -160,11 +153,11 @@ pre,.scroll{overflow-x:auto}
 <section class="band" style="padding-top:0"><div class="wrap">
   <h2>Build sheets for the new setups</h2>
   <div class="three" id="sheets"></div>
-  <div class="cmd"><pre id="cmdtxt">.venv/Scripts/python cad/camera-setups/setups.py          # STL + STEP + GLB for B, C, D
-.venv/Scripts/python cad/camera-setups/coverage.py        # coverage maps and numbers
-.venv/Scripts/python cad/camera-setups/export_web.py      # this viewer's models
-.venv/Scripts/python cad/camera-setups/render_preview.py  # PNG previews</pre><button class="ghost" id="copy" type="button">Copy</button></div>
-  <p class="note">New parts are in <code>cad/camera-setups/out/stl/</code>; base, deck, hub and arms come from <code>cad/option1-turntable/out/stl/</code>. Every dimension is a named constant at the top of <code>setups.py</code>, which imports option 1's <code>rig.py</code>, so a change there carries into B, C and D.</p>
+  <div class="cmd"><pre id="cmdtxt">.venv/Scripts/python cad/archive/camera-setups/setups.py          # STL + STEP + GLB for B, C, D
+.venv/Scripts/python cad/archive/camera-setups/coverage.py        # coverage maps and numbers
+.venv/Scripts/python cad/archive/camera-setups/export_web.py      # this viewer's models
+.venv/Scripts/python cad/archive/camera-setups/render_preview.py  # PNG previews</pre><button class="ghost" id="copy" type="button">Copy</button></div>
+  <p class="note">New parts are in <code>cad/archive/camera-setups/out/stl/</code>; base, deck, hub and arms come from <code>cad/option1-turntable/out/stl/</code>. Every dimension is a named constant at the top of <code>setups.py</code>, which imports option 1's <code>rig.py</code>, so a change there carries into B, C and D.</p>
 </div></section>
 
 <section class="band" style="padding-top:0"><div class="wrap cols">
@@ -175,10 +168,10 @@ pre,.scroll{overflow-x:auto}
   <div>
     <h2>Where the ideas come from</h2>
     <ul class="src">
-      <li>Mirror ambiguity of a coplanar array, and the poor elevation of every published rotating system near its rotation plane: the team's <code>Software pipeline research.md</code>, section "Rotation buys ambiguity-killing"</li>
+      <li>Mirror ambiguity of a coplanar array, and the poor elevation of every published rotating system near its rotation plane: the team's <code>docs/research-rotating-mic-array.md</code>, section "Rotation buys ambiguity-killing"</li>
       <li>A face that spins about the camera axis with the image overlaid: Seven Bel's rotating acoustic camera, <a href="https://dael.euracoustics.org/confs/fa2025/data/articles/000754.pdf">Forum Acusticum 2025</a></li>
       <li>Bought-part dimensions (servo, bearing, mic, camera, boards): <code>cad/option1-turntable/README.md</code></li>
-      <li>Coverage maps and bounds: <code>cad/camera-setups/coverage.py</code>, far-field delays, our calculation</li>
+      <li>Coverage maps and bounds: <code>cad/archive/camera-setups/coverage.py</code>, far-field delays, our calculation</li>
     </ul>
   </div>
 </div></section>

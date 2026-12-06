@@ -1,14 +1,14 @@
 """Render preview PNGs of setups B, C and D (matplotlib, no CAD GUI needed).
 
-Run:  .venv/Scripts/python cad/camera-setups/render_preview.py
-Writes cad/camera-setups/out/preview_<setup>_*.png
+Run:  .venv/Scripts/python cad/archive/camera-setups/render_preview.py
+Writes cad/archive/camera-setups/out/preview_<setup>_*.png
 """
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "option1-turntable"))
+sys.path.insert(0, str(HERE.parent.parent / "option1-turntable"))
 import render_preview as rp  # noqa: E402  (option 1's renderer)
 import setups  # noqa: E402
 

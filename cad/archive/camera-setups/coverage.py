@@ -9,10 +9,10 @@ directions on the sphere computes
     i.e. a mirror the scan cannot tell apart.
 
 Bounds are reported relative to setup A's median azimuth bound (= 1). The figures are relative: they compare geometries, they do not predict room accuracy (reverberation,
-noise and the channel skew are ignored). Mic positions come from cad/camera-setups/setups.py.
+noise and the channel skew are ignored). Mic positions come from cad/archive/camera-setups/setups.py.
 
-Run:  .venv/Scripts/python cad/camera-setups/coverage.py
-Writes cad/camera-setups/out/coverage.png, out/coverage.json and viewer/coverage.png
+Run:  .venv/Scripts/python cad/archive/camera-setups/coverage.py
+Writes cad/archive/camera-setups/out/coverage.png, out/coverage.json and viewer/coverage.png
 """
 import json
 import sys

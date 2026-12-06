@@ -1,10 +1,10 @@
-"""Preview PNGs for option 1b. Run: .venv/Scripts/python cad/option1b-screwless/render_preview.py"""
+"""Preview PNGs for option 1b. Run: .venv/Scripts/python cad/archive/option1b-screwless/render_preview.py"""
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "option1-turntable"))
+sys.path.insert(0, str(HERE.parent.parent / "option1-turntable"))
 import render_preview as rp  # noqa: E402  (option 1's renderer)
 import rig_screwless as r  # noqa: E402
 

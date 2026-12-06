@@ -1,7 +1,7 @@
 # Lower level (power bank level, option 1 turntable)
 
 The level under the [upper deck v2](../upper-deck/). It is screwed to the servo horn only, holds the power bank flat, and carries the upper deck on 4 legs. It is a flat skeleton of ribs, with as little plastic as
-the bank allows. It answers the design brief in [BRIEF.md](BRIEF.md).
+the bank allows.
 
 ![Assembly](out/preview_iso.png)
 
@@ -10,7 +10,6 @@ the bank allows. It answers the design brief in [BRIEF.md](BRIEF.md).
 | `lower_level.scad` | The part. Every dimension is a named constant at the top |
 | `out/stl/lower_level.stl` | Printable part |
 | `out/preview_*.png` | Assembly (iso and top, with the upper deck, bank and bearing) and the bare part |
-| `BRIEF.md` | The design brief: what the upper deck fixes and expects |
 | `../gcode/lower_level_0.4n_0.2mm_PLA_COREONE_59m.bgcode` | Sliced for the Core One with the upper deck's settings |
 
 ```

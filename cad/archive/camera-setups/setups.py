@@ -16,10 +16,10 @@ This script reuses option 1's parts and constants (imported from rig.py) and add
                     plane tilts. New print: mic_arm_r150_tall.
 
 Exports, for each setup X:
-  cad/camera-setups/out/stl/*.stl            new printable parts (option 1 parts are in option 1's folder)
-  cad/camera-setups/out/setup_X.step / .glb  full assembly
+  cad/archive/camera-setups/out/stl/*.stl            new printable parts (option 1 parts are in option 1's folder)
+  cad/archive/camera-setups/out/setup_X.step / .glb  full assembly
 
-Run:  .venv/Scripts/python cad/camera-setups/setups.py
+Run:  .venv/Scripts/python cad/archive/camera-setups/setups.py
 
 Coordinates (mm), z up. B and D: same origin as option 1 (z = 0 top of base floor, rotation axis = z).
 C: z = 0 is the table, the rotation axis is horizontal along y at height SPIN_AXIS_Z, the face looks along -y.
@@ -32,7 +32,7 @@ from pathlib import Path
 import cadquery as cq
 
 HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE.parent / "option1-turntable"))
+sys.path.insert(0, str(HERE.parent.parent / "option1-turntable"))
 import rig  # noqa: E402  (option 1)
 from rig import box, cbox, cyl, polar, rect_holes  # noqa: E402
 

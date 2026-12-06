@@ -1,7 +1,7 @@
-"""Export setups A-D as compact JSON meshes for the comparison viewer (cad/camera-setups/viewer/index.html).
+"""Export setups A-D as compact JSON meshes for the comparison viewer (cad/archive/camera-setups/viewer/index.html).
 
-Run:  .venv/Scripts/python cad/camera-setups/export_web.py
-Writes cad/camera-setups/viewer/setup_{A,B,C,D}.json: parts (z-up, mm, base64 Float32 positions and
+Run:  .venv/Scripts/python cad/archive/camera-setups/export_web.py
+Writes cad/archive/camera-setups/viewer/setup_{A,B,C,D}.json: parts (z-up, mm, base64 Float32 positions and
 Uint32 indices), the scan (rotation axis, pivot, sweep), mic positions, camera pose and label anchors.
 """
 import base64

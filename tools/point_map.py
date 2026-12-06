@@ -81,7 +81,7 @@ RHO = np.linspace(0.0, 1.0, 11)            # table reflection strengths tried (a
 DCHI = 1.0                                 # chi2 above the best fit that still fits (1 sigma); in
                                            # --selftest the range then holds the true distance 73-98 %
 NFFT_L = 1024                              # spectrum of the direct sound (zero-padded)
-# rig heights (cad/HANDOFF.md: deck underside z = 0, mics +40 mm, lens +26 mm, table -75.6 mm)
+# rig heights (cad/README.md: deck underside z = 0, mics +40 mm, lens +26 mm, table -75.6 mm)
 TABLE = 0.1156                             # table under the rig, m below the plane of the mics
 CAM_Z = -0.014                             # camera lens, m from the plane of the mics
 CAM_TILT, CAM_HALF_W, CAM_HALF_H = 8.0, 50.0, 45.0   # deg (cad/upper-deck/README.md, "Camera tilt")

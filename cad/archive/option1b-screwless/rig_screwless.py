@@ -14,10 +14,10 @@ mics face up, the power bank lies flat on the hub. Changes:
 The only metal left: the servo's own horn screw (it comes with the servo).
 
 Exports (print orientation, no supports needed):
-  cad/option1b-screwless/out/stl/*.stl
-  cad/option1b-screwless/out/rig_screwless.step / .glb
+  cad/archive/option1b-screwless/out/stl/*.stl
+  cad/archive/option1b-screwless/out/rig_screwless.step / .glb
 
-Run:  .venv/Scripts/python cad/option1b-screwless/rig_screwless.py
+Run:  .venv/Scripts/python cad/archive/option1b-screwless/rig_screwless.py
 Coordinates as option 1: mm, z up, rotation axis = z axis, z = 0 top of the base floor.
 """
 import math
@@ -27,7 +27,7 @@ from pathlib import Path
 import cadquery as cq
 
 HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE.parent / "option1-turntable"))
+sys.path.insert(0, str(HERE.parent.parent / "option1-turntable"))
 import rig  # noqa: E402  (bought-part sizes, helpers and placeholders from option 1)
 from rig import box, cbox, cyl, cone, polar, board_xy, place_board  # noqa: E402
 

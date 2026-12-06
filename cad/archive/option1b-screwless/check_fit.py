@@ -1,4 +1,4 @@
-"""Interference checks for option 1b. Run: .venv/Scripts/python cad/option1b-screwless/check_fit.py
+"""Interference checks for option 1b. Run: .venv/Scripts/python cad/archive/option1b-screwless/check_fit.py
 Prints every pair of solids that overlaps by more than 0.5 mm^3 (snap-pin barbs in board holes are expected)."""
 import itertools
 import sys

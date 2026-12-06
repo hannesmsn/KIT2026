@@ -1,4 +1,4 @@
-"""Sheet of all printed parts in print orientation. Run: .venv/Scripts/python cad/option1b-screwless/render_parts.py"""
+"""Sheet of all printed parts in print orientation. Run: .venv/Scripts/python cad/archive/option1b-screwless/render_parts.py"""
 import sys
 from pathlib import Path
 

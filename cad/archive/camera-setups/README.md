@@ -1,7 +1,7 @@
 # Camera and mic setups (candidates, none chosen)
 
 Four ways to aim the three SEN0487 mics and the camera, compared by geometry and modelled in CAD.
-Setup A is option 1 ([../option1-turntable/](../option1-turntable/)). B, C and D reuse its parts and constants
+Setup A is option 1 ([../../option1-turntable/](../../option1-turntable/)). B, C and D reuse its parts and constants
 (`setups.py` imports option 1's `rig.py`).
 
 | | Setup | Maps | Height | Mirror left after the scan | Scan | New prints | Lazy Susan |
@@ -45,13 +45,13 @@ B and D listen 36 times per scan against 12. At equal scan time multiply their b
 | `out/setup_{B,C,D}.step` / `.glb` | Full assemblies |
 
 ```
-.venv/Scripts/python cad/camera-setups/setups.py
-.venv/Scripts/python cad/camera-setups/coverage.py
-.venv/Scripts/python cad/camera-setups/export_web.py
-.venv/Scripts/python cad/camera-setups/render_preview.py
+.venv/Scripts/python cad/archive/camera-setups/setups.py
+.venv/Scripts/python cad/archive/camera-setups/coverage.py
+.venv/Scripts/python cad/archive/camera-setups/export_web.py
+.venv/Scripts/python cad/archive/camera-setups/render_preview.py
 ```
 
-Viewer: `python -m http.server -d cad/camera-setups/viewer`, or the published artifact.
+Viewer: `python -m http.server -d cad/archive/camera-setups/viewer`.
 
 ## New printed parts
 
